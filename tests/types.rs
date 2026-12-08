@@ -335,3 +335,36 @@ fn errors_in_other_modules_do_not_block_signatures() {
         "main still sees `answer() -> Int`"
     );
 }
+
+const SHOW: &str = "interface Show\n    fn show(self) -> String\n        intent \"S.\"\nend Show\n\nrecord Label\n    text: String\nend Label\n\nimpl Show for Label\n    fn show(self) -> String\n    do\n        self.text\n    end show\nend impl\n\nfn render<T: Show>(item: T) -> String\ndo\n    item.show()\nend render\n\n";
+
+#[test]
+fn generic_bounds_are_checked() {
+    ok(&format!(
+        "{SHOW}fn f(l: Label) -> String\ndo\n    render(l)\nend f\n"
+    ));
+    assert_eq!(
+        codes(&format!(
+            "{SHOW}fn f() -> String\ndo\n    render(1)\nend f\n"
+        )),
+        vec!["E0313"]
+    );
+    ok(&format!(
+        "{SHOW}fn twice<U: Show>(item: U) -> String\ndo\n    render(item) + item.show()\nend twice\n"
+    ));
+    assert_eq!(
+        codes(&format!(
+            "{SHOW}fn loose<U>(item: U) -> String\ndo\n    render(item)\nend loose\n"
+        )),
+        vec!["E0313"]
+    );
+    assert_eq!(
+        codes(&format!(
+            "{SHOW}fn g<U: Show>(item: U) -> String\ndo\n    item.shw()\nend g\n"
+        )),
+        vec!["E0307"]
+    );
+    ok(&format!(
+        "{SHOW}fn as_show(l: Label) -> Show\ndo\n    l\nend as_show\n\nfn up<U: Show>(item: U) -> Show\ndo\n    item\nend up\n"
+    ));
+}

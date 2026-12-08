@@ -96,6 +96,8 @@ struct Fcx<'e, 'a, 'o> {
     /// Locals in scope, innermost frame last: (name, id).
     frames: Vec<Vec<(String, String)>>,
     holes: Vec<PendingHole>,
+    /// Generic bounds to check once inference is done: (type, interface, call site).
+    obligations: Vec<(Ty, DefId, Span)>,
     out: &'o mut TypeOutput,
 }
 
@@ -114,6 +116,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             self_ty: None,
             frames: vec![Vec::new()],
             holes: Vec::new(),
+            obligations: Vec::new(),
             out,
         }
     }
@@ -155,21 +158,29 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         r
     }
 
-    /// Instantiates generic parameters with fresh variables.
-    fn fresh_map(&mut self, ids: &[String]) -> HashMap<String, Ty> {
-        ids.iter()
-            .map(|id| (id.clone(), self.infer.fresh()))
-            .collect()
+    /// Instantiates generic parameters with fresh variables, and records their
+    /// bounds as obligations checked at the end of the function.
+    fn fresh_map(&mut self, ids: &[String], span: Span) -> HashMap<String, Ty> {
+        let mut map = HashMap::new();
+        for id in ids {
+            let var = self.infer.fresh();
+            for iface in self.env.bounds.get(id).into_iter().flatten() {
+                self.obligations.push((var.clone(), iface.clone(), span));
+            }
+            map.insert(id.clone(), var);
+        }
+        map
     }
 
     /// Requires `actual` to fit `expected`: equal after inference, or a type
     /// that implements the expected interface.
     fn coerce(&mut self, actual: &Ty, expected: &Ty, span: Span) {
         let (a, x) = (self.infer.zonk(actual), self.infer.zonk(expected));
-        if let (Ty::Named(ad, _), Ty::Named(xd, _)) = (&a, &x)
-            && ad != xd
+        if let Ty::Named(xd, _) = &x
             && self.env.is_interface(xd)
-            && self.env.implements(ad, xd)
+            && !matches!(&a, Ty::Named(ad, _) if ad == xd)
+            && matches!(&a, Ty::Named(..) | Ty::Param(..))
+            && self.env.satisfies(&a, xd)
         {
             return;
         }
@@ -183,7 +194,16 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         }
     }
 
-    fn finish(self) {
+    fn finish(mut self) {
+        for (t, iface, span) in std::mem::take(&mut self.obligations) {
+            let t = self.infer.zonk(&t);
+            if !self.env.satisfies(&t, &iface) {
+                let message = format!("`{t}` does not implement `{}`", ty::short_name(&iface));
+                let d = Diagnostic::error(codes::UNSATISFIED_BOUND, span, message)
+                    .with_help("a generic parameter's bounds must hold for the type it is given; add an `impl`");
+                self.report(d);
+            }
+        }
         for hole in self.holes {
             let expected = self.infer.zonk(&hole.expected);
             let mut candidates: Vec<String> = Vec::new();
@@ -516,7 +536,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         }
         match self.env.items.get(&def) {
             Some(Item::Fn { module, sig }) => {
-                let map = self.fresh_map(&self.env.generic_ids(*module, &sig.generics));
+                let map = self.fresh_map(&self.env.generic_ids(*module, &sig.generics), span);
                 let params = self
                     .sig_params(*module, sig, &map)
                     .into_iter()
@@ -711,7 +731,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
                 };
             }
             if let Some(Item::Fn { module, sig }) = self.env.items.get(&def) {
-                let map = self.fresh_map(&self.env.generic_ids(*module, &sig.generics));
+                let map = self.fresh_map(&self.env.generic_ids(*module, &sig.generics), e.span);
                 let params = self.sig_params(*module, sig, &map);
                 self.args(&params, args, e.span, &sig.name.name);
                 return self.sig_ret(*module, sig, &map);
@@ -794,16 +814,16 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             self.error(codes::NO_METHOD, name.span, message);
             return Ty::Error;
         }
-        let (map, _) = self.instantiate(method);
+        let (map, _) = self.instantiate(method, span);
         let params = self.sig_params(method.module, method.sig, &map);
         self.args(&params, args, span, &name.name);
         self.sig_ret(method.module, method.sig, &map)
     }
 
-    fn instantiate(&mut self, method: &MethodRef) -> (HashMap<String, Ty>, Ty) {
+    fn instantiate(&mut self, method: &MethodRef, span: Span) -> (HashMap<String, Ty>, Ty) {
         let mut ids = method.owner_generics.clone();
         ids.extend(self.env.generic_ids(method.module, &method.sig.generics));
-        let map = self.fresh_map(&ids);
+        let map = self.fresh_map(&ids, span);
         let owner = method.owner_ty.subst(&map);
         (map, owner)
     }
@@ -811,13 +831,24 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
     fn method_call(&mut self, base: &Expr, name: &Ident, args: &[Arg], span: Span) -> Ty {
         let recv = self.infer(base);
         let recv = self.infer.zonk(&recv);
-        let Ty::Named(def, _) = &recv else {
-            args.iter().for_each(|a| {
-                self.infer(&a.value);
-            });
-            return Ty::Error;
+        let bound_receiver = matches!(recv, Ty::Param(..));
+        let methods = match &recv {
+            Ty::Named(def, _) => self.env.methods(def),
+            Ty::Param(id, _) => self
+                .env
+                .bounds
+                .get(id)
+                .into_iter()
+                .flatten()
+                .flat_map(|iface| self.env.methods(iface))
+                .collect(),
+            _ => {
+                args.iter().for_each(|a| {
+                    self.infer(&a.value);
+                });
+                return Ty::Error;
+            }
         };
-        let methods = self.env.methods(def);
         let Some(method) = methods.iter().find(|m| m.sig.name.name == name.name) else {
             if let Some(Ty::Fn(params, ret)) = self.field_ty(&recv, &name.name) {
                 let params: Vec<(String, Ty)> =
@@ -832,8 +863,10 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             });
             return Ty::Error;
         };
-        let (map, owner) = self.instantiate(method);
-        self.coerce(&recv, &owner, base.span);
+        let (map, owner) = self.instantiate(method, span);
+        if !bound_receiver {
+            self.coerce(&recv, &owner, base.span);
+        }
         let params = self.sig_params(method.module, method.sig, &map);
         self.args(&params, args, span, &name.name);
         self.sig_ret(method.module, method.sig, &map)

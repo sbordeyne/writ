@@ -76,6 +76,8 @@ pub(crate) struct Env<'a> {
     pub module_names: Vec<String>,
     pub items: HashMap<DefId, Item<'a>>,
     pub impls: Vec<ImplInfo<'a>>,
+    /// Interfaces each generic parameter is bound by (`T: Eq + Hash`), by parameter id.
+    pub bounds: HashMap<String, Vec<DefId>>,
 }
 
 fn item_id(module: &str, path: &[&str]) -> DefId {
@@ -89,6 +91,7 @@ impl<'a> Env<'a> {
             module_names: inputs.iter().map(|m| m.name.to_string()).collect(),
             items: HashMap::new(),
             impls: Vec::new(),
+            bounds: HashMap::new(),
         };
         for m in inputs {
             let mut refs = HashMap::new();
@@ -124,6 +127,10 @@ impl<'a> Env<'a> {
 
     fn collect_impls(&mut self, module: usize, ast: &'a Module) {
         for decl in &ast.decls {
+            for generics in decl_generics(&decl.kind) {
+                self.collect_bounds(module, generics);
+            }
+
             if let DeclKind::Impl(imp) = &decl.kind {
                 let target = self.head_def(module, &imp.target);
                 let iface = imp
@@ -202,6 +209,30 @@ impl<'a> Env<'a> {
                 }
                 DeclKind::Impl(_) | DeclKind::Test(_) => {}
             }
+        }
+    }
+
+    fn collect_bounds(&mut self, module: usize, generics: &[GenericParam]) {
+        for (id, g) in self.generic_ids(module, generics).into_iter().zip(generics) {
+            let bounds: Vec<DefId> = g
+                .bounds
+                .iter()
+                .filter_map(|b| self.head_def(module, b))
+                .collect();
+            if !bounds.is_empty() {
+                self.bounds.insert(id, bounds);
+            }
+        }
+    }
+
+    /// True if `ty` satisfies the bound `iface`: it implements it, is it, or is
+    /// a generic parameter bound by it. Unknown types satisfy everything.
+    pub(crate) fn satisfies(&self, ty: &Ty, iface: &DefId) -> bool {
+        match ty {
+            Ty::Named(def, _) => def == iface || self.implements(def, iface),
+            Ty::Param(id, _) => self.bounds.get(id).is_some_and(|b| b.contains(iface)),
+            Ty::Var(_) | Ty::Error => true,
+            Ty::Fn(..) => false,
         }
     }
 
@@ -368,6 +399,29 @@ impl<'a> Env<'a> {
                 .map(|f| (f.name.name.clone(), self.lower(module, &f.ty)))
                 .collect(),
         )
+    }
+}
+
+/// Every generic parameter list declared by a declaration, methods included.
+fn decl_generics(kind: &DeclKind) -> Vec<&Vec<GenericParam>> {
+    match kind {
+        DeclKind::Fn(f) => vec![&f.sig.generics],
+        DeclKind::ExternFn(sig) => vec![&sig.generics],
+        DeclKind::Record(r) => vec![&r.generics],
+        DeclKind::Enum(e) => vec![&e.generics],
+        DeclKind::TypeAlias(t) => vec![&t.generics],
+        DeclKind::ExternType(t) => vec![&t.generics],
+        DeclKind::Interface(i) => {
+            let mut out = vec![&i.generics];
+            out.extend(i.methods.iter().map(|m| &m.generics));
+            out
+        }
+        DeclKind::Impl(imp) => {
+            let mut out = vec![&imp.generics];
+            out.extend(imp.methods.iter().map(|m| &m.decl.sig.generics));
+            out
+        }
+        DeclKind::Const(_) | DeclKind::Test(_) => Vec::new(),
     }
 }
 

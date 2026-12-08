@@ -46,6 +46,7 @@ pub mod codes {
     pub const MISSING_METHODS: &str = "E0310";
     pub const EXTRA_METHOD: &str = "E0311";
     pub const NOT_CALLABLE: &str = "E0312";
+    pub const UNSATISFIED_BOUND: &str = "E0313";
     pub const UNUSED_IMPORT: &str = "W0200";
     pub const UNUSED_VARIABLE: &str = "W0201";
 }

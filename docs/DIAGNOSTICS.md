@@ -53,6 +53,7 @@ Warnings do not fail `writ check` unless `--deny-warnings` is given.
 | `E0310` | error | An `impl` of an interface lacks some of its methods | add the missing methods with `?` bodies |
 | `E0311` | error | A method in an interface `impl` that the interface does not declare | – |
 | `E0312` | error | Call of something that is not a function | – |
+| `E0313` | error | A generic parameter's bound does not hold: the type given for `T: Show` does not implement `Show` | – |
 
 Every fix that cannot know the right value inserts a typed hole `?`. `writ holes` then lists each hole with
 the type it must have and the local values of exactly that type:
@@ -75,7 +76,9 @@ main.writ:12:9 ?todo: Int  (in scope: total, count)
 * `match` exhaustiveness is deliberately simple: an unguarded arm covers a variant when its payload pattern
   cannot fail; `_` or a binding covers everything. `Some(0)` covers nothing, so the checker never misses a
   case but can ask for an arm a finer analysis would not need.
-* Not yet checked: generic bounds (`T: Eq`), the types inside refinements, and assignment to fields.
+* A value of a generic type `T: Show` can call the methods of `Show`, and can be passed where `Show` is
+  expected. Bounds are checked once the function's inference is done.
+* Not yet checked: the types inside refinements, and assignment to fields.
 
 ## Scopes
 
