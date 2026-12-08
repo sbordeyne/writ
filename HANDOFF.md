@@ -287,20 +287,18 @@ Each step ends green on the quality gate, with tests and docs updated.
 When one blocks you, apply the **recommended default**, mark it *Provisional* in `docs/DECISIONS.md`, and
 keep going. Simon will confirm or overturn them in batches.
 
-| # | Question | Recommended default |
-|---|----------|---------------------|
-| Q1 | How should the formatter handle long lines? | Over 100 columns, put each parameter or argument on its own line, with no trailing comma. Decided by the construct's width alone, like the 60-character rule. |
-| Q2 | What is `Int`? | 64-bit signed with checked arithmetic: overflow traps. Sized integers (`I32`, `U8`...) come later as separate types. |
-| Q3 | How are body-less declarations written (std, FFI)? | `extern fn name(...) -> T` plus its clauses, with no body. `intent` is required when `pub`. |
-| Q4 | Tuples? | Keep them out; use records. Revisit if multiple return values become painful. |
-| Q5 | String interpolation? | Yes, eventually: `"text {expr}"` with `{{` as the escape. Not before M2. |
-| Q6 | Keep blank lines inside bodies? | No: canonical form has none. Use `note` to separate steps. |
-| Q7 | Must interface methods have an `intent`? | Yes, since they are public API. |
-| Q8 | Shadowing? | Forbidden everywhere, including in nested blocks (E0201). |
-| Q9 | Explicit generic instantiation in expressions? | Not allowed, by design: use a type annotation (`let xs: List<Int> = List.empty()`). Confirm this stays workable once M2 lands. |
-| Q10 | Should `match` arms on enums from another module need qualification? | No: the variants of the scrutinee's type are in scope inside its `match` arms. |
-
----
+| # | Question | Answer |
+|---|----------|--------|
+| Q1 | How should the formatter handle long lines? | Over **120** columns, one parameter or argument per line (D036). |
+| Q2 | What is `Int`? | One integer type; the compiler picks the width from the refinement (D037). Default for an unbounded `Int` still provisional. |
+| Q3 | How are body-less declarations written? | `extern fn` and `extern type` (D025). |
+| Q4 | Tuples? | No, records only (D038). |
+| Q5 | String interpolation? | Yes, `f"text {expr}"` (D039). |
+| Q6 | Keep blank lines inside bodies? | No (D040). |
+| Q7 | Must interface methods have an `intent`? | Yes (D041). |
+| Q8 | Shadowing? | Forbidden everywhere (D026, D034). |
+| Q9 | Explicit generic instantiation in expressions? | **Open.** Annotations (`let xs: List<Int> = List.empty()`) work with the M2 checker. |
+| Q10 | Should `match` arms on enums from another module need qualification? | No (D027, approximated until types narrow it). |
 
 ## 7. Working agreement
 
