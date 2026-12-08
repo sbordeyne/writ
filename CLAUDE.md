@@ -10,7 +10,7 @@ front end: lexer, parser, AST, diagnostics with fixes, formatter and CLI.
 ## Commands
 
 ```sh
-cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test   # quality gate; run before every commit
+scripts/check.sh   # quality gate (fmt, clippy, tests, canonical examples); run before every commit; CI runs it too
 cargo run -- check <file|dir|-> [--json]
 cargo run -- fmt <file> [--check|--write]
 cargo run -- fix <file> [--write]
