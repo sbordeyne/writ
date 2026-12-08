@@ -99,12 +99,15 @@ FLOAT        = DEC_DIGITS "." DEC_DIGITS [ EXPONENT ] | DEC_DIGITS EXPONENT ;
 EXPONENT     = ( "e" | "E" ) [ "+" | "-" ] DEC_DIGITS ;
 STRING       = '"' { CHAR | ESCAPE } '"' ;               (* single line *)
 ESCAPE       = "\n" | "\t" | "\r" | "\0" | "\\" | '\"' | "\u{" HEX { HEX } "}" ;
+FSTRING      = 'f"' { CHAR | ESCAPE | "{{" | "}}" | "{" Expr "}" } '"' ;   (* single line *)
 ```
 
 * An `_` in a number must sit between two digits (`1_000_000`).
 * `1..10` is `INT .. INT`, not a float: a `.` only starts a fraction when a digit follows it.
 * Strings cannot span lines. Use `\n`.
 * There are no negative literals. `-5` is unary minus applied to `5`.
+* An f-string interpolates expressions, Python style: `f"total: {amount + fee}"`. `{{` and `}}` stand for
+  literal braces. An interpolation may contain string literals and braces, but not a line break.
 
 ### 2.5 Holes
 
@@ -296,7 +299,7 @@ Arg           = [ LOWER_IDENT ":" ] Expr ;
 RecordBody    = "{" [ FieldInit { "," FieldInit } [ "," ] ] "}" ;
 FieldInit     = LOWER_IDENT [ ":" Expr ] ;                    (* `{ balance }` is `{ balance: balance }` *)
 
-Primary       = INT | FLOAT | STRING | "true" | "false"
+Primary       = INT | FLOAT | STRING | FSTRING | "true" | "false"
               | IDENT | "self" | HOLE | HOLE_NAMED
               | "(" Expr ")"
               | "[" [ Expr { "," Expr } [ "," ] ] "]"
@@ -375,6 +378,7 @@ machine-applicable fix.
 | `E0005` | Comments are not part of Writ | replace with `note "..."` |
 | `E0006` | Syntax from another language (`&&`, `\|\|`, `!`, `;`, `'..'`, `::`, `+=`) | the Writ equivalent |
 | `E0007` | Invalid identifier (non-ASCII, leading `_`) | remove the leading `_` |
+| `E0008` | Malformed f-string: a single `}`, or an empty `{}` | double the `}` |
 | `E0100` | Unexpected token (lists the expected tokens) | for `=` in a condition: replace with `==` |
 | `E0101` | `end` label missing or does not match the open block | insert or replace the label |
 | `E0102` | Unlabelled argument in a call with two or more arguments | – |
@@ -415,6 +419,7 @@ of a program:
   or lambda, and the one-line form is at most 60 characters. The same rule applies to a lambda body.
   Otherwise they span several lines. The width counts the construct alone, never its indentation, so the
   layout does not depend on context. `match` always spans several lines, with `case` aligned under `match`.
+* In f-strings, literal braces are doubled and each interpolation is printed in canonical form.
 * Field shorthand (`{ balance }`) is used whenever the value is a variable of the same name.
 * Parentheses are printed only where precedence or the `and`/`or` rule requires them.
 * No trailing commas.

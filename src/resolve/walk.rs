@@ -617,6 +617,13 @@ impl<'a> Walker<'a> {
                 }
             },
             ExprKind::List(items) => items.iter().for_each(|i| self.expr(i)),
+            ExprKind::Interpolated(parts) => {
+                for part in parts {
+                    if let StrPart::Expr(e) = part {
+                        self.expr(e);
+                    }
+                }
+            }
             ExprKind::Unary { operand, .. } => self.expr(operand),
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);

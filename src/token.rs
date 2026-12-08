@@ -42,6 +42,8 @@ pub enum TokenKind {
     Str(String),
     /// `?name`
     HoleNamed(String),
+    /// `f"text {expr}"`: literal text and the raw source of each interpolation.
+    FStr(Vec<FPart>),
     Kw(Kw),
 
     LParen,
@@ -132,6 +134,7 @@ impl TokenKind {
             Int(_) => "int",
             Float(_) => "float",
             Str(_) => "string",
+            FStr(_) => "fstring",
             HoleNamed(_) => "hole",
             Kw(_) => "keyword",
             Newline => "newline",
@@ -148,7 +151,7 @@ impl TokenKind {
         match self {
             Ident(s) => format!("identifier `{s}`"),
             Int(s) | Float(s) => format!("number `{s}`"),
-            Str(_) => "string literal".to_string(),
+            Str(_) | FStr(_) => "string literal".to_string(),
             HoleNamed(s) => format!("hole `?{s}`"),
             Kw(k) => format!("`{}`", k.as_str()),
             Newline => "newline".to_string(),
@@ -163,6 +166,21 @@ impl TokenKind {
         match self {
             Ident(s) | Int(s) | Float(s) => s.clone(),
             Str(s) => quote(s),
+            FStr(parts) => {
+                let mut out = String::from("f\"");
+                for part in parts {
+                    match part {
+                        FPart::Text(t) => out.push_str(&escape(t, true)),
+                        FPart::Expr { text, .. } => {
+                            out.push('{');
+                            out.push_str(text);
+                            out.push('}');
+                        }
+                    }
+                }
+                out.push('"');
+                out
+            }
             HoleNamed(s) => format!("?{s}"),
             Kw(k) => k.as_str().to_string(),
             Newline => "\\n".to_string(),
@@ -170,6 +188,15 @@ impl TokenKind {
             other => other.punct().unwrap_or("").to_string(),
         }
     }
+}
+
+/// A piece of an f-string token.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FPart {
+    /// Literal text, already unescaped (`{{` is `{`).
+    Text(String),
+    /// The source between `{` and `}`, and its byte span in the file.
+    Expr { span: Span, text: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,10 +207,16 @@ pub struct Token {
 
 /// Writes `s` as a canonical Writ string literal, quotes included.
 pub fn quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
+    format!("\"{}\"", escape(s, false))
+}
+
+/// Escapes the text of a string literal; in an f-string, braces are doubled.
+pub fn escape(s: &str, in_fstring: bool) -> String {
+    let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
+            '{' if in_fstring => out.push_str("{{"),
+            '}' if in_fstring => out.push_str("}}"),
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
@@ -194,6 +227,5 @@ pub fn quote(s: &str) -> String {
             c => out.push(c),
         }
     }
-    out.push('"');
     out
 }

@@ -307,3 +307,10 @@ fn generic_impls_and_extern_methods_resolve() {
     let report = check_source("main", src);
     assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
 }
+
+#[test]
+fn names_inside_fstrings_resolve() {
+    let src = "fn f(total: Int) -> String\ndo\n    f\"total: {totl}\"\nend f\n";
+    assert_eq!(codes(src), vec!["E0200"]);
+    assert!(fixed(src).0.contains("f\"total: {total}\""));
+}

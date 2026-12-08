@@ -388,8 +388,17 @@ pub enum ExprKind {
         ret: Option<Type>,
         body: Block,
     },
+    /// `f"total: {amount}"`.
+    Interpolated(Vec<StrPart>),
     /// An expression that failed to parse (already reported). Later passes skip it silently.
     Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrPart {
+    Text(String),
+    Expr(Expr),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

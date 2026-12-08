@@ -486,3 +486,27 @@ fn extern_declarations_have_no_body() {
     assert!(t.intent.is_some());
     assert!(matches!(&module.decls[2].kind, DeclKind::ExternType(t) if t.intent.is_none()));
 }
+
+#[test]
+fn fstrings_interpolate_expressions() {
+    let e = expr_of(r#"f"{name}: {total + fee(of: x)} {{literal}} {"inner"}""#);
+    let ExprKind::Interpolated(parts) = &e.kind else {
+        panic!("{e:?}")
+    };
+    assert_eq!(parts.len(), 5, "{parts:?}");
+    assert!(
+        matches!(&parts[0], StrPart::Expr(Expr { kind: ExprKind::Name(n), .. }) if n == "name")
+    );
+    assert_eq!(parts[1], StrPart::Text(": ".to_string()));
+    assert!(matches!(
+        &parts[2],
+        StrPart::Expr(Expr {
+            kind: ExprKind::Binary { op: BinOp::Add, .. },
+            ..
+        })
+    ));
+    assert_eq!(parts[3], StrPart::Text(" {literal} ".to_string()));
+    assert!(
+        matches!(&parts[4], StrPart::Expr(Expr { kind: ExprKind::Lit(Lit::Str(s)), .. }) if s == "inner")
+    );
+}

@@ -2,7 +2,7 @@
 //! a program (see GRAMMAR.md section 6). It never looks at the original source.
 
 use crate::ast::*;
-use crate::token::quote;
+use crate::token::{escape, quote};
 
 pub fn format_module(module: &Module) -> String {
     let mut p = Printer::default();
@@ -449,6 +449,20 @@ impl Printer {
             ExprKind::SelfRef => self.w("self"),
             ExprKind::Hole(None) => self.w("?"),
             ExprKind::Error => self.w(ERROR),
+            ExprKind::Interpolated(parts) => {
+                self.w("f\"");
+                for part in parts {
+                    match part {
+                        StrPart::Text(t) => self.w(&escape(t, true)),
+                        StrPart::Expr(e) => {
+                            self.w("{");
+                            self.expr(e, 0);
+                            self.w("}");
+                        }
+                    }
+                }
+                self.w("\"");
+            }
             ExprKind::Hole(Some(name)) => {
                 self.w("?");
                 self.w(name);
@@ -899,6 +913,10 @@ fn is_simple(e: &Expr) -> bool {
         | ExprKind::Hole(_)
         | ExprKind::Error => true,
         ExprKind::List(items) => items.iter().all(is_simple),
+        ExprKind::Interpolated(parts) => parts.iter().all(|p| match p {
+            StrPart::Text(_) => true,
+            StrPart::Expr(e) => is_simple(e),
+        }),
         ExprKind::Unary { operand, .. } => is_simple(operand),
         ExprKind::Binary { lhs, rhs, .. } => is_simple(lhs) && is_simple(rhs),
         ExprKind::Call { callee, args } => {

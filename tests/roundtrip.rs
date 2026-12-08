@@ -170,6 +170,8 @@ extern fn sqrt(x: Float where >= 0) -> Float
 
 const greeting: String = \"line\\n\\ttab \\\"quoted\\\" \\\\ \\u{1}\"
 
+const report: String = f\"{name}: {total + 1} {{braces}} \\\"q\\\" {\"inner\"}\"
+
 fn g<T: Eq + Hash>(xs: List<T> where nonempty) -> Option<T>
 do
     match xs.first()
@@ -249,8 +251,8 @@ fn parser_survives_random_mutations() {
     let fragments = [
         "end", "end if", "if", "then", "else", "do", "match", "case", "fn", "(", ")", "{", "}",
         "[", "]", "<", ">", ",", ".", "..", "?", "\"", "'", "//", "&&", ";", "\n", "  ", "=", "==",
-        "=>", ">=", "bank.", "extern", "impl<T>", "Db.", "where", "not", "and", "or", "pub",
-        "record", "_", "-", "0x", "1_", "é",
+        "=>", ">=", "bank.", "extern", "impl<T>", "Db.", "f\"", "{", "}}", "where", "not", "and",
+        "or", "pub", "record", "_", "-", "0x", "1_", "é",
     ];
     for path in EXAMPLES {
         let src = std::fs::read_to_string(path).unwrap();

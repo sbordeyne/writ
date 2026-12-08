@@ -3,9 +3,10 @@
 use super::{PResult, Parser, Reported};
 use crate::ast::*;
 use crate::diagnostic::{Diagnostic, codes};
+use crate::lexer::lex;
 use crate::naming::starts_upper;
 use crate::span::Span;
-use crate::token::{Kw, TokenKind};
+use crate::token::{FPart, Kw, TokenKind};
 
 impl<'a> Parser<'a> {
     // ------------------------------------------------------------ blocks
@@ -504,6 +505,21 @@ impl<'a> Parser<'a> {
             TokenKind::Kw(Kw::SelfKw) => ExprKind::SelfRef,
             TokenKind::Question => ExprKind::Hole(None),
             TokenKind::HoleNamed(name) => ExprKind::Hole(Some(name.clone())),
+            TokenKind::FStr(parts) => {
+                let parts = parts.clone();
+                self.bump();
+                let parts = parts
+                    .into_iter()
+                    .map(|part| match part {
+                        FPart::Text(t) => StrPart::Text(t),
+                        FPart::Expr { span, .. } => StrPart::Expr(self.parse_interpolation(span)),
+                    })
+                    .collect();
+                return Ok(Expr {
+                    kind: ExprKind::Interpolated(parts),
+                    span: tok.span,
+                });
+            }
             TokenKind::LParen => {
                 self.bump();
                 return self.with_newlines(false, |p| -> PResult<Expr> {
@@ -543,6 +559,33 @@ impl<'a> Parser<'a> {
             kind,
             span: tok.span,
         })
+    }
+
+    /// Parses the source of one `{...}` of an f-string as an expression, with
+    /// spans pointing into the file.
+    fn parse_interpolation(&mut self, span: Span) -> Expr {
+        let shift = |s: Span| Span::new(s.lo + span.lo, s.hi + span.lo);
+        let lexed = lex(&self.src[span.lo..span.hi]);
+        let mut toks = lexed.tokens;
+        for t in &mut toks {
+            t.span = shift(t.span);
+        }
+        for mut d in lexed.diagnostics {
+            d.span = shift(d.span);
+            if let Some(fix) = &mut d.fix {
+                fix.edits.iter_mut().for_each(|e| e.span = shift(e.span));
+            }
+            self.report(d);
+        }
+        let mut sub = Parser::sub(self.src, toks, span.lo);
+        let expr = sub.parse_expr();
+        if expr.is_ok() && !sub.at(&TokenKind::Eof) {
+            sub.unexpected(&["`}`".to_string()]);
+        }
+        for d in std::mem::take(&mut sub.diags) {
+            self.report(d);
+        }
+        expr.unwrap_or_else(|_| error_expr(span))
     }
 
     fn parse_if(&mut self) -> PResult<Expr> {

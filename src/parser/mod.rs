@@ -84,6 +84,21 @@ pub(crate) struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
+    /// A parser over `toks`, a slice of `src` lexed on its own (an f-string
+    /// interpolation). Newlines are insignificant, as in any delimited list.
+    pub(crate) fn sub(src: &'a str, toks: Vec<Token>, at: usize) -> Self {
+        Parser {
+            src,
+            toks,
+            pos: 0,
+            newline_modes: vec![false],
+            diags: Vec::new(),
+            orphan_ends: Vec::new(),
+            last_span: Span::at(at),
+            truncated: false,
+        }
+    }
+
     // ------------------------------------------------------------ cursor
 
     fn newlines_significant(&self) -> bool {

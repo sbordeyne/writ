@@ -14,6 +14,7 @@ pub mod codes {
     pub const COMMENT: &str = "E0005";
     pub const FOREIGN_SYNTAX: &str = "E0006";
     pub const INVALID_IDENT: &str = "E0007";
+    pub const FSTRING: &str = "E0008";
     pub const UNEXPECTED_TOKEN: &str = "E0100";
     pub const END_LABEL: &str = "E0101";
     pub const POSITIONAL_ARG: &str = "E0102";

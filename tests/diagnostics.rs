@@ -333,3 +333,21 @@ fn extern_methods_are_bodiless() {
     assert_eq!(codes(src), vec!["E0110"]);
     assert!(codes("impl<T> A<T>\n    extern fn m(self) -> T\nend impl\n").is_empty());
 }
+
+#[test]
+fn fstring_mistakes() {
+    assert_eq!(codes(&in_fn(r#"f"a } b""#)), vec!["E0008"]);
+    assert_eq!(first_fix(&in_fn(r#"f"a } b""#)), in_fn(r#"f"a }} b""#));
+    assert_eq!(codes(&in_fn(r#"f"empty {}""#)), vec!["E0008"]);
+    assert_eq!(codes(&in_fn(r#"f"open {x""#)), vec!["E0002"]);
+    let src = in_fn(r#"f"x is {a && b}""#);
+    let parsed = parse(&src);
+    assert_eq!(codes(&src), vec!["E0006"]);
+    let d = &parsed.diagnostics[0];
+    assert_eq!(
+        &src[d.span.lo..d.span.hi],
+        "&&",
+        "spans point into the file"
+    );
+    assert_eq!(codes(&in_fn(r#"f"{a b}""#)), vec!["E0100"]);
+}

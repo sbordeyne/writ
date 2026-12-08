@@ -3,7 +3,7 @@
 
 use crate::diagnostic::{Diagnostic, Edit, codes};
 use crate::span::Span;
-use crate::token::{Kw, Token, TokenKind, quote};
+use crate::token::{FPart, Kw, Token, TokenKind, quote};
 
 pub struct Lexed {
     pub tokens: Vec<Token>,
@@ -61,6 +61,7 @@ impl<'a> Lexer<'a> {
                     self.newline(lo);
                 }
                 '"' => self.string(),
+                'f' if self.peek_at(1) == Some('"') => self.fstring(),
                 '\'' => self.single_quoted(),
                 '0'..='9' => self.number(),
                 'a'..='z' | 'A'..='Z' => self.ident(),
@@ -297,6 +298,136 @@ impl<'a> Lexer<'a> {
             }
         }
         self.push(TokenKind::Str(value), lo);
+    }
+
+    fn unterminated(&mut self, lo: usize) {
+        let span = Span::new(lo, self.pos);
+        let insert_at = self.src[lo..self.pos].trim_end_matches('\r').len() + lo;
+        self.error(
+            Diagnostic::error(
+                codes::UNTERMINATED_STRING,
+                span,
+                "unterminated string literal",
+            )
+            .with_help("strings cannot span lines; write `\\n` for a line break")
+            .with_fix(
+                "close the string",
+                vec![Edit {
+                    span: Span::at(insert_at),
+                    replacement: "\"".to_string(),
+                }],
+            ),
+        );
+    }
+
+    /// `f"text {expr} more"`. Each interpolation is kept as raw source with its
+    /// span; the parser parses it as an expression.
+    fn fstring(&mut self) {
+        let lo = self.pos;
+        self.pos += 2; // `f"`
+        let mut parts = Vec::new();
+        let mut text = String::new();
+        loop {
+            match self.peek() {
+                None | Some('\n') => {
+                    self.unterminated(lo);
+                    break;
+                }
+                Some('"') => {
+                    self.pos += 1;
+                    break;
+                }
+                Some('\\') => self.escape(&mut text),
+                Some('{') if self.peek_at(1) == Some('{') => {
+                    text.push('{');
+                    self.pos += 2;
+                }
+                Some('}') if self.peek_at(1) == Some('}') => {
+                    text.push('}');
+                    self.pos += 2;
+                }
+                Some('}') => {
+                    let span = Span::new(self.pos, self.pos + 1);
+                    self.error(
+                        Diagnostic::error(codes::FSTRING, span, "a single `}` in an f-string")
+                            .with_help("write `}}` for a literal `}`")
+                            .with_replacement(span, "}}", "double the brace"),
+                    );
+                    text.push('}');
+                    self.pos += 1;
+                }
+                Some('{') => {
+                    if !text.is_empty() {
+                        parts.push(FPart::Text(std::mem::take(&mut text)));
+                    }
+                    if !self.interpolation(&mut parts) {
+                        self.unterminated(lo);
+                        break;
+                    }
+                }
+                Some(c) => {
+                    text.push(c);
+                    self.pos += c.len_utf8();
+                }
+            }
+        }
+        if !text.is_empty() {
+            parts.push(FPart::Text(text));
+        }
+        self.push(TokenKind::FStr(parts), lo);
+    }
+
+    /// Scans `{ expr }`, skipping nested braces and string literals. Returns
+    /// false if the line ends first.
+    fn interpolation(&mut self, parts: &mut Vec<FPart>) -> bool {
+        let open = self.pos;
+        self.pos += 1;
+        let start = self.pos;
+        let mut depth = 0usize;
+        loop {
+            match self.peek() {
+                None | Some('\n') => return false,
+                Some('}') if depth == 0 => break,
+                Some('}') => depth -= 1,
+                Some('{') => depth += 1,
+                Some('"') => {
+                    self.pos += 1;
+                    while let Some(c) = self.peek() {
+                        if c == '\n' || c == '"' {
+                            break;
+                        }
+                        self.pos += if c == '\\' {
+                            1 + self.peek_at(1).map_or(0, char::len_utf8)
+                        } else {
+                            c.len_utf8()
+                        };
+                    }
+                    if self.peek() != Some('"') {
+                        return false;
+                    }
+                }
+                Some(_) => {}
+            }
+            self.pos += self.peek().map_or(1, char::len_utf8);
+        }
+        let span = Span::new(start, self.pos);
+        self.pos += 1; // `}`
+        let text = self.src[span.lo..span.hi].to_string();
+        if text.trim().is_empty() {
+            self.error(
+                Diagnostic::error(
+                    codes::FSTRING,
+                    Span::new(open, self.pos),
+                    "empty `{}` in an f-string",
+                )
+                .with_help(
+                    "put an expression between the braces, or write `{{}}` for literal braces",
+                ),
+            );
+        } else {
+            parts.push(FPart::Expr { span, text });
+        }
+        true
     }
 
     fn escape(&mut self, value: &mut String) {
