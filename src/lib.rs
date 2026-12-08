@@ -17,6 +17,7 @@ pub mod resolve;
 pub mod span;
 pub mod suggest;
 pub mod token;
+pub mod types;
 
 pub use diagnostic::{Diagnostic, FixOutcome, Severity, apply_fixes, apply_fixes_counted};
 pub use fmt::format_module;

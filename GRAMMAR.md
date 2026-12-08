@@ -440,7 +440,7 @@ end WithdrawError
 
 pub fn withdraw(db: Db.Write, acct: AccountId, amount: Money where > 0) -> Result<Money where >= 0, WithdrawError>
     requires db.exists(acct)
-    ensures result.ok => result.value == old(db.balance(acct)) - amount
+    ensures result.is_ok() => result.unwrap() == old(db.balance(acct)) - amount
     intent "Debit an account; the balance can never go negative."
 do
     let balance = db.balance(acct)

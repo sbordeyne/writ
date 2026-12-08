@@ -172,3 +172,18 @@ fn parse_json_carries_the_resolution() {
     assert!(targets.contains(&param["id"].as_str().unwrap().to_string()));
     assert!(json["ast"].is_object());
 }
+
+#[test]
+fn holes_lists_expected_types() {
+    let src = "fn f(a: Int) -> Int\ndo\n    ?todo\nend f\n";
+    let out = run(&["holes"], src);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "-:3:5 ?todo: Int  (in scope: a)\n"
+    );
+    let out = run(&["holes", "--json"], src);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["holes"][0]["expected"], "Int");
+    assert_eq!(json["holes"][0]["candidates"][0], "a");
+}

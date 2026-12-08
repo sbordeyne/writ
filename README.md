@@ -2,17 +2,18 @@
 
 Writ is a compiled, statically typed language designed to be **written by AI agents** and **reviewed by
 humans through contracts** rather than code. This crate is its front end: lexer, parser, AST, structured
-diagnostics with machine-applicable fixes, the canonical formatter, and name resolution across modules.
+diagnostics with machine-applicable fixes, the canonical formatter, name resolution across modules, and
+type checking with typed holes.
 
 * **Grammar:** [`GRAMMAR.md`](GRAMMAR.md) is the normative EBNF, plus the design rules behind it.
-* **Semantic diagnostics:** [`docs/DIAGNOSTICS.md`](docs/DIAGNOSTICS.md) (name resolution and scopes).
+* **Semantic diagnostics:** [`docs/DIAGNOSTICS.md`](docs/DIAGNOSTICS.md) (name resolution and type checking).
 * **Examples:** [`examples/bank.writ`](examples/bank.writ) and [`examples/algorithms.writ`](examples/algorithms.writ).
 * **Contributing / roadmap:** [`HANDOFF.md`](HANDOFF.md), [`CLAUDE.md`](CLAUDE.md), [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 ```writ
 pub fn withdraw(db: Db.Write, acct: AccountId, amount: Money where > 0) -> Result<Money where >= 0, WithdrawError>
     requires db.exists(acct)
-    ensures result.ok => result.value == old(db.balance(acct)) - amount
+    ensures result.is_ok() => result.unwrap() == old(db.balance(acct)) - amount
     intent "Debit an account; the balance can never go negative."
 do
     let balance = db.balance(acct)
@@ -36,6 +37,7 @@ writ check  file.writ [--json] [--deny-warnings]  # diagnostics (exit 1 on error
 writ check  src/                        # every module under a source root, with cross-module imports
 writ check  src/a/b.writ --root src     # one file, as module a.b of that root (also for fix and parse)
 writ parse  file.writ [--json]          # AST as JSON (+ diagnostics and name resolution with --json)
+writ holes  file.writ [--json]          # typed holes, their expected types and the locals that fit
 writ tokens file.writ [--json]          # token stream
 writ fmt    file.writ [--check|--write] # canonical form
 writ fix    file.writ [--write]         # apply every machine-applicable fix
@@ -96,11 +98,12 @@ arguments in `check(from, to)`.
 | `src/fmt.rs` | Canonical printer: AST to text, with the minimum parentheses. |
 | `src/naming.rs` | `lower_snake_case` / `UpperCamelCase` checks and conversions. |
 | `src/resolve/` | Name resolution: `items.rs` (module-level items), `scope.rs` (prelude, imports), `walk.rs` (bodies). |
-| `src/program.rs` | Loads the std stubs and the source files, then parses and resolves them together. |
+| `src/types/` | Type checking: `ty.rs` (types, unification), `env.rs` (items, impls), `check.rs` (bodies), `exhaust.rs` (`match`). |
+| `src/program.rs` | Loads the std stubs and the source files, then parses, resolves and type checks them together. |
 | `src/suggest.rs` | Edit distance for "did you mean" fixes. |
 | `src/main.rs` | CLI. |
 | `std/` | Standard library stubs, written in Writ and compiled into the binary. |
-| `tests/` | 84 integration tests: lexer, parser, resolver, CLI, every diagnostic code, formatter round-trips, robustness. |
+| `tests/` | 106 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
 
 ## Implementation notes
 
@@ -118,14 +121,14 @@ arguments in `check(from, to)`.
 * **Robustness.** Tests parse every prefix of each example, every single-token deletion and duplication, and
   6,000 random mutations, checking that the parser and the resolver never panic or loop and that every span
   stays inside the file.
-* **Speed.** A 193,000-line file is parsed and resolved in about 0.4 s by the release build, I/O included,
-  on one core.
+* **Speed.** A 193,000-line file is parsed, resolved and type checked in about 0.7 s by the release build,
+  I/O included, on one core.
 
 ## Not yet implemented
 
 This is the front end only. Next, roughly in this order:
 
-1. Type checking with local inference, and typed holes that report their expected type.
+1. The rest of type checking: generic bounds, types inside refinements.
 2. Capability-based effect checking: no capability parameter means no effect.
 3. Contract and refinement verification: SMT for `requires`, `ensures`, `where` and `invariant`, with
    fallback to runtime checks and generated property tests.

@@ -5,6 +5,7 @@
 //!                                          report syntax and name-resolution diagnostics;
 //!                                          warnings fail only when denied
 //! writ parse  <file|-> [--json]           print the AST (and, with --json, the resolution)
+//! writ holes  <file|-> [--json]           list typed holes with their expected types
 //! writ tokens <file|-> [--json]           print the token stream
 //! writ fmt    <file|-> [--check|--write]  print the canonical form
 //! writ fix    <file|-> [--write]          apply every machine-applicable fix
@@ -25,7 +26,7 @@ use writ::{
     Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
 };
 
-const USAGE: &str = "usage: writ <check|parse|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]";
+const USAGE: &str = "usage: writ <check|parse|holes|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -72,6 +73,7 @@ fn main() -> ExitCode {
     match command.as_str() {
         "check" => check(&ctx, path, &src, json, deny),
         "parse" => parse_cmd(&ctx, path, &src, json, deny),
+        "holes" => holes(&ctx, path, &src, json),
         "tokens" => tokens(&src, json),
         "fmt" => fmt(path, &src, flag("--check"), flag("--write")),
         "fix" => fix(&ctx, path, &src, flag("--write"), deny),
@@ -247,6 +249,51 @@ fn parse_cmd(ctx: &Ctx, path: &str, src: &str, json: bool, deny: bool) -> ExitCo
         print_diagnostics(path, src, &report.diagnostics, report.truncated);
     }
     exit_for(&report.diagnostics, deny)
+}
+
+/// Every typed hole, with the type it must have and the local values that fit.
+fn holes(ctx: &Ctx, path: &str, src: &str, json: bool) -> ExitCode {
+    let report = check_file(ctx, path, src);
+    let index = LineIndex::new(src);
+    if json {
+        let holes: Vec<_> = report
+            .holes
+            .iter()
+            .map(|h| {
+                let pos = index.position(h.span.lo);
+                json!({
+                    "name": h.name,
+                    "line": pos.line,
+                    "col": pos.col,
+                    "bytes": [h.span.lo, h.span.hi],
+                    "expected": h.expected,
+                    "candidates": h.candidates,
+                })
+            })
+            .collect();
+        println!("{}", json!({ "file": path, "holes": holes }));
+    } else {
+        for h in &report.holes {
+            let pos = index.position(h.span.lo);
+            let name = h
+                .name
+                .as_deref()
+                .map_or("?".to_string(), |n| format!("?{n}"));
+            let fits = if h.candidates.is_empty() {
+                String::new()
+            } else {
+                format!("  (in scope: {})", h.candidates.join(", "))
+            };
+            println!(
+                "{path}:{}:{} {name}: {}{fits}",
+                pos.line, pos.col, h.expected
+            );
+        }
+    }
+    if !report.is_ok() {
+        print_diagnostics(path, src, &report.diagnostics, report.truncated);
+    }
+    exit_for(&report.diagnostics, false)
 }
 
 fn tokens(src: &str, json: bool) -> ExitCode {

@@ -6,6 +6,7 @@ use crate::ast::Module;
 use crate::diagnostic::Diagnostic;
 use crate::parser::{MAX_DIAGNOSTICS, parse};
 use crate::resolve::{ModuleInput, Resolution, resolve};
+use crate::types::{Hole, TypeInput, typecheck};
 use std::path::Path;
 
 /// The standard library stubs, compiled into the binary.
@@ -34,6 +35,8 @@ pub struct FileReport {
     pub truncated: bool,
     /// `None` if the file has syntax errors.
     pub resolution: Option<Resolution>,
+    /// Typed holes, with their expected types. Empty if the file was not type checked.
+    pub holes: Vec<Hole>,
     pub is_std: bool,
 }
 
@@ -71,13 +74,28 @@ pub fn check(files: Vec<SourceFile>) -> Vec<FileReport> {
         })
         .collect();
     let outputs = resolve(&inputs);
+    let type_inputs: Vec<TypeInput> = inputs
+        .iter()
+        .zip(&outputs)
+        .map(|(m, out)| TypeInput {
+            name: m.name,
+            ast: m.ast,
+            src: m.src,
+            resolution: out.resolution.as_ref(),
+            check: !crate::diagnostic::fails(&out.diagnostics, false),
+        })
+        .collect();
+    let typed = typecheck(&type_inputs);
+    drop(type_inputs);
     all.into_iter()
         .zip(parsed)
         .zip(outputs)
+        .zip(typed)
         .enumerate()
-        .map(|(i, ((file, parsed), output))| {
+        .map(|(i, (((file, parsed), output), typed))| {
             let mut diagnostics = parsed.diagnostics;
             diagnostics.extend(output.diagnostics);
+            diagnostics.extend(typed.diagnostics);
             diagnostics.sort_by_key(|d| d.span.lo);
             let mut truncated = parsed.truncated;
             if diagnostics.len() > MAX_DIAGNOSTICS {
@@ -92,6 +110,7 @@ pub fn check(files: Vec<SourceFile>) -> Vec<FileReport> {
                 diagnostics,
                 truncated,
                 resolution: output.resolution,
+                holes: typed.holes,
                 is_std: i >= user_count,
             }
         })

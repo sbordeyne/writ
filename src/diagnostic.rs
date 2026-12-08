@@ -33,6 +33,19 @@ pub mod codes {
     pub const IMPORT_CONFLICT: &str = "E0203";
     pub const UNKNOWN_MODULE: &str = "E0204";
     pub const DUPLICATE_DEFINITION: &str = "E0205";
+    pub const TYPE_MISMATCH: &str = "E0300";
+    pub const UNKNOWN_FIELD: &str = "E0301";
+    pub const MISSING_FIELDS: &str = "E0302";
+    pub const NON_EXHAUSTIVE: &str = "E0303";
+    pub const ARITY: &str = "E0304";
+    pub const ARG_LABEL: &str = "E0305";
+    pub const BAD_TRY: &str = "E0306";
+    pub const NO_METHOD: &str = "E0307";
+    pub const BAD_OPERAND: &str = "E0308";
+    pub const IMMUTABLE: &str = "E0309";
+    pub const MISSING_METHODS: &str = "E0310";
+    pub const EXTRA_METHOD: &str = "E0311";
+    pub const NOT_CALLABLE: &str = "E0312";
     pub const UNUSED_IMPORT: &str = "W0200";
     pub const UNUSED_VARIABLE: &str = "W0201";
 }

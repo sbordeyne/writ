@@ -1,2 +1,13 @@
 pub extern type Map<K, V>
     intent "Immutable map from keys to values."
+
+impl<K, V> Map<K, V>
+    pub extern fn empty() -> Map<K, V>
+        intent "The map with no entries."
+
+    pub extern fn get(self, key: K) -> Option<V>
+        intent "The value stored under key, if any."
+
+    pub extern fn insert(self, key: K, value: V) -> Map<K, V>
+        intent "A copy of the map with key bound to value."
+end impl

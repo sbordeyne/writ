@@ -13,10 +13,11 @@
   * the canonical formatter;
   * a CLI.
 
-  It is about 7,200 lines of Rust. The only dependencies are `serde` and `serde_json`.
-* **State:** after Iteration 1, 87 tests pass, clippy is clean, CI runs `scripts/check.sh`, and both
-  examples are canonical and resolve cleanly. Name resolution (M1) is done; there are no types, effects or
-  contracts yet.
+  It is about 10,000 lines of Rust. The only dependencies are `serde` and `serde_json`.
+* **State:** after Iteration 2, 109 tests pass, clippy is clean, CI runs `scripts/check.sh`, and both
+  examples are canonical, resolve and type check cleanly. M1 (names) is done. M2 (types) is started: bodies,
+  records, calls, methods, `?`, exhaustive `match`, interface impls and typed holes are checked; generic
+  bounds and refinement contents are not. No effects or contract verification yet.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
   default, record it as *Provisional* in `docs/DECISIONS.md`, and report at the end of the iteration (§7).
@@ -70,14 +71,14 @@ src/
   fmt.rs              canonical printer; minimal parentheses; INLINE_WIDTH = 60
   naming.rs           lower_snake / UpperCamel checks and conversions
   resolve/            name resolution (M1): items.rs, scope.rs, walk.rs; see docs/DIAGNOSTICS.md
-  program.rs          std stubs + source files -> parse + resolve; `writ check <dir>`
+  types/              type checking (M2): ty.rs, env.rs, check.rs, exhaust.rs
+  program.rs          std stubs + source files -> parse + resolve + type check; `writ check <dir>`, `--root`
   suggest.rs          edit distance for "did you mean" fixes
   main.rs             CLI: check | parse | tokens | fmt | fix
 std/                  standard library stubs in Writ, compiled into the binary
 scripts/check.sh      quality gate, also run by CI (.github/workflows/ci.yml)
 tests/
-  lexer.rs (12)  parser.rs (22)  diagnostics.rs (21)  resolve.rs (13)  cli.rs (7)
-  roundtrip.rs (9)  common/mod.rs (helpers)
+  lexer.rs  parser.rs  diagnostics.rs  resolve.rs  types.rs  cli.rs  roundtrip.rs  common/mod.rs (helpers)
 ```
 
 Commands:

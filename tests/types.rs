@@ -1,0 +1,337 @@
+//! Type checking (M2): the E03xx codes, their fixes, inference and typed holes.
+
+use writ::program::{FileReport, SourceFile, check, check_source};
+use writ::{LineIndex, apply_fixes};
+
+fn rendered(report: &FileReport) -> String {
+    let index = LineIndex::new(&report.src);
+    report
+        .diagnostics
+        .iter()
+        .map(|d| d.render(&index, &report.path))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn codes(src: &str) -> Vec<&'static str> {
+    check_source("main", src)
+        .diagnostics
+        .iter()
+        .map(|d| d.code)
+        .filter(|c| !c.starts_with('W'))
+        .collect()
+}
+
+fn ok(src: &str) {
+    let report = check_source("main", src);
+    assert!(report.is_ok(), "{}\n{src}", rendered(&report));
+}
+
+/// Applies every fix, then returns the new text and its remaining error codes.
+fn fixed(src: &str) -> (String, Vec<&'static str>) {
+    let report = check_source("main", src);
+    let text = apply_fixes(src, &report.diagnostics);
+    (text.clone(), codes(&text))
+}
+
+const SHAPES: &str = "record Point\n    x: Int\n    y: Int\nend Point\n\nenum Shape\n    Circle(Int)\n    Square { side: Int }\n    Empty\nend Shape\n\n";
+
+fn with_shapes(rest: &str) -> String {
+    format!("{SHAPES}{rest}")
+}
+
+#[test]
+fn examples_and_std_type_check() {
+    for (module, path) in [
+        ("bank", "examples/bank.writ"),
+        ("algorithms", "examples/algorithms.writ"),
+    ] {
+        let src = std::fs::read_to_string(path).unwrap();
+        let report = check_source(module, &src);
+        assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+    }
+    for report in check(Vec::new()) {
+        assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+    }
+}
+
+#[test]
+fn mismatched_types() {
+    assert_eq!(
+        codes("fn f() -> Int\ndo\n    \"text\"\nend f\n"),
+        vec!["E0300"]
+    );
+    assert_eq!(
+        codes("fn f(x: Int) -> Bool\n    requires x\ndo\n    true\nend f\n"),
+        vec!["E0300"]
+    );
+    assert_eq!(
+        codes("fn f(x: Int) -> Int\ndo\n    if x then 1 else 2 end if\nend f\n"),
+        vec!["E0300"]
+    );
+    assert_eq!(
+        codes("fn f() -> List<Int>\ndo\n    [1, \"two\"]\nend f\n"),
+        vec!["E0300"]
+    );
+    assert_eq!(
+        codes(
+            "fn f() -> Int\ndo\n    var t = 0\n    for c in \"abc\" do\n        t = t + 1\n    end for\n    t\nend f\n"
+        ),
+        vec!["E0300"]
+    );
+    ok("fn f(x: Int) -> Int\ndo\n    if x > 0 then\n        return 1\n    end if\n    2\nend f\n");
+}
+
+#[test]
+fn fields_and_records() {
+    assert_eq!(
+        codes(&with_shapes("fn f(p: Point) -> Int\ndo\n    p.z\nend f\n")),
+        vec!["E0301"]
+    );
+    let typo = with_shapes("fn f(p: Point) -> Int\ndo\n    p.yy\nend f\n");
+    let (text, left) = fixed(&typo);
+    assert!(text.contains("    p.y\n"), "{text}");
+    assert!(left.is_empty());
+    assert_eq!(
+        codes(&with_shapes(
+            "fn f(p: Point) -> Point\ndo\n    p with { z: 1 }\nend f\n"
+        )),
+        vec!["E0301"]
+    );
+    let method = "fn f(xs: List<Int>) -> Int\ndo\n    xs.len\nend f\n";
+    assert_eq!(codes(method), vec!["E0301"]);
+    assert!(fixed(method).0.contains("xs.len()"));
+
+    let missing = with_shapes("fn f() -> Point\ndo\n    Point { x: 1 }\nend f\n");
+    assert_eq!(codes(&missing), vec!["E0302"]);
+    let (text, left) = fixed(&missing);
+    assert!(text.contains("Point { x: 1, y: ? }"), "{text}");
+    assert!(left.is_empty(), "{left:?}");
+    let empty = with_shapes("fn f() -> Shape\ndo\n    Square {}\nend f\n");
+    assert!(fixed(&empty).0.contains("Square { side: ? }"));
+    let pattern = with_shapes(
+        "fn f(p: Point) -> Int\ndo\n    match p\n    case Point { x } then\n        x\n    end match\nend f\n",
+    );
+    assert_eq!(codes(&pattern), vec!["E0302"]);
+    assert!(fixed(&pattern).0.contains("case Point { x, .. } then"));
+}
+
+#[test]
+fn match_must_be_exhaustive() {
+    let src = with_shapes(
+        "fn f(s: Shape) -> Int\ndo\n    match s\n    case Circle(r) then\n        r\n    end match\nend f\n",
+    );
+    assert_eq!(codes(&src), vec!["E0303"]);
+    let (text, left) = fixed(&src);
+    assert!(
+        text.contains(
+            "    case Square { .. } then\n        ?\n    case Empty then\n        ?\n    end match"
+        ),
+        "{text}"
+    );
+    assert!(left.is_empty(), "{left:?}");
+    ok(&with_shapes(
+        "fn f(s: Shape) -> Int\ndo\n    match s\n    case Circle(r) then\n        r\n    case _ then\n        0\n    end match\nend f\n",
+    ));
+    let guarded = with_shapes(
+        "fn f(s: Shape) -> Int\ndo\n    match s\n    case Circle(r) if r > 0 then\n        r\n    case Square { .. } then\n        1\n    case Empty then\n        0\n    end match\nend f\n",
+    );
+    assert_eq!(
+        codes(&guarded),
+        vec!["E0303"],
+        "a guarded arm covers nothing"
+    );
+    assert_eq!(
+        codes(
+            "fn f(b: Bool) -> Int\ndo\n    match b\n    case true then\n        1\n    end match\nend f\n"
+        ),
+        vec!["E0303"]
+    );
+    assert_eq!(
+        codes(
+            "fn f(n: Int) -> Int\ndo\n    match n\n    case 0 then\n        1\n    end match\nend f\n"
+        ),
+        vec!["E0303"]
+    );
+    assert_eq!(
+        codes(
+            "fn f(o: Option<Int>) -> Int\ndo\n    match o\n    case Some(0) then\n        1\n    case None then\n        0\n    end match\nend f\n"
+        ),
+        vec!["E0303"]
+    );
+}
+
+#[test]
+fn arity_and_labels() {
+    let fns = "fn add(a: Int, b: Int) -> Int\ndo\n    a + b\nend add\n\n";
+    let missing = format!("{fns}fn f() -> Int\ndo\n    add(a: 1)\nend f\n");
+    assert_eq!(codes(&missing), vec!["E0304"]);
+    assert!(fixed(&missing).0.contains("add(a: 1, b: ?)"));
+    let typo = format!("{fns}fn f() -> Int\ndo\n    add(a: 1, bb: 2)\nend f\n");
+    assert_eq!(codes(&typo), vec!["E0305"]);
+    let (text, left) = fixed(&typo);
+    assert!(text.contains("add(a: 1, b: 2)"), "{text}");
+    assert!(left.is_empty());
+    assert_eq!(
+        codes(&format!(
+            "{fns}fn f() -> Int\ndo\n    add(a: 1, a: 2)\nend f\n"
+        )),
+        vec!["E0304", "E0305"]
+    );
+    assert_eq!(
+        codes("fn one(x: Int) -> Int\ndo\n    x\nend one\n\nfn f() -> Int\ndo\n    one()\nend f\n"),
+        vec!["E0304"]
+    );
+    assert_eq!(
+        codes("fn f(g: fn(Int) -> Int) -> Int\ndo\n    g(1)\nend f\n"),
+        Vec::<&str>::new()
+    );
+}
+
+#[test]
+fn question_mark_needs_a_compatible_return_type() {
+    assert_eq!(
+        codes("fn f(s: String) -> Int\ndo\n    s.to_int()?\nend f\n"),
+        vec!["E0306"]
+    );
+    assert_eq!(
+        codes(
+            "enum E\n    Bad\nend E\n\nfn f(s: String) -> Result<Int, E>\ndo\n    Ok(s.to_int()?)\nend f\n"
+        ),
+        vec!["E0306"]
+    );
+    assert_eq!(
+        codes("fn f(x: Int) -> Result<Int, String>\ndo\n    Ok(x?)\nend f\n"),
+        vec!["E0306"]
+    );
+    ok("fn f(s: String) -> Result<Int, String>\ndo\n    Ok(s.to_int()? + 1)\nend f\n");
+    ok("fn f(xs: List<Int>) -> Option<Int>\ndo\n    Some(xs.first()? + 1)\nend f\n");
+}
+
+#[test]
+fn methods_operators_and_calls() {
+    let typo = "fn f(xs: List<Int>) -> Int\ndo\n    xs.lenn()\nend f\n";
+    assert_eq!(codes(typo), vec!["E0307"]);
+    assert!(fixed(typo).0.contains("xs.len()"));
+    assert_eq!(
+        codes("fn f() -> List<Int>\ndo\n    List.len()\nend f\n"),
+        vec!["E0307"]
+    );
+    assert_eq!(
+        codes("fn f() -> Bool\ndo\n    true + false\nend f\n"),
+        vec!["E0308"]
+    );
+    assert_eq!(
+        codes("fn f() -> Bool\ndo\n    \"a\" * \"b\" == \"ab\"\nend f\n"),
+        vec!["E0308"]
+    );
+    assert_eq!(
+        codes("fn f() -> Int\ndo\n    let x = 1\n    x(2)\nend f\n"),
+        vec!["E0312"]
+    );
+}
+
+#[test]
+fn only_var_bindings_can_be_assigned() {
+    let src = "fn f() -> Int\ndo\n    let k = 1\n    k = 2\n    k\nend f\n";
+    assert_eq!(codes(src), vec!["E0309"]);
+    let (text, left) = fixed(src);
+    assert!(text.contains("    var k = 1\n"), "{text}");
+    assert!(left.is_empty());
+    assert_eq!(
+        codes("fn f(k: Int) -> Int\ndo\n    k = 2\n    k\nend f\n"),
+        vec!["E0309"]
+    );
+}
+
+const LEDGER: &str = "interface Store\n    fn get(self, key: Int) -> Int\n        intent \"G.\"\n\n    fn put(self, key: Int, value: Int) -> Store\n        intent \"P.\"\nend Store\n\nrecord Memory\n    items: List<Int>\nend Memory\n\n";
+
+#[test]
+fn impls_define_every_interface_method() {
+    let src = format!(
+        "{LEDGER}impl Store for Memory\n    fn get(self, key: Int) -> Int\n    do\n        key\n    end get\nend impl\n"
+    );
+    assert_eq!(codes(&src), vec!["E0310"]);
+    let (text, left) = fixed(&src);
+    assert!(
+        text.contains("    end get\n\n    fn put(self, key: Int, value: Int) -> Store\n    do\n        ?\n    end put\nend impl\n"),
+        "{text}"
+    );
+    assert!(left.is_empty(), "{left:?}\n{text}");
+    let extra = format!(
+        "{LEDGER}impl Store for Memory\n    fn get(self, key: Int) -> Int\n    do\n        key\n    end get\n\n    fn put(self, key: Int, value: Int) -> Store\n    do\n        self\n    end put\n\n    fn more(self) -> Int\n    do\n        1\n    end more\nend impl\n"
+    );
+    assert_eq!(codes(&extra), vec!["E0311"]);
+}
+
+#[test]
+fn values_coerce_to_the_interfaces_they_implement() {
+    let impl_block = "impl Store for Memory\n    fn get(self, key: Int) -> Int\n    do\n        key\n    end get\n\n    fn put(self, key: Int, value: Int) -> Store\n    do\n        self\n    end put\nend impl\n\n";
+    let use_it = "fn read(store: Store) -> Int\ndo\n    store.get(1)\nend read\n\nfn f(m: Memory) -> Int\ndo\n    read(m)\nend f\n";
+    ok(&format!("{LEDGER}{impl_block}{use_it}"));
+    assert_eq!(codes(&format!("{LEDGER}{use_it}")), vec!["E0300"]);
+}
+
+#[test]
+fn generics_are_inferred() {
+    ok(
+        "fn twice<T>(x: T, f: fn(T) -> T) -> T\ndo\n    f(f(x))\nend twice\n\nfn g() -> Int\ndo\n    twice(x: 1, f: fn(n) do n + 1 end fn)\nend g\n",
+    );
+    ok(
+        "fn g(xs: List<Int>) -> List<String>\ndo\n    xs.map(fn(n) do n.to_string() end fn)\nend g\n",
+    );
+    assert_eq!(
+        codes(
+            "fn g(xs: List<Int>) -> List<Int>\ndo\n    xs.map(fn(n) do n.to_string() end fn)\nend g\n"
+        ),
+        vec!["E0300"]
+    );
+    ok("fn g() -> Int\ndo\n    let xs: List<Int> = List.empty()\n    xs.len()\nend g\n");
+    ok(
+        "use std.collections.Map\n\nfn g() -> Option<String>\ndo\n    Map.empty().insert(key: 1, value: \"one\").get(1)\nend g\n",
+    );
+    ok("fn g(name: String, n: Int) -> String\ndo\n    f\"{name} has {n + 1} items\"\nend g\n");
+}
+
+#[test]
+fn holes_report_their_expected_type() {
+    let src =
+        "fn f(a: Int, label: String, b: Int) -> Int\ndo\n    let c = a + 1\n    ?todo\nend f\n";
+    let report = check_source("main", src);
+    assert!(report.is_ok(), "{}", rendered(&report));
+    assert_eq!(report.holes.len(), 1);
+    let hole = &report.holes[0];
+    assert_eq!(hole.name.as_deref(), Some("todo"));
+    assert_eq!(hole.expected, "Int");
+    assert_eq!(hole.candidates, vec!["c", "b", "a"]);
+    let nested = check_source(
+        "main",
+        "fn f(xs: List<Int>) -> List<String>\ndo\n    xs.map(fn(n) do ? end fn)\nend f\n",
+    );
+    assert_eq!(nested.holes[0].expected, "String");
+    assert!(nested.holes[0].candidates.is_empty());
+}
+
+#[test]
+fn errors_in_other_modules_do_not_block_signatures() {
+    let lib = SourceFile {
+        module: "lib".to_string(),
+        path: "lib.writ".to_string(),
+        src: "pub fn answer() -> Int\n    intent \"A.\"\ndo\n    \"wrong\"\nend answer\n"
+            .to_string(),
+    };
+    let main = SourceFile {
+        module: "main".to_string(),
+        path: "main.writ".to_string(),
+        src: "use lib.answer\n\nfn f() -> String\ndo\n    answer()\nend f\n".to_string(),
+    };
+    let reports = check(vec![lib, main]);
+    let lib_codes: Vec<_> = reports[0].diagnostics.iter().map(|d| d.code).collect();
+    let main_codes: Vec<_> = reports[1].diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(lib_codes, vec!["E0300"]);
+    assert_eq!(
+        main_codes,
+        vec!["E0300"],
+        "main still sees `answer() -> Int`"
+    );
+}

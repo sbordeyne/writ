@@ -27,6 +27,13 @@ pub fn format_module(module: &Module) -> String {
     p.out
 }
 
+/// A function signature and its clauses, as `writ fmt` prints them.
+pub fn format_fn_sig(sig: &FnSig) -> String {
+    let mut p = Printer::default();
+    p.fn_sig(sig);
+    p.out
+}
+
 fn use_key(u: &Use) -> String {
     let mut key = path_text(&u.path);
     if let Some(alias) = &u.alias {

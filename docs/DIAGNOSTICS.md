@@ -14,8 +14,12 @@ flowchart LR
     parse -->|clean AST| items[collect items per module]
     items --> scope[build each module's scope: prelude, own items, imports]
     scope --> walk[walk bodies and resolve every name]
-    walk --> report[diagnostics + resolution side table]
+    walk --> types[type check bodies against signatures]
+    types --> report[diagnostics + resolution side table + typed holes]
 ```
+
+Type checking only runs on a module that resolved without errors. Its signatures are still used by the
+modules that import it.
 
 ## Name resolution (M1)
 
@@ -31,6 +35,47 @@ flowchart LR
 | `W0201` | warning | Unused variable: `let`, `var`, a `for` variable or a pattern binding. Parameters are part of a signature and are never reported. | replace a pattern or loop binding with `_`; a `let` has no automatic fix, since removing it could drop a side effect |
 
 Warnings do not fail `writ check` unless `--deny-warnings` is given.
+
+## Type checking (M2)
+
+| Code | Severity | Rule | Fix provided |
+|------|----------|------|--------------|
+| `E0300` | error | Mismatched types, including a contract (`requires`, `ensures`, `invariant`, `assert`) that is not `Bool`, a pattern of the wrong type, and a `for` over something that is not a `List` or a range | – |
+| `E0301` | error | No such field: field access or `with` on a record that lacks it | replace with the closest field; add `()` when the name is a method |
+| `E0302` | error | Missing fields: a record literal must set every field; a record pattern lists every field or ends with `..` | add the missing fields as `?` holes; add `..` to a pattern |
+| `E0303` | error | `match` is not exhaustive | add the missing `case ... then ?` arms |
+| `E0304` | error | Wrong number of arguments: missing or extra arguments, or a method with a different arity than its interface | add the missing arguments as `?` holes |
+| `E0305` | error | Unknown or repeated argument label | replace with the closest parameter name |
+| `E0306` | error | `?` on something that is not a `Result` or `Option`, or in a function whose return type cannot carry the failure | – |
+| `E0307` | error | No such method, or a method called on a type instead of a value | replace with the closest method name |
+| `E0308` | error | Operator not defined for the operand type (`+` on `Bool`, `*` on `String`...) | – |
+| `E0309` | error | Assignment to a binding that is not a `var` | replace `let` with `var` |
+| `E0310` | error | An `impl` of an interface lacks some of its methods | add the missing methods with `?` bodies |
+| `E0311` | error | A method in an interface `impl` that the interface does not declare | – |
+| `E0312` | error | Call of something that is not a function | – |
+
+Every fix that cannot know the right value inserts a typed hole `?`. `writ holes` then lists each hole with
+the type it must have and the local values of exactly that type:
+
+```text
+$ writ holes main.writ
+main.writ:12:9 ?todo: Int  (in scope: total, count)
+```
+
+### What the checker knows
+
+* Signatures are mandatory, so each function is checked on its own. Inside a body, types flow both ways: an
+  expected type is pushed into lambdas, list literals, `if` and `match`, and inference variables solve
+  generic arguments and unannotated lambda parameters. Lambda arguments are checked after the other
+  arguments, so `map(items: xs, transform: fn(x) do x * 2 end fn)` knows `x` from `xs`.
+* Refinements are erased to their base type: `Money where >= 0` is checked as `Int`.
+* A value whose type implements an interface can be passed where the interface is expected. There is no
+  other subtyping.
+* A function returning `Unit` ignores the value of its last expression.
+* `match` exhaustiveness is deliberately simple: an unguarded arm covers a variant when its payload pattern
+  cannot fail; `_` or a binding covers everything. `Some(0)` covers nothing, so the checker never misses a
+  case but can ask for an arm a finer analysis would not need.
+* Not yet checked: generic bounds (`T: Eq`), the types inside refinements, and assignment to fields.
 
 ## Scopes
 
