@@ -1,0 +1,11 @@
+[tools]
+rust = { version = "stable", components = "clippy,rustfmt" }
+
+[tasks.build]
+run = "cargo build --release"
+
+[tasks.test]
+run = "cargo test"
+
+[tasks.lint]
+run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings"]

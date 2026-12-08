@@ -1,0 +1,97 @@
+use std.collections.Map
+use std.db.Db
+use std.money.Money
+
+pub type AccountId = Int where > 0
+    intent "Database identifier of a customer account."
+
+pub const max_daily_withdrawal: Money = 2_000
+    intent "Hard ceiling on what any account can withdraw in one day."
+
+pub record Account
+    intent "A customer account as stored in the ledger."
+    id: AccountId
+    balance: Money where >= 0
+    daily_limit: Money where 0..max_daily_withdrawal
+    frozen: Bool
+    invariant self.balance >= 0
+end Account
+
+pub enum WithdrawError
+    intent "Why a withdrawal was refused."
+    InsufficientFunds { balance: Money }
+    AccountFrozen
+    LimitExceeded { limit: Money, requested: Money }
+    Storage(Db.Error)
+end WithdrawError
+
+pub interface Ledger
+    intent "Read and write access to account balances."
+
+    fn find(self, account: AccountId) -> Option<Account>
+
+    fn save(self, account: Account) -> Result<Unit, Db.Error>
+        ensures result.ok => self.find(account.id) == Some(account)
+end Ledger
+
+pub fn withdraw(ledger: Ledger, acct: AccountId, amount: Money where > 0) -> Result<Money where >= 0, WithdrawError>
+    requires ledger.find(acct).is_some()
+    ensures result.ok => result.value == old(ledger.find(acct).unwrap().balance) - amount
+    intent "Debit an account; the balance can never go negative."
+do
+    let account = ledger.find(acct).unwrap()
+    if account.frozen then
+        return Err(AccountFrozen)
+    else if amount > account.daily_limit then
+        return Err(LimitExceeded { limit: account.daily_limit, requested: amount })
+    else if account.balance < amount then
+        return Err(InsufficientFunds { balance: account.balance })
+    end if
+    note "Saving a copy keeps the stored record immutable until the write succeeds."
+    let updated = account with { balance: account.balance - amount }
+    match ledger.save(updated)
+    case Ok(_) then
+        Ok(updated.balance)
+    case Err(error) then
+        Err(Storage(error))
+    end match
+end withdraw
+
+pub fn describe(error: WithdrawError) -> String
+    intent "One-line, user-facing explanation of a refused withdrawal."
+do
+    match error
+    case InsufficientFunds { balance } then
+        "insufficient funds: balance is " + balance.to_string()
+    case AccountFrozen then
+        "the account is frozen"
+    case LimitExceeded { limit, .. } then
+        "daily limit of " + limit.to_string() + " exceeded"
+    case Storage(_) then
+        "temporary storage failure, please retry"
+    end match
+end describe
+
+record MemoryLedger
+    accounts: Map<AccountId, Account>
+end MemoryLedger
+
+impl Ledger for MemoryLedger
+    fn find(self, account: AccountId) -> Option<Account>
+    do
+        self.accounts.get(account)
+    end find
+
+    fn save(self, account: Account) -> Result<Unit, Db.Error>
+    do
+        self.accounts = self.accounts.insert(key: account.id, value: account)
+        Ok(Unit)
+    end save
+end impl
+
+test "withdraw refuses overdrafts" do
+    let account = Account { id: 1, balance: 50, daily_limit: 500, frozen: false }
+    let ledger = MemoryLedger { accounts: Map.empty().insert(key: 1, value: account) }
+    let outcome = withdraw(ledger: ledger, acct: 1, amount: 80)
+    assert outcome == Err(InsufficientFunds { balance: 50 })
+end test

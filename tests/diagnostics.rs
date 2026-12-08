@@ -1,0 +1,222 @@
+mod common;
+
+use common::{codes, in_fn};
+use writ::{apply_fixes, parse};
+
+fn first_fix(src: &str) -> String {
+    let parsed = parse(src);
+    assert!(
+        !parsed.diagnostics.is_empty(),
+        "expected a diagnostic for:\n{src}"
+    );
+    apply_fixes(src, &parsed.diagnostics)
+}
+
+#[test]
+fn wrong_end_label_is_fixed() {
+    let src = "fn f() -> Int\ndo\n    while x do\n        x = 1\n    end for\n    1\nend g\n";
+    assert_eq!(codes(src), vec!["E0101", "E0101"]);
+    let fixed = first_fix(src);
+    assert!(fixed.contains("end while") && fixed.contains("end f"));
+    assert!(parse(&fixed).is_ok());
+}
+
+#[test]
+fn missing_end_label_is_inserted() {
+    let src = "fn f() -> Int\ndo\n    1\nend\n";
+    assert_eq!(codes(src), vec!["E0101"]);
+    assert_eq!(first_fix(src), "fn f() -> Int\ndo\n    1\nend f\n");
+}
+
+#[test]
+fn multi_argument_calls_need_labels() {
+    assert_eq!(codes(&in_fn("transfer(a, b)")), vec!["E0102"]);
+    assert_eq!(codes(&in_fn("transfer(from: a, b)")), vec!["E0102"]);
+    assert!(codes(&in_fn("transfer(from: a, to: b)")).is_empty());
+    assert!(codes(&in_fn("print(x)")).is_empty());
+}
+
+#[test]
+fn and_or_cannot_mix() {
+    assert_eq!(codes(&in_fn("a and b or c")), vec!["E0103"]);
+    assert!(codes(&in_fn("(a and b) or c")).is_empty());
+    assert!(codes(&in_fn("a and b and c")).is_empty());
+    assert_eq!(
+        codes("type T = Int where > 0 and < 5 or == 9\n"),
+        vec!["E0103"]
+    );
+}
+
+#[test]
+fn comparisons_do_not_chain() {
+    assert_eq!(codes(&in_fn("a < b < c")), vec!["E0104"]);
+    assert_eq!(codes(&in_fn("a..b..c")), vec!["E0104"]);
+}
+
+#[test]
+fn only_places_are_assignable() {
+    assert_eq!(codes(&in_fn("f(x) = 3\n1")), vec!["E0105"]);
+    assert!(codes(&in_fn("var x = 1\nx = 2\nself.y.z = 3\nx")).is_empty());
+}
+
+#[test]
+fn equals_in_condition_suggests_double_equals() {
+    let src = in_fn("if a = b then\n    1\nelse\n    2\nend if");
+    assert_eq!(codes(&src), vec!["E0100"]);
+    let fixed = first_fix(&src);
+    assert!(fixed.contains("if a == b then"));
+    assert!(parse(&fixed).is_ok());
+}
+
+#[test]
+fn naming_conventions_with_linked_end_label() {
+    let src = "fn getBalance(AccountId: Int) -> int\ndo\n    1\nend getBalance\n";
+    assert_eq!(codes(src), vec!["E0106", "E0106", "E0106"]);
+    let fixed = first_fix(src);
+    assert_eq!(
+        fixed,
+        "fn get_balance(account_id: Int) -> Int\ndo\n    1\nend get_balance\n"
+    );
+    assert!(parse(&fixed).is_ok());
+
+    let types = "record account\n    Balance: Int\nend account\n";
+    assert_eq!(
+        apply_fixes(types, &parse(types).diagnostics),
+        "record Account\n    balance: Int\nend Account\n"
+    );
+}
+
+#[test]
+fn public_items_need_an_intent() {
+    assert_eq!(
+        codes("pub fn f() -> Int\ndo\n    1\nend f\n"),
+        vec!["E0107"]
+    );
+    assert_eq!(codes("pub type Id = Int\n"), vec!["E0107"]);
+    assert_eq!(
+        codes("pub type Id = Int\n    intent \"  \"\n"),
+        vec!["E0107"]
+    );
+    assert!(codes("pub type Id = Int\n    intent \"Row id.\"\n").is_empty());
+    assert!(codes("fn private() -> Int\ndo\n    1\nend private\n").is_empty());
+    let method = "impl A\n    pub fn m(self) -> Int\n    do\n        1\n    end m\nend impl\n";
+    assert_eq!(codes(method), vec!["E0107"]);
+}
+
+#[test]
+fn duplicate_intent_is_removable() {
+    let src = "fn f() -> Int\n    intent \"a\"\n    intent \"b\"\ndo\n    1\nend f\n";
+    assert_eq!(codes(src), vec!["E0108"]);
+    assert!(parse(&first_fix(src)).is_ok());
+}
+
+#[test]
+fn self_parameter_placement() {
+    assert_eq!(
+        codes("fn f(self) -> Int\ndo\n    1\nend f\n"),
+        vec!["E0109"]
+    );
+    assert_eq!(
+        codes("impl A\n    fn m(x: Int, self) -> Int\n    do\n        1\n    end m\nend impl\n"),
+        vec!["E0109"]
+    );
+}
+
+#[test]
+fn misplaced_items() {
+    let pub_impl = "pub impl A\n    fn m(self) -> Int\n    do\n        1\n    end m\nend impl\n";
+    assert_eq!(codes(pub_impl), vec!["E0110"]);
+    assert!(parse(&first_fix(pub_impl)).is_ok());
+    assert_eq!(
+        codes("interface I\n    fn m(self) -> Int\n    do\n        1\n    end m\nend I\n"),
+        vec!["E0110"]
+    );
+    assert_eq!(
+        codes(&in_fn("fn helper(x: Int) -> Int do x end fn\n1")),
+        vec!["E0110"]
+    );
+    assert_eq!(codes("enum E\n    Pair(Int, Int)\nend E\n"), vec!["E0110"]);
+}
+
+#[test]
+fn missing_types_at_boundaries() {
+    assert_eq!(
+        codes("fn f(amount) -> Int\ndo\n    amount\nend f\n"),
+        vec!["E0111"]
+    );
+    assert_eq!(codes("record R\n    balance\nend R\n"), vec!["E0111"]);
+    assert_eq!(codes("const limit = 3\n"), vec!["E0111"]);
+}
+
+#[test]
+fn recovery_reports_every_broken_function() {
+    let src = "\
+fn a() -> Int
+do
+    let = 1
+    2
+end a
+
+fn b() -> Int
+do
+    if x then
+        1
+    end while
+end b
+
+fn c() -> Int
+do
+    (1 +
+end c
+
+fn good() -> Int
+do
+    42
+end good
+";
+    let parsed = parse(src);
+    let lines: Vec<usize> = parsed
+        .diagnostics
+        .iter()
+        .map(|d| writ::LineIndex::new(src).position(d.span.lo).line)
+        .collect();
+    assert!(lines.contains(&3), "{lines:?}");
+    assert!(lines.contains(&11), "{lines:?}");
+    assert!(lines.iter().any(|l| (16..=17).contains(l)), "{lines:?}");
+    let names: Vec<String> = parsed
+        .module
+        .decls
+        .iter()
+        .filter_map(|d| d.kind.name().map(|n| n.name.clone()))
+        .collect();
+    assert!(names.contains(&"good".to_string()), "{names:?}");
+}
+
+#[test]
+fn json_diagnostics_carry_positions_and_fixes() {
+    let src = "fn f() -> Int\ndo\n    a && b\nend f\n";
+    let parsed = parse(src);
+    let json = parsed.diagnostics[0].to_json(&writ::LineIndex::new(src));
+    assert_eq!(json["code"], "E0006");
+    assert_eq!(json["span"]["start"]["line"], 3);
+    assert_eq!(json["span"]["start"]["col"], 7);
+    assert_eq!(json["fix"]["edits"][0]["replacement"], "and");
+}
+
+#[test]
+fn every_fix_converges_on_a_typical_ai_mistake_file() {
+    let src = "\
+fn Transfer(from: Int, to: Int) -> Int
+do
+    // ensure accounts differ
+    if from = to then
+        return 0;
+    end if
+    let ok = !blocked && 'yes' == answer
+    ok::value
+end
+";
+    let fixed = apply_fixes(src, &parse(src).diagnostics);
+    let remaining = parse(&fixed);
+    assert!(remaining.is_ok(), "{fixed}\n{:?}", remaining.diagnostics);
+}

@@ -1,0 +1,125 @@
+# Writ — front end (v0.1)
+
+Writ is a compiled, statically typed language designed to be **written by AI agents** and **reviewed by
+humans through contracts** rather than code. This crate is its front end: lexer, parser, AST, structured
+diagnostics with machine-applicable fixes, and the canonical formatter.
+
+* **Grammar:** [`GRAMMAR.md`](GRAMMAR.md) is the normative EBNF, plus the design rules behind it.
+* **Examples:** [`examples/bank.writ`](examples/bank.writ) and [`examples/algorithms.writ`](examples/algorithms.writ).
+
+```writ
+pub fn withdraw(db: Db.Write, acct: AccountId, amount: Money where > 0) -> Result<Money where >= 0, WithdrawError>
+    requires db.exists(acct)
+    ensures result.ok => result.value == old(db.balance(acct)) - amount
+    intent "Debit an account; the balance can never go negative."
+do
+    let balance = db.balance(acct)
+    if balance < amount then
+        return Err(InsufficientFunds { balance })
+    end if
+    db.set_balance(account: acct, to: balance - amount)
+    Ok(balance - amount)
+end withdraw
+```
+
+## Build and run
+
+Requires a stable Rust toolchain. The only dependencies are `serde` and `serde_json`.
+
+```sh
+cargo build --release
+cargo test
+
+writ check  file.writ [--json]          # diagnostics (exit 1 if any)
+writ parse  file.writ [--json]          # AST as JSON (+ diagnostics with --json)
+writ tokens file.writ [--json]          # token stream
+writ fmt    file.writ [--check|--write] # canonical form
+writ fix    file.writ [--write]         # apply every machine-applicable fix
+```
+
+Use `-` instead of a path to read from stdin.
+
+## What an agent gets back
+
+Given this function, which contains eight typical LLM mistakes:
+
+```writ
+pub fn Transfer(from: AccountId, to: AccountId, amount) -> Unit
+do
+    if from = to then
+        return
+    end if
+    // move the money
+    let ok = check(from, to) && amount > 0;
+    send(from: from, to: to, amount: amount)
+end transfer
+```
+
+`writ check --json` reports **all of them in one pass**. Each diagnostic has a stable code, a byte span and
+a line/column span, the expected and found tokens, and a fix when one can be computed. For example:
+
+```json
+{
+  "code": "E0100",
+  "severity": "error",
+  "message": "`=` assigns; it cannot be used in a condition",
+  "span": { "start": { "line": 3, "col": 13 }, "end": { "line": 3, "col": 14 }, "bytes": [79, 80] },
+  "expected": ["`then`"],
+  "found": "`=`",
+  "help": "compare with `==`",
+  "fix": { "message": "replace `=` with `==`", "edits": [{ "span": { "...": "..." }, "replacement": "==" }] }
+}
+```
+
+`writ fix` applies the mechanical fixes:
+
+* the rename to `transfer`, including the `end` label;
+* `=` to `==` in the condition;
+* the comment to `note "move the money"`;
+* `&&` to `and`, and the stray `;` removed.
+
+What is left needs judgement: the missing `intent`, the missing type on `amount`, and the unlabelled
+arguments in `check(from, to)`.
+
+## Layout
+
+| File | Role |
+|------|------|
+| `src/lexer.rs` | Source to tokens. Applies the newline rules, decodes literals, and recognises foreign syntax (`&&`, `//`, `;`...) with fixes. |
+| `src/parser/` | Recursive descent with error recovery: `mod.rs` (cursor, recovery, labelled ends), `decl.rs`, `expr.rs` (blocks, statements, expressions), `ty.rs` (types and refinements), `pattern.rs`. |
+| `src/ast.rs` | The AST. Every node has a span, and it serialises to JSON. |
+| `src/diagnostic.rs` | Diagnostic codes, human and JSON rendering, `apply_fixes`. |
+| `src/fmt.rs` | Canonical printer: AST to text, with the minimum parentheses. |
+| `src/naming.rs` | `lower_snake_case` / `UpperCamelCase` checks and conversions. |
+| `src/main.rs` | CLI. |
+| `tests/` | 54 integration tests: lexer, parser, every diagnostic code, formatter round-trips, robustness. |
+
+## Implementation notes
+
+* **Error recovery.** The parser never stops at the first error:
+  * A broken statement is skipped to the end of its line.
+  * A broken declaration is skipped to the next declaration that starts at column 1.
+  * A broken `if` / `while` / `for` header resumes after `then` / `do` when that keyword is on the same line.
+    Otherwise the construct is recorded as an *orphan*, and its `end`, `else` or `case` lines are skipped
+    instead of closing the enclosing block. This keeps one mistake from cascading into many errors.
+* **Newline handling.** It is split between the lexer and the parser. The lexer drops line breaks after
+  continuation tokens. The parser keeps a stack of "are newlines significant?" modes: delimited lists push
+  *insignificant* and blocks push *significant*. That is what allows a multi-line lambda inside call arguments.
+* **The formatter defines canonical form.** Tests check three things. Parsing the formatted output gives the
+  same AST, spans aside. Formatting is idempotent. The example files are already canonical.
+* **Robustness.** Tests parse every prefix of each example, every single-token deletion and duplication, and
+  6,000 random mutations, checking that the parser never panics or loops and that every span stays inside the file.
+* **Speed.** A 193,000-line file (5.9 MB) is checked in about 0.45 s by the release build, I/O included,
+  on one core.
+
+## Not yet implemented
+
+This is the front end only. Next, roughly in this order:
+
+1. Name resolution and module loading (file path = module path).
+2. Type checking with local inference, and typed holes that report their expected type.
+3. Capability-based effect checking: no capability parameter means no effect.
+4. Contract and refinement verification: SMT for `requires`, `ensures`, `where` and `invariant`, with
+   fallback to runtime checks and generated property tests.
+5. Content-addressed definitions (an AST hash per declaration) and the semantic diff for human review.
+6. Code generation, likely through Cranelift for fast debug builds and LLVM for release builds.

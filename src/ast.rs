@@ -1,0 +1,508 @@
+//! Abstract syntax tree. The AST, not the text, is the source of truth: the
+//! formatter regenerates canonical text from it. Every node carries a byte span.
+
+use crate::span::Span;
+use serde::Serialize;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Module {
+    pub uses: Vec<Use>,
+    pub decls: Vec<Decl>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Use {
+    pub path: Vec<Ident>,
+    pub alias: Option<Ident>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Intent {
+    pub text: String,
+    pub span: Span,
+}
+
+// ---------------------------------------------------------------- declarations
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Decl {
+    pub public: bool,
+    pub kind: DeclKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclKind {
+    Fn(FnDecl),
+    Record(RecordDecl),
+    Enum(EnumDecl),
+    TypeAlias(TypeAlias),
+    Const(ConstDecl),
+    Interface(InterfaceDecl),
+    Impl(ImplDecl),
+    Test(TestDecl),
+}
+
+impl DeclKind {
+    /// Declared name, for items that have one.
+    pub fn name(&self) -> Option<&Ident> {
+        match self {
+            DeclKind::Fn(f) => Some(&f.sig.name),
+            DeclKind::Record(r) => Some(&r.name),
+            DeclKind::Enum(e) => Some(&e.name),
+            DeclKind::TypeAlias(t) => Some(&t.name),
+            DeclKind::Const(c) => Some(&c.name),
+            DeclKind::Interface(i) => Some(&i.name),
+            DeclKind::Impl(_) | DeclKind::Test(_) => None,
+        }
+    }
+
+    pub fn intent(&self) -> Option<&Intent> {
+        match self {
+            DeclKind::Fn(f) => f.sig.intent.as_ref(),
+            DeclKind::Record(r) => r.intent.as_ref(),
+            DeclKind::Enum(e) => e.intent.as_ref(),
+            DeclKind::TypeAlias(t) => t.intent.as_ref(),
+            DeclKind::Const(c) => c.intent.as_ref(),
+            DeclKind::Interface(i) => i.intent.as_ref(),
+            DeclKind::Impl(_) | DeclKind::Test(_) => None,
+        }
+    }
+
+    pub fn keyword(&self) -> &'static str {
+        match self {
+            DeclKind::Fn(_) => "fn",
+            DeclKind::Record(_) => "record",
+            DeclKind::Enum(_) => "enum",
+            DeclKind::TypeAlias(_) => "type",
+            DeclKind::Const(_) => "const",
+            DeclKind::Interface(_) => "interface",
+            DeclKind::Impl(_) => "impl",
+            DeclKind::Test(_) => "test",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FnSig {
+    pub name: Ident,
+    pub generics: Vec<GenericParam>,
+    pub params: Vec<Param>,
+    pub ret: Option<Type>,
+    pub requires: Vec<Expr>,
+    pub ensures: Vec<Expr>,
+    pub intent: Option<Intent>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FnDecl {
+    pub sig: FnSig,
+    pub body: Block,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct GenericParam {
+    pub name: Ident,
+    pub bounds: Vec<Type>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Param {
+    SelfParam(Span),
+    Named { name: Ident, ty: Type },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RecordDecl {
+    pub name: Ident,
+    pub generics: Vec<GenericParam>,
+    pub intent: Option<Intent>,
+    pub fields: Vec<FieldDecl>,
+    pub invariants: Vec<Expr>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FieldDecl {
+    pub name: Ident,
+    pub ty: Type,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct EnumDecl {
+    pub name: Ident,
+    pub generics: Vec<GenericParam>,
+    pub intent: Option<Intent>,
+    pub variants: Vec<Variant>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Variant {
+    pub name: Ident,
+    pub payload: VariantPayload,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VariantPayload {
+    Unit,
+    Positional(Type),
+    Fields(Vec<FieldDecl>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TypeAlias {
+    pub name: Ident,
+    pub generics: Vec<GenericParam>,
+    pub ty: Type,
+    pub intent: Option<Intent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ConstDecl {
+    pub name: Ident,
+    pub ty: Type,
+    pub value: Expr,
+    pub intent: Option<Intent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct InterfaceDecl {
+    pub name: Ident,
+    pub generics: Vec<GenericParam>,
+    pub intent: Option<Intent>,
+    pub methods: Vec<FnSig>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ImplDecl {
+    pub interface: Option<Type>,
+    pub target: Type,
+    pub methods: Vec<Method>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Method {
+    pub public: bool,
+    pub decl: FnDecl,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TestDecl {
+    pub name: String,
+    pub body: Block,
+}
+
+// ---------------------------------------------------------------- types
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Type {
+    pub kind: TypeKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeKind {
+    Named {
+        path: Vec<Ident>,
+        args: Vec<Type>,
+    },
+    Fn {
+        params: Vec<Type>,
+        ret: Box<Type>,
+    },
+    Refined {
+        base: Box<Type>,
+        refinement: Box<Refinement>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Refinement {
+    pub kind: RefinementKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefinementKind {
+    /// `> 0`: the implicit subject compared with a value.
+    Compare {
+        op: BinOp,
+        value: Expr,
+    },
+    /// `0..100`: half-open range.
+    Range {
+        lo: Expr,
+        hi: Expr,
+    },
+    /// `nonempty`, `len_between(min: 1, max: 64)`.
+    Predicate {
+        name: Ident,
+        args: Vec<Arg>,
+    },
+    Not(Box<Refinement>),
+    /// `a and b and c`
+    All(Vec<Refinement>),
+    /// `a or b or c`
+    Any(Vec<Refinement>),
+}
+
+// ---------------------------------------------------------------- statements
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StmtKind {
+    Let {
+        mutable: bool,
+        name: Ident,
+        ty: Option<Type>,
+        value: Expr,
+    },
+    Assign {
+        target: Expr,
+        value: Expr,
+    },
+    Return(Option<Expr>),
+    Break,
+    Continue,
+    While {
+        cond: Expr,
+        body: Block,
+    },
+    For {
+        var: Ident,
+        iter: Expr,
+        body: Block,
+    },
+    Assert(Expr),
+    Note(String),
+    Expr(Expr),
+}
+
+// ---------------------------------------------------------------- expressions
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExprKind {
+    Lit(Lit),
+    Name(String),
+    SelfRef,
+    /// Typed hole: `?` or `?name`.
+    Hole(Option<String>),
+    List(Vec<Expr>),
+    Unary {
+        op: UnaryOp,
+        operand: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Arg>,
+    },
+    Field {
+        base: Box<Expr>,
+        name: Ident,
+    },
+    /// Postfix `?`: propagate an `Err` / `None`.
+    Try(Box<Expr>),
+    Record {
+        ctor: Box<Expr>,
+        fields: Vec<FieldInit>,
+    },
+    With {
+        base: Box<Expr>,
+        fields: Vec<FieldInit>,
+    },
+    If {
+        branches: Vec<IfBranch>,
+        else_block: Option<Block>,
+    },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
+    Lambda {
+        params: Vec<LambdaParam>,
+        ret: Option<Type>,
+        body: Block,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lit {
+    Int(String),
+    Float(String),
+    Str(String),
+    Bool(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnaryOp {
+    Neg,
+    Not,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BinOp {
+    Implies,
+    And,
+    Or,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Range,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+impl BinOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BinOp::Implies => "=>",
+            BinOp::And => "and",
+            BinOp::Or => "or",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::Range => "..",
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+        }
+    }
+
+    /// Binding strength; see GRAMMAR.md section 4.
+    pub fn precedence(self) -> u8 {
+        match self {
+            BinOp::Implies => 1,
+            BinOp::And | BinOp::Or => 2,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => 4,
+            BinOp::Range => 5,
+            BinOp::Add | BinOp::Sub => 6,
+            BinOp::Mul | BinOp::Div | BinOp::Rem => 7,
+        }
+    }
+
+    pub fn is_comparison(self) -> bool {
+        self.precedence() == 4
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Arg {
+    pub label: Option<Ident>,
+    pub value: Expr,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FieldInit {
+    pub name: Ident,
+    pub value: Expr,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct IfBranch {
+    pub cond: Expr,
+    pub body: Block,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub guard: Option<Expr>,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LambdaParam {
+    pub name: Ident,
+    pub ty: Option<Type>,
+}
+
+// ---------------------------------------------------------------- patterns
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatternKind {
+    Wildcard,
+    Binding(String),
+    Lit {
+        negative: bool,
+        lit: Lit,
+    },
+    Ctor {
+        path: Vec<Ident>,
+        payload: CtorPayload,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CtorPayload {
+    None,
+    Positional(Box<Pattern>),
+    Fields {
+        fields: Vec<FieldPattern>,
+        rest: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FieldPattern {
+    pub name: Ident,
+    pub pattern: Pattern,
+}

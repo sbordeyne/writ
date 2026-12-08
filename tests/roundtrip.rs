@@ -1,0 +1,253 @@
+//! The formatter is the definition of canonical form. These tests check that it
+//! preserves meaning (same AST after re-parsing) and is idempotent, and that the
+//! parser terminates without panicking on broken input.
+
+mod common;
+
+use common::{parse_ok, shape};
+use writ::{format_module, lex, parse};
+
+const EXAMPLES: &[&str] = &["examples/bank.writ", "examples/algorithms.writ"];
+
+/// AST shape with `use` declarations sorted and deduplicated, since the
+/// formatter normalises their order.
+fn normalised_shape(module: &writ::ast::Module) -> serde_json::Value {
+    let mut value = shape(module);
+    if let Some(uses) = value["uses"].as_array_mut() {
+        uses.sort_by_key(|u| u.to_string());
+        uses.dedup();
+    }
+    value
+}
+
+fn assert_round_trip(src: &str) -> String {
+    let module = parse_ok(src);
+    let formatted = format_module(&module);
+    let reparsed = parse_ok(&formatted);
+    assert_eq!(
+        normalised_shape(&module),
+        normalised_shape(&reparsed),
+        "AST changed after formatting:\n{formatted}"
+    );
+    assert_eq!(
+        format_module(&reparsed),
+        formatted,
+        "formatter is not idempotent"
+    );
+    formatted
+}
+
+#[test]
+fn examples_are_canonical() {
+    for path in EXAMPLES {
+        let src = std::fs::read_to_string(path).unwrap();
+        assert_eq!(
+            assert_round_trip(&src),
+            src,
+            "{path} is not in canonical form"
+        );
+    }
+}
+
+#[test]
+fn messy_input_is_normalised() {
+    let messy = "\
+use std.z.Last
+use std.a.First
+use std.a.First
+
+
+fn   f(a: Int,b: Int,) -> Int
+    intent \"Adds.\"
+    requires a > 0
+    ensures result > 0
+do
+    let total = ((a) + (b * 2))
+    let r = Point { x: x, y: y, }
+    if total > 0 then
+        total
+    else
+        0
+    end if
+end f
+";
+    let expected = "\
+use std.a.First
+use std.z.Last
+
+fn f(a: Int, b: Int) -> Int
+    requires a > 0
+    ensures result > 0
+    intent \"Adds.\"
+do
+    let total = a + b * 2
+    let r = Point { x, y }
+    if total > 0 then total else 0 end if
+end f
+";
+    assert_eq!(assert_round_trip(messy), expected);
+}
+
+#[test]
+fn parentheses_are_kept_exactly_where_needed() {
+    let cases = [
+        "(a + b) * c",
+        "a - (b - c)",
+        "a - b - c",
+        "-(a + b)",
+        "(-a).abs()",
+        "not (a and b)",
+        "(a or b) and c",
+        "a and (b and c)",
+        "(a => b) => c",
+        "a => b => c",
+        "(a < b) == c",
+        "a..b + 1",
+        "(a..b).len()",
+        "(a + b) with { x: 1 }",
+        "a == -1",
+        "a - -1",
+    ];
+    for case in cases {
+        let src = common::in_fn(case);
+        let formatted = assert_round_trip(&src);
+        assert!(
+            formatted.contains(&format!("    {case}\n")),
+            "{case} became:\n{formatted}"
+        );
+    }
+}
+
+#[test]
+fn layout_of_blocks() {
+    let src = "\
+fn f() -> Int
+do
+    let short = if a then 1 else 2 end if
+    let long = if condition_one then some_function(argument: value) else other_function(argument: value) end if
+    let squares = xs.map(fn(x) do x * x end fn)
+    let nested = xs.map(fn(x) do
+        let y = x + 1
+        y * y
+    end fn)
+    let kind = match n
+    case 0 then
+        \"zero\"
+    case _ then
+        \"many\"
+    end match
+    kind
+end f
+";
+    let formatted = assert_round_trip(src);
+    assert!(formatted.contains("let short = if a then 1 else 2 end if\n"));
+    assert!(formatted.contains("let long = if condition_one then\n        some_function"));
+    assert!(formatted.contains("xs.map(fn(x) do x * x end fn)"));
+    assert!(
+        formatted.contains("xs.map(fn(x) do\n        let y = x + 1\n        y * y\n    end fn)")
+    );
+}
+
+#[test]
+fn strings_and_types_round_trip() {
+    let src = "\
+type Port = Int where 1..65_536 and not reserved
+
+type Odd = Int where (> 0 and < 10) or == -1
+
+type Callback = fn(Int, String) -> Result<Unit where valid, Error>
+
+const greeting: String = \"line\\n\\ttab \\\"quoted\\\" \\\\ \\u{1}\"
+
+fn g<T: Eq + Hash>(xs: List<T> where nonempty) -> Option<T>
+do
+    match xs.first()
+    case Some(x) if x != ? then
+        Some(x)
+    case None then
+        ?todo
+    end match
+end g
+";
+    assert_eq!(assert_round_trip(src), src);
+}
+
+#[test]
+fn parser_terminates_on_every_prefix() {
+    for path in EXAMPLES {
+        let src = std::fs::read_to_string(path).unwrap();
+        let boundaries: Vec<usize> = src.char_indices().map(|(i, _)| i).step_by(3).collect();
+        for end in boundaries {
+            let _ = parse(&src[..end]);
+        }
+    }
+}
+
+#[test]
+fn parser_terminates_when_any_token_is_deleted() {
+    for path in EXAMPLES {
+        let src = std::fs::read_to_string(path).unwrap();
+        for token in lex(&src).tokens {
+            let mutated = format!("{}{}", &src[..token.span.lo], &src[token.span.hi..]);
+            let _ = parse(&mutated);
+        }
+    }
+}
+
+#[test]
+fn parser_terminates_when_any_token_is_duplicated() {
+    for path in EXAMPLES {
+        let src = std::fs::read_to_string(path).unwrap();
+        for token in lex(&src).tokens {
+            let text = &src[token.span.lo..token.span.hi];
+            let mutated = format!("{}{text} {}", &src[..token.span.lo], &src[token.span.lo..]);
+            let _ = parse(&mutated);
+        }
+    }
+}
+
+#[test]
+fn parser_survives_random_mutations() {
+    // Deterministic xorshift so failures are reproducible.
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let fragments = [
+        "end", "end if", "if", "then", "else", "do", "match", "case", "fn", "(", ")", "{", "}",
+        "[", "]", "<", ">", ",", ".", "..", "?", "\"", "'", "//", "&&", ";", "\n", "  ", "=", "==",
+        "=>", "where", "not", "and", "or", "pub", "record", "_", "-", "0x", "1_", "é",
+    ];
+    for path in EXAMPLES {
+        let src = std::fs::read_to_string(path).unwrap();
+        let boundaries: Vec<usize> = src.char_indices().map(|(i, _)| i).collect();
+        for _ in 0..1500 {
+            let mut mutated = src.clone();
+            for _ in 0..(1 + next() % 4) {
+                let at = boundaries[(next() as usize) % boundaries.len()].min(mutated.len());
+                let at = (0..=at)
+                    .rev()
+                    .find(|i| mutated.is_char_boundary(*i))
+                    .unwrap_or(0);
+                if next() % 3 == 0 {
+                    let end = (at + (next() % 12) as usize).min(mutated.len());
+                    let end = (end..=mutated.len())
+                        .find(|i| mutated.is_char_boundary(*i))
+                        .unwrap();
+                    mutated.replace_range(at..end, "");
+                } else {
+                    let fragment = fragments[(next() as usize) % fragments.len()];
+                    mutated.insert_str(at, fragment);
+                }
+            }
+            let parsed = parse(&mutated);
+            // Any diagnostics must point inside the file.
+            for d in &parsed.diagnostics {
+                assert!(d.span.lo <= d.span.hi && d.span.hi <= mutated.len());
+            }
+        }
+    }
+}
