@@ -15,7 +15,7 @@ pub mod parser;
 pub mod span;
 pub mod token;
 
-pub use diagnostic::{Diagnostic, FixOutcome, apply_fixes, apply_fixes_counted};
+pub use diagnostic::{Diagnostic, FixOutcome, Severity, apply_fixes, apply_fixes_counted};
 pub use fmt::format_module;
 pub use lexer::lex;
 pub use parser::{MAX_DIAGNOSTICS, ParseResult, parse};

@@ -24,8 +24,9 @@ pub struct ParseResult {
 }
 
 impl ParseResult {
+    /// True if there are no errors. Warnings do not count.
     pub fn is_ok(&self) -> bool {
-        self.diagnostics.is_empty()
+        !crate::diagnostic::fails(&self.diagnostics, false)
     }
 }
 

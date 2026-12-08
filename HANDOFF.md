@@ -105,7 +105,7 @@ cargo run -- fix some_file.writ          # print the file with every mechanical 
   it also extends a rename fix (E0106) to the `end` label, so applying the fix keeps them in sync.
 * **Diagnostics.** Codes live in `diagnostic::codes`. `E00xx` are lexical and `E01xx` syntactic. Reserved
   ranges: `E02xx` name resolution, `E03xx` types, `E04xx` capabilities and effects, `E05xx` contracts and
-  refinements, `Wxxxx` warnings (severity does not exist yet). A fix is a list of `Edit { span, replacement }`.
+  refinements, `Wxxxx` warnings (`Diagnostic::warning`, see D024). A fix is a list of `Edit { span, replacement }`.
   `apply_fixes` applies them all and skips overlapping edits.
 * **Formatter.** `fmt.rs` prints from the AST only, never from the source text.
   * Parentheses come from `precedence()` plus the rule that `and` / `or` never mix.
@@ -171,7 +171,7 @@ Ranked by how much they will hurt the next milestones.
 5. **The formatter drops blank lines inside bodies.** Deliberate for now (Q6).
 6. ~~**`writ fix` silently drops overlapping edits,**~~ *Resolved in task 1.3 (D022, D023).* and hitting the 100-diagnostic cap is silent too. Report
    both.
-7. **Only `error` severity exists.** Warnings are needed by M1 (unused imports, unused variables).
+7. ~~**Only `error` severity exists.**~~ *Resolved in task 1.4 (D024).* Warnings are needed by M1 (unused imports, unused variables).
 8. **Columns count Unicode scalars.** LSP uses UTF-16 code units, so convert when the LSP is built (M6).
 9. **Interface method signatures do not require an `intent`** (Q7).
 10. **No shadowing** is part of the design but not enforced yet. That is the resolver's job (M1).

@@ -264,3 +264,46 @@ fn diagnostics_are_capped_and_flagged() {
     assert!(parsed.truncated);
     assert!(!parse(&in_fn("x;")).truncated);
 }
+
+#[test]
+fn warnings_have_their_own_severity() {
+    use writ::diagnostic::{fails, summary};
+    let src = "let x = 1\n";
+    let warning = writ::Diagnostic::warning("W0201", writ::Span::new(4, 5), "unused variable `x`");
+    let index = writ::LineIndex::new(src);
+    assert!(
+        warning
+            .render(&index, "f.writ")
+            .starts_with("warning[W0201]: ")
+    );
+    assert_eq!(warning.to_json(&index)["severity"], "warning");
+    let error = writ::Diagnostic::error("E0100", writ::Span::new(0, 3), "bad");
+    assert_eq!(error.to_json(&index)["severity"], "error");
+
+    assert!(!fails(std::slice::from_ref(&warning), false));
+    assert!(fails(std::slice::from_ref(&warning), true));
+    assert!(fails(std::slice::from_ref(&error), false));
+    assert!(!fails(&[], true));
+
+    assert_eq!(summary(&[]), None);
+    assert_eq!(
+        summary(std::slice::from_ref(&warning)).as_deref(),
+        Some("1 warning")
+    );
+    let both = [error.clone(), error, warning.clone(), warning];
+    assert_eq!(summary(&both).as_deref(), Some("2 errors, 2 warnings"));
+}
+
+#[test]
+fn warnings_do_not_make_a_parse_fail() {
+    let warning = writ::Diagnostic::warning("W0201", writ::Span::new(0, 1), "unused");
+    let parsed = writ::ParseResult {
+        module: writ::ast::Module {
+            uses: Vec::new(),
+            decls: Vec::new(),
+        },
+        diagnostics: vec![warning],
+        truncated: false,
+    };
+    assert!(parsed.is_ok());
+}

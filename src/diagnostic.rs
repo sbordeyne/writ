@@ -27,6 +27,30 @@ pub mod codes {
     pub const MISSING_TYPE: &str = "E0111";
 }
 
+/// True if `diagnostics` should fail a check: any error, or any warning when
+/// warnings are denied.
+pub fn fails(diagnostics: &[Diagnostic], deny_warnings: bool) -> bool {
+    diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error || deny_warnings)
+}
+
+/// "2 errors, 1 warning", or `None` when there is nothing to report.
+pub fn summary(diagnostics: &[Diagnostic]) -> Option<String> {
+    let errors = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
+    let warnings = diagnostics.len() - errors;
+    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    match (errors, warnings) {
+        (0, 0) => None,
+        (e, 0) => Some(plural(e, "error")),
+        (0, w) => Some(plural(w, "warning")),
+        (e, w) => Some(format!("{}, {}", plural(e, "error"), plural(w, "warning"))),
+    }
+}
+
 /// A single text replacement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
@@ -41,9 +65,27 @@ pub struct Fix {
     pub edits: Vec<Edit>,
 }
 
+/// How serious a diagnostic is. Errors fail `writ check`; warnings only do
+/// with `--deny-warnings`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Warning,
+    Error,
+}
+
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Diagnostic {
     pub code: &'static str,
+    pub severity: Severity,
     pub message: String,
     pub span: Span,
     pub expected: Vec<String>,
@@ -54,8 +96,17 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     pub fn error(code: &'static str, span: Span, message: impl Into<String>) -> Self {
+        Self::new(Severity::Error, code, span, message)
+    }
+
+    pub fn warning(code: &'static str, span: Span, message: impl Into<String>) -> Self {
+        Self::new(Severity::Warning, code, span, message)
+    }
+
+    fn new(severity: Severity, code: &'static str, span: Span, message: impl Into<String>) -> Self {
         Diagnostic {
             code,
+            severity,
             message: message.into(),
             span,
             expected: Vec::new(),
@@ -102,7 +153,7 @@ impl Diagnostic {
     pub fn to_json(&self, index: &LineIndex) -> Value {
         let mut obj = Map::new();
         obj.insert("code".into(), json!(self.code));
-        obj.insert("severity".into(), json!("error"));
+        obj.insert("severity".into(), json!(self.severity.as_str()));
         obj.insert("message".into(), json!(self.message));
         obj.insert("span".into(), span_json(self.span, index));
         if !self.expected.is_empty() {
@@ -141,7 +192,12 @@ impl Diagnostic {
             text.chars().count().saturating_sub(start.col - 1).max(1)
         };
 
-        let mut out = format!("error[{}]: {}\n", self.code, self.message);
+        let mut out = format!(
+            "{}[{}]: {}\n",
+            self.severity.as_str(),
+            self.code,
+            self.message
+        );
         out += &format!("{pad}--> {file}:{}:{}\n", start.line, start.col);
         out += &format!("{pad} |\n");
         out += &format!("{line_no} | {text}\n");

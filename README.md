@@ -31,7 +31,7 @@ Requires a stable Rust toolchain. The only dependencies are `serde` and `serde_j
 cargo build --release
 cargo test
 
-writ check  file.writ [--json]          # diagnostics (exit 1 if any)
+writ check  file.writ [--json] [--deny-warnings]  # diagnostics (exit 1 on errors, or warnings if denied)
 writ parse  file.writ [--json]          # AST as JSON (+ diagnostics with --json)
 writ tokens file.writ [--json]          # token stream
 writ fmt    file.writ [--check|--write] # canonical form

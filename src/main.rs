@@ -1,7 +1,8 @@
 //! `writ` command-line front end.
 //!
 //! ```text
-//! writ check  <file|-> [--json]           report diagnostics
+//! writ check  <file|-> [--json] [--deny-warnings]
+//!                                          report diagnostics; warnings fail only when denied
 //! writ parse  <file|-> [--json]           print the AST as JSON
 //! writ tokens <file|-> [--json]           print the token stream
 //! writ fmt    <file|-> [--check|--write]  print the canonical form
@@ -11,12 +12,12 @@
 use serde_json::json;
 use std::io::Read;
 use std::process::ExitCode;
+use writ::diagnostic::{fails, summary};
 use writ::{
     Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
 };
 
-const USAGE: &str =
-    "usage: writ <check|parse|tokens|fmt|fix> <file|-> [--json] [--check] [--write]";
+const USAGE: &str = "usage: writ <check|parse|tokens|fmt|fix> <file|-> [--json] [--deny-warnings] [--check] [--write]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -42,12 +43,13 @@ fn main() -> ExitCode {
         }
     };
     let json = flag("--json");
+    let deny = flag("--deny-warnings");
     match command.as_str() {
-        "check" => check(path, &src, json),
-        "parse" => parse_cmd(path, &src, json),
+        "check" => check(path, &src, json, deny),
+        "parse" => parse_cmd(path, &src, json, deny),
         "tokens" => tokens(&src, json),
         "fmt" => fmt(path, &src, flag("--check"), flag("--write")),
-        "fix" => fix(path, &src, flag("--write")),
+        "fix" => fix(path, &src, flag("--write"), deny),
         _ => {
             eprintln!("unknown command `{command}`\n{USAGE}");
             ExitCode::from(2)
@@ -65,11 +67,11 @@ fn read_source(path: &str) -> std::io::Result<String> {
     }
 }
 
-fn exit_for(diagnostics: &[Diagnostic]) -> ExitCode {
-    if diagnostics.is_empty() {
-        ExitCode::SUCCESS
-    } else {
+fn exit_for(diagnostics: &[Diagnostic], deny_warnings: bool) -> ExitCode {
+    if fails(diagnostics, deny_warnings) {
         ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
@@ -78,8 +80,8 @@ fn print_diagnostics(path: &str, src: &str, diagnostics: &[Diagnostic], truncate
     for d in diagnostics {
         eprintln!("{}", d.render(&index, path));
     }
-    if !diagnostics.is_empty() {
-        eprintln!("{} error(s)", diagnostics.len());
+    if let Some(summary) = summary(diagnostics) {
+        eprintln!("{summary}");
     }
     if truncated {
         eprintln!("{}", truncation_note());
@@ -97,36 +99,38 @@ fn diagnostics_json(
     src: &str,
     diagnostics: &[Diagnostic],
     truncated: bool,
+    deny_warnings: bool,
 ) -> serde_json::Value {
     let index = LineIndex::new(src);
     json!({
         "file": path,
-        "ok": diagnostics.is_empty(),
+        "ok": !fails(diagnostics, deny_warnings),
         "diagnostics": diagnostics.iter().map(|d| d.to_json(&index)).collect::<Vec<_>>(),
         "truncated": truncated,
     })
 }
 
-fn check(path: &str, src: &str, json: bool) -> ExitCode {
+fn check(path: &str, src: &str, json: bool, deny: bool) -> ExitCode {
     let parsed = parse(src);
     if json {
         println!(
             "{}",
-            diagnostics_json(path, src, &parsed.diagnostics, parsed.truncated)
+            diagnostics_json(path, src, &parsed.diagnostics, parsed.truncated, deny)
         );
-    } else if parsed.is_ok() {
-        println!("{path}: ok");
     } else {
         print_diagnostics(path, src, &parsed.diagnostics, parsed.truncated);
+        if !fails(&parsed.diagnostics, deny) {
+            println!("{path}: ok");
+        }
     }
-    exit_for(&parsed.diagnostics)
+    exit_for(&parsed.diagnostics, deny)
 }
 
-fn parse_cmd(path: &str, src: &str, json: bool) -> ExitCode {
+fn parse_cmd(path: &str, src: &str, json: bool, deny: bool) -> ExitCode {
     let parsed = parse(src);
     let ast = serde_json::to_value(&parsed.module).expect("AST serializes");
     if json {
-        let mut out = diagnostics_json(path, src, &parsed.diagnostics, parsed.truncated);
+        let mut out = diagnostics_json(path, src, &parsed.diagnostics, parsed.truncated, deny);
         out["ast"] = ast;
         println!(
             "{}",
@@ -139,7 +143,7 @@ fn parse_cmd(path: &str, src: &str, json: bool) -> ExitCode {
         );
         print_diagnostics(path, src, &parsed.diagnostics, parsed.truncated);
     }
-    exit_for(&parsed.diagnostics)
+    exit_for(&parsed.diagnostics, deny)
 }
 
 fn tokens(src: &str, json: bool) -> ExitCode {
@@ -168,7 +172,7 @@ fn tokens(src: &str, json: bool) -> ExitCode {
         }
     }
     print_diagnostics("<input>", src, &lexed.diagnostics, false);
-    exit_for(&lexed.diagnostics)
+    exit_for(&lexed.diagnostics, false)
 }
 
 fn fmt(path: &str, src: &str, check: bool, write: bool) -> ExitCode {
@@ -197,7 +201,7 @@ fn fmt(path: &str, src: &str, check: bool, write: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn fix(path: &str, src: &str, write: bool) -> ExitCode {
+fn fix(path: &str, src: &str, write: bool, deny: bool) -> ExitCode {
     let parsed = parse(src);
     let outcome = apply_fixes_counted(src, &parsed.diagnostics);
     let fixed = outcome.text;
@@ -219,8 +223,8 @@ fn fix(path: &str, src: &str, write: bool) -> ExitCode {
         eprintln!("{}", truncation_note());
     }
     let remaining = parse(&fixed).diagnostics;
-    if !remaining.is_empty() {
-        eprintln!("{} error(s) remain after applying fixes", remaining.len());
+    if let Some(summary) = summary(&remaining) {
+        eprintln!("{summary} left after applying fixes");
     }
-    exit_for(&remaining)
+    exit_for(&remaining, deny)
 }
