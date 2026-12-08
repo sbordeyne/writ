@@ -121,6 +121,8 @@ struct Fcx<'e, 'a, 'o> {
     /// Locals in scope, innermost frame last: (name, id).
     frames: Vec<Vec<(String, String)>>,
     holes: Vec<PendingHole>,
+    /// Unannotated `let` bindings, checked for unsolved types at the end: (name, span, type).
+    inferred_lets: Vec<(String, Span, Ty)>,
     /// Generic bounds to check once inference is done: (type, interface, call site).
     obligations: Vec<(Ty, DefId, Span)>,
     out: &'o mut TypeOutput,
@@ -143,6 +145,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             frames: vec![Vec::new()],
             holes: Vec::new(),
             obligations: Vec::new(),
+            inferred_lets: Vec::new(),
             out,
         }
     }
@@ -221,6 +224,20 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
     }
 
     fn finish(mut self) {
+        for (name, span, t) in std::mem::take(&mut self.inferred_lets) {
+            let t = self.infer.zonk(&t);
+            if t.has_var() {
+                let d = Diagnostic::error(
+                    codes::CANNOT_INFER,
+                    span,
+                    format!("cannot infer the type of `{name}`: so far it is `{t}`"),
+                )
+                .with_help(format!(
+                    "annotate the binding, e.g. `let {name}: List<Int> = ...`; Writ has no type arguments in expressions"
+                ));
+                self.report(d);
+            }
+        }
         for (t, iface, span) in std::mem::take(&mut self.obligations) {
             let t = self.infer.zonk(&t);
             if !self.env.satisfies(&t, &iface) {
@@ -435,7 +452,14 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
                         self.check(value, &t);
                         t
                     }
-                    None => self.infer(value),
+                    None => {
+                        let t = self.infer(value);
+                        if !matches!(value.kind, ExprKind::Hole(_)) {
+                            self.inferred_lets
+                                .push((name.name.clone(), name.span, t.clone()));
+                        }
+                        t
+                    }
                 };
                 self.bind(&name.name, name.span, t);
             }

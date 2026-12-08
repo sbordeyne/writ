@@ -54,7 +54,7 @@ impl Ty {
         }
     }
 
-    fn has_var(&self) -> bool {
+    pub fn has_var(&self) -> bool {
         match self {
             Ty::Named(_, args) => args.iter().any(Ty::has_var),
             Ty::Fn(params, ret) => params.iter().any(Ty::has_var) || ret.has_var(),

@@ -53,6 +53,7 @@ Warnings do not fail `writ check` unless `--deny-warnings` is given.
 | `E0310` | error | An `impl` of an interface lacks some of its methods | add the missing methods with `?` bodies |
 | `E0311` | error | A method in an interface `impl` that the interface does not declare | – |
 | `E0312` | error | Call of something that is not a function | – |
+| `E0314` | error | The type of an unannotated `let` cannot be inferred (`let xs = List.empty()` with no later use that fixes the item type). Writ has no type arguments in expressions: annotate the binding. | – |
 | `W0300` | warning | Unreachable `match` arm: the arms above already match every value it matches | – |
 | `E0313` | error | A generic parameter's bound does not hold: the type given for `T: Show` does not implement `Show` | – |
 

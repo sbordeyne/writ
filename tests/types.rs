@@ -528,3 +528,16 @@ fn callers_of_mutating_functions_pass_var_places() {
         "{rec}impl Counter\n    fn twice(var self) -> Int\n    do\n        self.bump()\n        self.peek()\n    end twice\nend impl\n"
     ));
 }
+
+#[test]
+fn uninferable_lets_need_an_annotation() {
+    let src = "fn f() -> Int\ndo\n    let xs = List.empty()\n    xs.len()\nend f\n";
+    assert_eq!(codes(src), vec!["E0314"]);
+    assert_eq!(
+        message_of(src, "E0314"),
+        "cannot infer the type of `xs`: so far it is `List<_>`"
+    );
+    ok("fn f() -> Int\ndo\n    let xs: List<Int> = List.empty()\n    xs.len()\nend f\n");
+    ok("fn f() -> List<Int>\ndo\n    var xs = List.empty()\n    xs = xs.push(1)\n    xs\nend f\n");
+    ok("fn f() -> Int\ndo\n    let x = ?\n    1\nend f\n");
+}
