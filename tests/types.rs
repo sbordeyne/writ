@@ -368,3 +368,37 @@ fn generic_bounds_are_checked() {
         "{SHOW}fn as_show(l: Label) -> Show\ndo\n    l\nend as_show\n\nfn up<U: Show>(item: U) -> Show\ndo\n    item\nend up\n"
     ));
 }
+
+#[test]
+fn refinements_are_type_checked() {
+    ok(
+        "const limit: Int = 10\n\ntype Small = Int where 0..limit and != 5\n\ntype Names = List<String> where nonempty\n",
+    );
+    assert_eq!(codes("type T = Int where > \"zero\"\n"), vec!["E0300"]);
+    assert_eq!(codes("type T = Bool where > true\n"), vec!["E0308"]);
+    assert_eq!(
+        codes("type T = String where 0..10\n"),
+        vec!["E0300", "E0308", "E0300"]
+    );
+    assert_eq!(codes("type T = Int where sorted\n"), vec!["E0300"]);
+    assert_eq!(
+        codes("const n: Int = 1\n\ntype T = Int where n\n"),
+        vec!["E0312"]
+    );
+    let with_args = "fn between(x: Int, low: Int, high: Int) -> Bool\ndo\n    x >= low and x < high\nend between\n\n";
+    ok(&format!(
+        "{with_args}type T = Int where between(low: 1, high: 9)\n"
+    ));
+    assert_eq!(
+        codes(&format!("{with_args}type T = Int where between(low: 1)\n")),
+        vec!["E0304"]
+    );
+    assert_eq!(
+        codes("fn f(x: Int where > \"a\") -> Int\ndo\n    x\nend f\n"),
+        vec!["E0300"]
+    );
+    assert_eq!(
+        codes("fn f() -> Int\ndo\n    let x: Int where >= 1.5 = 2\n    x\nend f\n"),
+        vec!["E0300"]
+    );
+}

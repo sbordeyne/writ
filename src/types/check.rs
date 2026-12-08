@@ -26,6 +26,7 @@ pub(crate) fn check_module(env: &Env, m: usize) -> TypeOutput {
             DeclKind::ExternFn(sig) => Fcx::new(env, m, &mut out).fn_sig(sig, None, None),
             DeclKind::Const(c) => {
                 let mut fcx = Fcx::new(env, m, &mut out);
+                fcx.refinements(&c.ty);
                 let t = env.lower(m, &c.ty);
                 fcx.check(&c.value, &t);
                 fcx.finish();
@@ -35,6 +36,7 @@ pub(crate) fn check_module(env: &Env, m: usize) -> TypeOutput {
                 let self_ty = Ty::Named(def.clone(), env.type_params(&def));
                 let mut fcx = Fcx::new(env, m, &mut out);
                 fcx.self_ty = Some(self_ty);
+                r.fields.iter().for_each(|f| fcx.refinements(&f.ty));
                 for inv in &r.invariants {
                     fcx.check(inv, &Ty::prim(ty::BOOL));
                 }
@@ -65,7 +67,25 @@ pub(crate) fn check_module(env: &Env, m: usize) -> TypeOutput {
                 fcx.block(&t.body, None);
                 fcx.finish();
             }
-            DeclKind::TypeAlias(_) | DeclKind::ExternType(_) | DeclKind::Enum(_) => {}
+            DeclKind::TypeAlias(t) => {
+                let mut fcx = Fcx::new(env, m, &mut out);
+                fcx.refinements(&t.ty);
+                fcx.finish();
+            }
+            DeclKind::Enum(e) => {
+                let mut fcx = Fcx::new(env, m, &mut out);
+                for v in &e.variants {
+                    match &v.payload {
+                        VariantPayload::Unit => {}
+                        VariantPayload::Positional(t) => fcx.refinements(t),
+                        VariantPayload::Fields(fields) => {
+                            fields.iter().for_each(|f| fcx.refinements(&f.ty))
+                        }
+                    }
+                }
+                fcx.finish();
+            }
+            DeclKind::ExternType(_) => {}
         }
     }
     out.diagnostics.sort_by_key(|d| (d.span.lo, d.code));
@@ -246,6 +266,14 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             Some(t) => self.env.lower(self.m, t),
             None => Ty::prim(ty::UNIT),
         };
+        for p in &sig.params {
+            if let Param::Named { ty, .. } = p {
+                self.refinements(ty);
+            }
+        }
+        if let Some(t) = &sig.ret {
+            self.refinements(t);
+        }
         self.rets.push(ret.clone());
         let bool_ty = Ty::prim(ty::BOOL);
         for e in sig.requires.iter().chain(&sig.ensures) {
@@ -259,6 +287,92 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             }
         }
         self.finish();
+    }
+
+    // ------------------------------------------------------------ refinements
+
+    /// Type checks the refinements inside a type: comparison values and range
+    /// bounds have the base type; a predicate is a `Bool` function whose first
+    /// parameter is the refined value.
+    fn refinements(&mut self, t: &Type) {
+        match &t.kind {
+            TypeKind::Named { args, .. } => args.iter().for_each(|a| self.refinements(a)),
+            TypeKind::Fn { params, ret } => {
+                params.iter().for_each(|p| self.refinements(p));
+                self.refinements(ret);
+            }
+            TypeKind::Refined { base, refinement } => {
+                self.refinements(base);
+                let base_ty = self.env.lower(self.m, base);
+                self.refinement(refinement, &base_ty);
+            }
+            TypeKind::Error => {}
+        }
+    }
+
+    fn refinement(&mut self, r: &Refinement, base: &Ty) {
+        match &r.kind {
+            RefinementKind::Compare { op, value } => {
+                self.check(value, base);
+                if !matches!(op, BinOp::Eq | BinOp::Ne) {
+                    self.require_op(base, &[ty::INT, ty::FLOAT, ty::STRING], op.as_str(), r.span);
+                }
+            }
+            RefinementKind::Range { lo, hi } => {
+                self.check(lo, base);
+                self.check(hi, base);
+                self.require_op(base, &[ty::INT, ty::FLOAT], "..", r.span);
+            }
+            RefinementKind::Predicate { name, args } => self.predicate(name, args, base, r.span),
+            RefinementKind::Not(inner) => self.refinement(inner, base),
+            RefinementKind::All(items) | RefinementKind::Any(items) => {
+                items.iter().for_each(|i| self.refinement(i, base));
+            }
+        }
+    }
+
+    fn predicate(&mut self, name: &Ident, args: &[Arg], base: &Ty, span: Span) {
+        let def = self.def_at(name.span);
+        let Some(Item::Fn { module, sig }) = def.as_ref().and_then(|d| self.env.items.get(d))
+        else {
+            if def.is_some() {
+                let message = format!(
+                    "`{}` is not a predicate: a refinement predicate is a function returning `Bool`",
+                    name.name
+                );
+                self.error(codes::NOT_CALLABLE, name.span, message);
+            }
+            return;
+        };
+        let map = self.fresh_map(&self.env.generic_ids(*module, &sig.generics), span);
+        let params = self.sig_params(*module, sig, &map);
+        let Some((subject, rest)) = params.split_first() else {
+            let message = format!(
+                "`{}` takes no parameter, so it cannot test the refined value",
+                name.name
+            );
+            self.error(codes::ARITY, name.span, message);
+            return;
+        };
+        if !self.infer.unify(&subject.1, base) {
+            let message = format!(
+                "predicate `{}` tests a `{}`, but the refined type is `{}`",
+                name.name,
+                self.show(&subject.1),
+                self.show(base)
+            );
+            self.error(codes::TYPE_MISMATCH, name.span, message);
+        }
+        let ret = self.sig_ret(*module, sig, &map);
+        if !self.infer.unify(&ret, &Ty::prim(ty::BOOL)) {
+            let message = format!(
+                "predicate `{}` must return `Bool`, not `{}`",
+                name.name,
+                self.show(&ret)
+            );
+            self.error(codes::TYPE_MISMATCH, name.span, message);
+        }
+        self.args(rest, args, span, &name.name);
     }
 
     // ------------------------------------------------------------ statements
@@ -309,6 +423,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             } => {
                 let t = match ty {
                     Some(ty) => {
+                        self.refinements(ty);
                         let t = self.env.lower(self.m, ty);
                         self.check(value, &t);
                         t
@@ -690,7 +805,10 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             let mut tys = Vec::new();
             for (i, p) in params.iter().enumerate() {
                 let t = match (&p.ty, &expected_params) {
-                    (Some(ty), _) => fx.env.lower(fx.m, ty),
+                    (Some(ty), _) => {
+                        fx.refinements(ty);
+                        fx.env.lower(fx.m, ty)
+                    }
                     (None, Some(ps)) => ps[i].clone(),
                     (None, None) => fx.infer.fresh(),
                 };

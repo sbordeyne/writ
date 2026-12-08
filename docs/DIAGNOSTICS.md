@@ -78,7 +78,10 @@ main.writ:12:9 ?todo: Int  (in scope: total, count)
   case but can ask for an arm a finer analysis would not need.
 * A value of a generic type `T: Show` can call the methods of `Show`, and can be passed where `Show` is
   expected. Bounds are checked once the function's inference is done.
-* Not yet checked: the types inside refinements, and assignment to fields.
+* Refinements are type checked: in `T where > v` and `T where lo..hi`, the values have type `T`, and `T` must
+  be ordered (a range needs `Int` or `Float`). A predicate (`where sorted`, `where between(low: 1, high: 9)`)
+  is a function returning `Bool` whose first parameter is the refined value; the arguments fill the others.
+* Not yet checked: assignment to fields.
 
 ## Scopes
 
