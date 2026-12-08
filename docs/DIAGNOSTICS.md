@@ -85,6 +85,21 @@ main.writ:12:9 ?todo: Int  (in scope: total, count)
   is a function returning `Bool` whose first parameter is the refined value; the arguments fill the others.
 * A field can be assigned only through a `var` binding (`c.n = 1`) or through `self` in a method.
 
+## Capabilities (M3)
+
+A capability is a type that implements the marker interface `Capability`: `Db.Read`, `Db.Write` (`std.db`),
+`Net`, `Clock`, `Fs` and `Random` (`std.sys`). No Writ code can construct one, so a function can only use an
+effect it receives as a parameter: its signature lists every effect it can have.
+
+| Code | Severity | Rule | Fix provided |
+|------|----------|------|--------------|
+| `E0400` | error | A capability stored in a record field, an enum variant or a constant (also inside `List<...>` and other type arguments) | – |
+| `E0401` | error | `impl Capability for ...` outside the standard library | – |
+| `W0400` | warning | A capability parameter that the function never uses. Not reported for methods of an interface `impl`, which keep the interface's parameters. | – |
+
+`writ caps file.writ [--json]` lists the capability parameters of every function and method. Since
+capabilities only travel through parameters, that list is also everything the function's callees can do.
+
 ## Scopes
 
 * Every module implicitly sees the public items of `std.prelude`: `Int`, `Float`, `Bool`, `String`, `Unit`,

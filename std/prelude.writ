@@ -102,3 +102,7 @@ impl<T, E> Result<T, E>
         requires self.is_ok()
         intent "The success value; calling it on Err is a contract violation."
 end impl
+
+pub interface Capability
+    intent "Marker for capability types: a value of one grants an effect. Only the standard library implements it."
+end Capability

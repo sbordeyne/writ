@@ -16,10 +16,7 @@ use crate::suggest::closest;
 use std::collections::HashMap;
 
 pub(crate) fn check_module(env: &Env, m: usize) -> TypeOutput {
-    let mut out = TypeOutput {
-        diagnostics: Vec::new(),
-        holes: Vec::new(),
-    };
+    let mut out = TypeOutput::default();
     for decl in &env.modules[m].ast.decls {
         match &decl.kind {
             DeclKind::Fn(f) => Fcx::new(env, m, &mut out).fn_sig(&f.sig, None, Some(&f.body)),

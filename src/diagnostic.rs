@@ -47,9 +47,12 @@ pub mod codes {
     pub const EXTRA_METHOD: &str = "E0311";
     pub const NOT_CALLABLE: &str = "E0312";
     pub const UNSATISFIED_BOUND: &str = "E0313";
+    pub const CAPABILITY_STORED: &str = "E0400";
+    pub const CAPABILITY_IMPL: &str = "E0401";
     pub const UNUSED_IMPORT: &str = "W0200";
     pub const UNUSED_VARIABLE: &str = "W0201";
     pub const UNREACHABLE_ARM: &str = "W0300";
+    pub const UNUSED_CAPABILITY: &str = "W0400";
 }
 
 /// True if `diagnostics` should fail a check: any error, or any warning when

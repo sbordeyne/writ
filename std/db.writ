@@ -9,3 +9,9 @@ pub extern type Db.Write
 
 pub extern type Db.Error
     intent "Why a database operation failed."
+
+impl Capability for Db.Read
+end impl
+
+impl Capability for Db.Write
+end impl

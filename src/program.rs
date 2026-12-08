@@ -6,7 +6,7 @@ use crate::ast::Module;
 use crate::diagnostic::Diagnostic;
 use crate::parser::{MAX_DIAGNOSTICS, parse};
 use crate::resolve::{ModuleInput, Resolution, resolve};
-use crate::types::{Hole, TypeInput, typecheck};
+use crate::types::{FnCaps, Hole, TypeInput, typecheck};
 use std::path::Path;
 
 /// The standard library stubs, compiled into the binary.
@@ -15,6 +15,7 @@ const STD: &[(&str, &str)] = &[
     ("std.collections", include_str!("../std/collections.writ")),
     ("std.db", include_str!("../std/db.writ")),
     ("std.money", include_str!("../std/money.writ")),
+    ("std.sys", include_str!("../std/sys.writ")),
 ];
 
 pub struct SourceFile {
@@ -37,6 +38,8 @@ pub struct FileReport {
     pub resolution: Option<Resolution>,
     /// Typed holes, with their expected types. Empty if the file was not type checked.
     pub holes: Vec<Hole>,
+    /// Capability parameters of each function: every effect it can have.
+    pub caps: Vec<FnCaps>,
     pub is_std: bool,
 }
 
@@ -111,6 +114,7 @@ pub fn check(files: Vec<SourceFile>) -> Vec<FileReport> {
                 truncated,
                 resolution: output.resolution,
                 holes: typed.holes,
+                caps: typed.caps,
                 is_std: i >= user_count,
             }
         })

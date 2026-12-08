@@ -1,0 +1,23 @@
+pub extern type Net
+    intent "Capability to use the network."
+
+pub extern type Clock
+    intent "Capability to read the current time."
+
+pub extern type Fs
+    intent "Capability to read and write files."
+
+pub extern type Random
+    intent "Capability to draw random numbers."
+
+impl Capability for Net
+end impl
+
+impl Capability for Clock
+end impl
+
+impl Capability for Fs
+end impl
+
+impl Capability for Random
+end impl

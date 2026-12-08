@@ -284,7 +284,7 @@ fn a_variant_of_several_imported_enums_is_ambiguous() {
 fn nested_types() {
     let src = "use std.db.Db\n\nfn f(db: Db.Write) -> Db.Error\ndo\n    ?\nend f\n";
     let report = check_source("main", src);
-    assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+    assert!(report.is_ok(), "{}", rendered(&report));
     assert!(target_of(&report, "Write").contains(&"std.db::Db::Write".to_string()));
 
     let typo = "use std.db.Db\n\nfn f(db: Db.Wrte) -> Int\ndo\n    1\nend f\n";

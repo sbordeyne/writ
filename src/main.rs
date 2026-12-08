@@ -6,6 +6,7 @@
 //!                                          warnings fail only when denied
 //! writ parse  <file|-> [--json]           print the AST (and, with --json, the resolution)
 //! writ holes  <file|-> [--json]           list typed holes with their expected types
+//! writ caps   <file|-> [--json]           list the capabilities (effects) of each function
 //! writ tokens <file|-> [--json]           print the token stream
 //! writ fmt    <file|-> [--check|--write]  print the canonical form
 //! writ fix    <file|-> [--write]          apply every machine-applicable fix
@@ -26,7 +27,7 @@ use writ::{
     Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
 };
 
-const USAGE: &str = "usage: writ <check|parse|holes|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]";
+const USAGE: &str = "usage: writ <check|parse|holes|caps|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -74,6 +75,7 @@ fn main() -> ExitCode {
         "check" => check(&ctx, path, &src, json, deny),
         "parse" => parse_cmd(&ctx, path, &src, json, deny),
         "holes" => holes(&ctx, path, &src, json),
+        "caps" => caps(&ctx, path, &src, json),
         "tokens" => tokens(&src, json),
         "fmt" => fmt(path, &src, flag("--check"), flag("--write")),
         "fix" => fix(&ctx, path, &src, flag("--write"), deny),
@@ -288,6 +290,32 @@ fn holes(ctx: &Ctx, path: &str, src: &str, json: bool) -> ExitCode {
                 "{path}:{}:{} {name}: {}{fits}",
                 pos.line, pos.col, h.expected
             );
+        }
+    }
+    if !report.is_ok() {
+        print_diagnostics(path, src, &report.diagnostics, report.truncated);
+    }
+    exit_for(&report.diagnostics, false)
+}
+
+/// The capabilities each function receives: all the effects it can have.
+fn caps(ctx: &Ctx, path: &str, src: &str, json: bool) -> ExitCode {
+    let report = check_file(ctx, path, src);
+    if json {
+        println!("{}", json!({ "file": path, "functions": report.caps }));
+    } else {
+        for f in &report.caps {
+            let list: Vec<String> = f
+                .capabilities
+                .iter()
+                .map(|c| format!("{}: {}", c.param, c.ty))
+                .collect();
+            let shown = if list.is_empty() {
+                "pure".to_string()
+            } else {
+                list.join(", ")
+            };
+            println!("{}: {shown}", f.name);
         }
     }
     if !report.is_ok() {

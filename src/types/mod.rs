@@ -6,11 +6,13 @@
 //!
 //! Only modules that resolved without errors are type checked (D029).
 
+mod caps;
 mod check;
 mod env;
 mod exhaust;
 mod ty;
 
+pub use caps::{CapParam, FnCaps};
 pub use ty::Ty;
 
 use crate::ast::Module;
@@ -44,6 +46,8 @@ pub struct Hole {
 pub struct TypeOutput {
     pub diagnostics: Vec<Diagnostic>,
     pub holes: Vec<Hole>,
+    /// Capability parameters of each function and method.
+    pub caps: Vec<FnCaps>,
 }
 
 /// Type checks every module marked `check`; one output per input, in order.
@@ -52,7 +56,10 @@ pub fn typecheck(inputs: &[TypeInput]) -> Vec<TypeOutput> {
     (0..inputs.len())
         .map(|i| {
             if inputs[i].check && inputs[i].resolution.is_some() {
-                check::check_module(&env, i)
+                let mut out = check::check_module(&env, i);
+                out.caps = caps::check_module(&env, i, &mut out.diagnostics);
+                out.diagnostics.sort_by_key(|d| (d.span.lo, d.code));
+                out
             } else {
                 TypeOutput::default()
             }

@@ -38,6 +38,7 @@ writ check  src/                        # every module under a source root, with
 writ check  src/a/b.writ --root src     # one file, as module a.b of that root (also for fix and parse)
 writ parse  file.writ [--json]          # AST as JSON (+ diagnostics and name resolution with --json)
 writ holes  file.writ [--json]          # typed holes, their expected types and the locals that fit
+writ caps   file.writ [--json]          # capabilities (effects) each function receives
 writ tokens file.writ [--json]          # token stream
 writ fmt    file.writ [--check|--write] # canonical form
 writ fix    file.writ [--write]         # apply every machine-applicable fix
@@ -98,12 +99,12 @@ arguments in `check(from, to)`.
 | `src/fmt.rs` | Canonical printer: AST to text, with the minimum parentheses. |
 | `src/naming.rs` | `lower_snake_case` / `UpperCamelCase` checks and conversions. |
 | `src/resolve/` | Name resolution: `items.rs` (module-level items), `scope.rs` (prelude, imports), `walk.rs` (bodies). |
-| `src/types/` | Type checking: `ty.rs` (types, unification), `env.rs` (items, impls), `check.rs` (bodies), `exhaust.rs` (`match`). |
+| `src/types/` | Type checking: `ty.rs` (types, unification), `env.rs` (items, impls), `check.rs` (bodies), `exhaust.rs` (`match`), `caps.rs` (capabilities). |
 | `src/program.rs` | Loads the std stubs and the source files, then parses, resolves and type checks them together. |
 | `src/suggest.rs` | Edit distance for "did you mean" fixes. |
 | `src/main.rs` | CLI. |
 | `std/` | Standard library stubs, written in Writ and compiled into the binary. |
-| `tests/` | 106 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
+| `tests/` | 116 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
 
 ## Implementation notes
 
@@ -128,8 +129,7 @@ arguments in `check(from, to)`.
 
 This is the front end only. Next, roughly in this order:
 
-1. The rest of type checking: generic bounds, types inside refinements.
-2. Capability-based effect checking: no capability parameter means no effect.
+1. The rest of capability checking: how `main` and `test` receive capabilities.
 3. Contract and refinement verification: SMT for `requires`, `ensures`, `where` and `invariant`, with
    fallback to runtime checks and generated property tests.
 4. Content-addressed definitions (an AST hash per declaration) and the semantic diff for human review.

@@ -187,3 +187,16 @@ fn holes_lists_expected_types() {
     assert_eq!(json["holes"][0]["expected"], "Int");
     assert_eq!(json["holes"][0]["candidates"][0], "a");
 }
+
+#[test]
+fn caps_command() {
+    let src = "use std.sys.Clock\n\nfn now(clock: Clock) -> Int\ndo\n    let c = clock\n    1\nend now\n\nfn pure() -> Int\ndo\n    1\nend pure\n";
+    let out = run(&["caps"], src);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "now: clock: Clock\npure: pure\n"
+    );
+    let out = run(&["caps", "--json"], src);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["functions"][0]["capabilities"][0]["type"], "Clock");
+}

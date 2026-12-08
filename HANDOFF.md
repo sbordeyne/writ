@@ -14,10 +14,10 @@
   * a CLI.
 
   It is about 10,000 lines of Rust. The only dependencies are `serde` and `serde_json`.
-* **State:** after Iteration 2, 109 tests pass, clippy is clean, CI runs `scripts/check.sh`, and both
-  examples are canonical, resolve and type check cleanly. M1 (names) is done. M2 (types) is started: bodies,
-  records, calls, methods, `?`, exhaustive `match`, interface impls and typed holes are checked; generic
-  bounds and refinement contents are not. No effects or contract verification yet.
+* **State:** after Iteration 3, 119 tests pass, clippy is clean, CI runs `scripts/check.sh`, and both
+  examples are canonical and check cleanly. M1 (names) and M2 (types: bounds, refinements, precise `match`
+  exhaustiveness included) are done. M3 (capabilities) is started: capability types, no storage in data,
+  unused-capability warnings, `writ caps`. No contract verification yet.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
   default, record it as *Provisional* in `docs/DECISIONS.md`, and report at the end of the iteration (§7).
