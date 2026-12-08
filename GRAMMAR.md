@@ -170,8 +170,8 @@ Clause        = "requires" Expr                                 (* precondition 
               | "intent" STRING ;                               (* why this exists; at most one *)
 
 Params        = "(" [ Param { "," Param } [ "," ] ] ")" ;
-Param         = "self"                                          (* first parameter of a method only *)
-              | LOWER_IDENT ":" Type ;                          (* type is mandatory *)
+Param         = [ "var" ] "self"                                (* first parameter of a method only *)
+              | [ "var" ] LOWER_IDENT ":" Type ;                (* type is mandatory *)
 
 GenericParams = "<" GenericParam { "," GenericParam } [ "," ] ">" ;
 GenericParam  = UPPER_IDENT [ ":" Type { "+" Type } ] ;         (* bounds *)
@@ -190,7 +190,11 @@ An `extern type` is opaque: it has no fields or variants that Writ code can see.
 A type declared as `Owner.Name` is nested in the type `Owner`, which must be declared in the same module.
 It is written `Owner.Name` everywhere, for example the capability `Db.Write` or the error type `Db.Error`.
 
-A function with no `->` returns `Unit`. Capabilities (for example `Db.Write`) are ordinary parameter
+A function with no `->` returns `Unit`.
+
+**Mutation is in the signature.** Values are immutable. A method that changes its receiver declares
+`var self`, and a function that changes an argument declares it `var`: the new value is written back into
+the caller's binding, which must itself be a `var`. Nothing else can change a value the caller holds. Capabilities (for example `Db.Write`) are ordinary parameter
 types. A function can only perform an effect if a capability for it is passed in, so the signature lists
 every effect.
 

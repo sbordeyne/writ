@@ -462,7 +462,7 @@ fn unreachable_arms_are_warnings() {
 }
 
 #[test]
-fn fields_are_assigned_through_var_or_self() {
+fn mutation_is_declared_with_var() {
     let rec = "record Counter\n    n: Int\nend Counter\n\n";
     ok(&format!(
         "{rec}fn f() -> Int\ndo\n    var c = Counter {{ n: 0 }}\n    c.n = 1\n    c.n\nend f\n"
@@ -477,16 +477,54 @@ fn fields_are_assigned_through_var_or_self() {
         "the fix declares `c` with `var`"
     );
     assert_eq!(
+        codes("const k: Int = 1\n\nfn f() -> Int\ndo\n    k = 2\n    k\nend f\n"),
+        vec!["E0309"]
+    );
+
+    let param = format!("{rec}fn f(c: Counter) -> Int\ndo\n    c.n = 1\n    c.n\nend f\n");
+    assert_eq!(codes(&param), vec!["E0309"]);
+    let (text, left) = fixed(&param);
+    assert!(text.contains("fn f(var c: Counter)"), "{text}");
+    assert!(left.is_empty());
+
+    let bump = "impl Counter\n    fn bump(self) -> Int\n    do\n        self.n = self.n + 1\n        self.n\n    end bump\nend impl\n";
+    let src = format!("{rec}{bump}");
+    assert_eq!(codes(&src), vec!["E0309"]);
+    let (text, left) = fixed(&src);
+    assert!(text.contains("fn bump(var self) -> Int"), "{text}");
+    assert!(left.is_empty());
+}
+
+#[test]
+fn callers_of_mutating_functions_pass_var_places() {
+    let rec = "record Counter\n    n: Int\nend Counter\n\nimpl Counter\n    fn bump(var self) -> Int\n    do\n        self.n = self.n + 1\n        self.n\n    end bump\n\n    fn peek(self) -> Int\n    do\n        self.n\n    end peek\nend impl\n\nfn reset(var c: Counter) -> Unit\ndo\n    c.n = 0\nend reset\n\n";
+    ok(&format!(
+        "{rec}fn f() -> Int\ndo\n    var c = Counter {{ n: 0 }}\n    reset(c)\n    c.bump()\nend f\n"
+    ));
+    let let_recv =
+        format!("{rec}fn f() -> Int\ndo\n    let c = Counter {{ n: 0 }}\n    c.bump()\nend f\n");
+    assert_eq!(codes(&let_recv), vec!["E0309"]);
+    assert!(
+        message_of(&let_recv, "E0309")
+            .starts_with("`bump` changes its receiver (`var self`), but `c` cannot change")
+    );
+    assert_eq!(
         codes(&format!(
-            "{rec}fn f(c: Counter) -> Int\ndo\n    c.n = 1\n    c.n\nend f\n"
+            "{rec}fn f(c: Counter) -> Unit\ndo\n    reset(c)\nend f\n"
         )),
         vec!["E0309"]
     );
     assert_eq!(
-        codes("const k: Int = 1\n\nfn f() -> Int\ndo\n    k = 2\n    k\nend f\n"),
+        codes(&format!(
+            "{rec}fn f() -> Int\ndo\n    Counter {{ n: 0 }}.bump()\nend f\n"
+        )),
         vec!["E0309"]
     );
+    let in_method = format!(
+        "{rec}impl Counter\n    fn twice(self) -> Int\n    do\n        self.bump()\n    end twice\nend impl\n"
+    );
+    assert_eq!(codes(&in_method), vec!["E0309"]);
     ok(&format!(
-        "{rec}impl Counter\n    fn bump(self) -> Int\n    do\n        self.n = self.n + 1\n        self.n\n    end bump\nend impl\n"
+        "{rec}impl Counter\n    fn twice(var self) -> Int\n    do\n        self.bump()\n        self.peek()\n    end twice\nend impl\n"
     ));
 }

@@ -31,12 +31,12 @@ pub interface Ledger
     fn find(self, account: AccountId) -> Option<Account>
         intent "The account with this id, if it exists."
 
-    fn save(self, account: Account) -> Result<Unit, Db.Error>
+    fn save(var self, account: Account) -> Result<Unit, Db.Error>
         ensures result.is_ok() => self.find(account.id) == Some(account)
         intent "Store the account, replacing any previous version."
 end Ledger
 
-pub fn withdraw(ledger: Ledger, acct: AccountId, amount: Money where > 0) -> Result<Money where >= 0, WithdrawError>
+pub fn withdraw(var ledger: Ledger, acct: AccountId, amount: Money where > 0) -> Result<Money where >= 0, WithdrawError>
     requires ledger.find(acct).is_some()
     ensures result.is_ok() => result.unwrap() == old(ledger.find(acct).unwrap().balance) - amount
     intent "Debit an account; the balance can never go negative."
@@ -84,7 +84,7 @@ impl Ledger for MemoryLedger
         self.accounts.get(account)
     end find
 
-    fn save(self, account: Account) -> Result<Unit, Db.Error>
+    fn save(var self, account: Account) -> Result<Unit, Db.Error>
     do
         self.accounts = self.accounts.insert(key: account.id, value: account)
         Ok(Unit)
@@ -93,7 +93,7 @@ end impl
 
 test "withdraw refuses overdrafts" do
     let account = Account { id: 1, balance: 50, daily_limit: 500, frozen: false }
-    let ledger = MemoryLedger { accounts: Map.empty().insert(key: 1, value: account) }
+    var ledger = MemoryLedger { accounts: Map.empty().insert(key: 1, value: account) }
     let outcome = withdraw(ledger: ledger, acct: 1, amount: 80)
     assert outcome == Err(InsufficientFunds { balance: 50 })
 end test

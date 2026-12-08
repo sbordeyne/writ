@@ -317,7 +317,11 @@ impl Printer {
         self.generics(&sig.generics);
         self.list(&sig.params, wrap, |p, param| match param {
             Param::SelfParam(_) => p.w("self"),
-            Param::Named { name, ty } => {
+            Param::VarSelf(_) => p.w("var self"),
+            Param::Named { name, ty, mutable } => {
+                if *mutable {
+                    p.w("var ");
+                }
                 p.w(&name.name);
                 p.w(": ");
                 p.ty(ty);

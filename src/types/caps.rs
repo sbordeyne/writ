@@ -133,7 +133,7 @@ fn fn_caps(
 ) -> FnCaps {
     let mut capabilities = Vec::new();
     for p in &sig.params {
-        let Param::Named { name, ty } = p else {
+        let Param::Named { name, ty, .. } = p else {
             continue;
         };
         let t = env.lower(m, ty);

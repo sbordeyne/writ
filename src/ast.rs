@@ -129,7 +129,20 @@ pub struct GenericParam {
 #[serde(rename_all = "snake_case")]
 pub enum Param {
     SelfParam(Span),
-    Named { name: Ident, ty: Type },
+    /// `var self`: the method changes its receiver (D054).
+    VarSelf(Span),
+    /// `mutable` for `var name: Type`: the function changes the caller's binding (D054).
+    Named {
+        name: Ident,
+        ty: Type,
+        mutable: bool,
+    },
+}
+
+impl Param {
+    pub fn is_self(&self) -> bool {
+        matches!(self, Param::SelfParam(_) | Param::VarSelf(_))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

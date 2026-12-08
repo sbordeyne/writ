@@ -296,6 +296,7 @@ impl<'a> Parser<'a> {
                 if p.at(&TokenKind::RParen) {
                     break;
                 }
+                let mutable = p.eat_kw(Kw::Var);
                 if p.at_kw(Kw::SelfKw) {
                     let tok = p.bump();
                     if ctx == FnContext::Free {
@@ -314,11 +315,16 @@ impl<'a> Parser<'a> {
                         );
                         p.report(d);
                     }
-                    params.push(Param::SelfParam(tok.span));
+                    let span = p.span_from(tok.span);
+                    params.push(if mutable {
+                        Param::VarSelf(span)
+                    } else {
+                        Param::SelfParam(span)
+                    });
                 } else {
                     let name = p.expect_lower("a parameter name")?;
                     let ty = p.expect_field_type(&name, "parameter")?;
-                    params.push(Param::Named { name, ty });
+                    params.push(Param::Named { name, ty, mutable });
                 }
                 if !p.eat(&TokenKind::Comma) {
                     break;

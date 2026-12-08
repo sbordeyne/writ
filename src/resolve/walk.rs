@@ -15,7 +15,9 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LocalKind {
     Param,
+    VarParam,
     SelfParam,
+    VarSelf,
     Let,
     Var,
     For,
@@ -30,7 +32,9 @@ impl LocalKind {
     fn as_str(self) -> &'static str {
         match self {
             LocalKind::Param => "param",
+            LocalKind::VarParam => "var_param",
             LocalKind::SelfParam => "self",
+            LocalKind::VarSelf => "var_self",
             LocalKind::Let => "let",
             LocalKind::Var => "var",
             LocalKind::For => "for",
@@ -51,7 +55,7 @@ impl LocalKind {
 
     fn describe(self) -> &'static str {
         match self {
-            LocalKind::Param | LocalKind::LambdaParam => "parameter",
+            LocalKind::Param | LocalKind::VarParam | LocalKind::LambdaParam => "parameter",
             LocalKind::TypeParam => "type parameter",
             _ => "variable",
         }
@@ -249,9 +253,10 @@ impl<'a> Walker<'a> {
         kind: LocalKind,
         unused_fix: Option<String>,
     ) -> usize {
-        if kind != LocalKind::Builtin
-            && kind != LocalKind::SelfParam
-            && let Some(what) = self.visible_value(name)
+        if !matches!(
+            kind,
+            LocalKind::Builtin | LocalKind::SelfParam | LocalKind::VarSelf
+        ) && let Some(what) = self.visible_value(name)
         {
             self.shadowing(name, span, &what);
         }
@@ -505,13 +510,23 @@ impl<'a> Walker<'a> {
         self.generics_only(&sig.generics, |w| {
             for param in &sig.params {
                 match param {
-                    Param::SelfParam(span) => {
-                        let i = w.bind("self", *span, LocalKind::SelfParam);
+                    Param::SelfParam(span) | Param::VarSelf(span) => {
+                        let kind = if matches!(param, Param::VarSelf(_)) {
+                            LocalKind::VarSelf
+                        } else {
+                            LocalKind::SelfParam
+                        };
+                        let i = w.bind("self", *span, kind);
                         w.self_target = Some(w.locals[i].id.clone());
                     }
-                    Param::Named { name, ty } => {
+                    Param::Named { name, ty, mutable } => {
                         w.ty(ty);
-                        w.bind(&name.name, name.span, LocalKind::Param);
+                        let kind = if *mutable {
+                            LocalKind::VarParam
+                        } else {
+                            LocalKind::Param
+                        };
+                        w.bind(&name.name, name.span, kind);
                     }
                 }
             }

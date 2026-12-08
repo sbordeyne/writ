@@ -192,6 +192,13 @@ impl<T> List<T>
     end first_or
 end impl
 
+impl Counter
+    fn bump(var self, var log: List<Int>) -> Int
+    do
+        self.n
+    end bump
+end impl
+
 fn h(account: bank.Account) -> Int
 do
     match account
@@ -251,8 +258,8 @@ fn parser_survives_random_mutations() {
     let fragments = [
         "end", "end if", "if", "then", "else", "do", "match", "case", "fn", "(", ")", "{", "}",
         "[", "]", "<", ">", ",", ".", "..", "?", "\"", "'", "//", "&&", ";", "\n", "  ", "=", "==",
-        "=>", ">=", "bank.", "extern", "impl<T>", "Db.", "f\"", "{", "}}", "where", "not", "and",
-        "or", "pub", "record", "_", "-", "0x", "1_", "é",
+        "=>", ">=", "bank.", "extern", "impl<T>", "Db.", "var ", "var self", "f\"", "{", "}}",
+        "where", "not", "and", "or", "pub", "record", "_", "-", "0x", "1_", "é",
     ];
     for path in EXAMPLES {
         let src = std::fs::read_to_string(path).unwrap();

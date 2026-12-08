@@ -110,6 +110,8 @@ struct Fcx<'e, 'a, 'o> {
     /// Return types: the function's, then one per enclosing lambda.
     rets: Vec<Ty>,
     self_ty: Option<Ty>,
+    /// The method's receiver parameter: its span, and whether it is `var self`.
+    receiver: Option<(Span, bool)>,
     /// Locals in scope, innermost frame last: (name, id).
     frames: Vec<Vec<(String, String)>>,
     holes: Vec<PendingHole>,
@@ -131,6 +133,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             locals: HashMap::new(),
             rets: Vec::new(),
             self_ty: None,
+            receiver: None,
             frames: vec![Vec::new()],
             holes: Vec::new(),
             obligations: Vec::new(),
@@ -250,10 +253,11 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         self.self_ty = self_ty.clone();
         for p in &sig.params {
             match p {
-                Param::SelfParam(span) => {
+                Param::SelfParam(span) | Param::VarSelf(span) => {
+                    self.receiver = Some((*span, matches!(p, Param::VarSelf(_))));
                     self.bind("self", *span, self_ty.clone().unwrap_or(Ty::Error))
                 }
-                Param::Named { name, ty } => {
+                Param::Named { name, ty, .. } => {
                     let t = self.env.lower(self.m, ty);
                     self.bind(&name.name, name.span, t);
                 }
@@ -430,7 +434,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
                 self.bind(&name.name, name.span, t);
             }
             StmtKind::Assign { target, value } => {
-                self.check_assignable(target);
+                self.require_mutable(target, None);
                 let t = self.infer(target);
                 self.check(value, &t);
             }
@@ -479,38 +483,90 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
     }
 
     /// Only `var` bindings (and fields reached through them) can be assigned.
-    /// Only `var` bindings can be reassigned, and a field can only be assigned
-    /// through a `var` binding or through `self` in a method (D050).
-    fn check_assignable(&mut self, target: &Expr) {
+    /// `target` must be a place the code may change (D054): a `var` binding or
+    /// parameter, a field reached through one, or `self` in a `var self`
+    /// method. `why` explains a requirement coming from a call.
+    fn require_mutable(&mut self, target: &Expr, why: Option<String>) {
         let mut root = target;
         while let ExprKind::Field { base, .. } = &root.kind {
             root = base;
         }
-        let ExprKind::Name(name) = &root.kind else {
-            return; // `self` (or a place the parser already rejected)
-        };
-        let Some(def) = self.def_at(root.span) else {
-            return;
+        let whole = std::ptr::eq(root, target);
+        let (name, def) = match &root.kind {
+            ExprKind::SelfRef => {
+                let Some((span, mutable)) = self.receiver else {
+                    return;
+                };
+                if mutable {
+                    return;
+                }
+                let what = if whole { "`self`" } else { "a field of `self`" };
+                let message = match &why {
+                    Some(why) => format!(
+                        "{why}, so {what} must be changeable: declare the method with `var self`"
+                    ),
+                    None => {
+                        format!("cannot assign to {what}: the method does not declare `var self`")
+                    }
+                };
+                let d = Diagnostic::error(codes::IMMUTABLE, target.span, message)
+                    .with_help("a method that changes its receiver says so in its signature")
+                    .with_replacement(span, "var self", "declare `var self`");
+                self.report(d);
+                return;
+            }
+            ExprKind::Name(name) => match self.def_at(root.span) {
+                Some(def) => (name.clone(), def),
+                None => return,
+            },
+            _ => {
+                if let Some(why) = why {
+                    let message =
+                        format!("{why}, so it needs a `var` binding, not a temporary value");
+                    let d = Diagnostic::error(codes::IMMUTABLE, target.span, message)
+                        .with_help("store the value in a `var` first");
+                    self.report(d);
+                }
+                return;
+            }
         };
         let kind = self.env.modules[self.m].local_kinds.get(&def.0).copied();
-        if kind == Some("var") {
+        if matches!(kind, Some("var" | "var_param")) {
             return;
         }
-        let through = if std::ptr::eq(root, target) {
-            format!("cannot assign to `{name}`")
+        let what = if whole {
+            format!("`{name}`")
         } else {
-            format!("cannot assign to a field of `{name}`")
+            format!("a field of `{name}`")
         };
-        let why = match kind {
+        let not_var = match kind {
             Some(_) => "it is not declared with `var`",
             None => "it is not a variable",
         };
-        let mut d = Diagnostic::error(codes::IMMUTABLE, target.span, format!("{through}: {why}"))
-            .with_help("only `var` bindings (and `self` in a method) can be assigned; or build a new value with `with`");
+        let message = match &why {
+            Some(why) => format!("{why}, but {what} cannot change: {not_var}"),
+            None => format!("cannot assign to {what}: {not_var}"),
+        };
+        let mut d = Diagnostic::error(codes::IMMUTABLE, target.span, message)
+            .with_help("only `var` bindings and parameters (and `self` in a `var self` method) can change; or build a new value with `with`");
         if kind == Some("let")
             && let Some(span) = self.let_keyword(&def)
         {
             d = d.with_replacement(span, "var", "declare it with `var`");
+        }
+        if kind == Some("param")
+            && let Some(at) = def
+                .0
+                .strip_prefix("local:")
+                .and_then(|n| n.parse::<usize>().ok())
+        {
+            d = d.with_fix(
+                "declare the parameter with `var`",
+                vec![Edit {
+                    span: Span::at(at),
+                    replacement: "var ".to_string(),
+                }],
+            );
         }
         self.report(d);
     }
@@ -712,10 +768,10 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         sig.params
             .iter()
             .filter_map(|p| match p {
-                Param::Named { name, ty } => {
+                Param::Named { name, ty, .. } => {
                     Some((name.name.clone(), self.env.lower(module, ty).subst(map)))
                 }
-                Param::SelfParam(_) => None,
+                Param::SelfParam(_) | Param::VarSelf(_) => None,
             })
             .collect()
     }
@@ -860,6 +916,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
                 let map = self.fresh_map(&self.env.generic_ids(*module, &sig.generics), e.span);
                 let params = self.sig_params(*module, sig, &map);
                 self.args(&params, args, e.span, &sig.name.name);
+                self.var_args(sig, args);
                 return self.sig_ret(*module, sig, &map);
             }
         }
@@ -927,12 +984,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             });
             return Ty::Error;
         };
-        if method
-            .sig
-            .params
-            .iter()
-            .any(|p| matches!(p, Param::SelfParam(_)))
-        {
+        if method.sig.params.iter().any(Param::is_self) {
             let message = format!(
                 "`{}` is a method: call it on a value, as `value.{}(...)`",
                 name.name, name.name
@@ -943,6 +995,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         let (map, _) = self.instantiate(method, span);
         let params = self.sig_params(method.module, method.sig, &map);
         self.args(&params, args, span, &name.name);
+        self.var_args(method.sig, args);
         self.sig_ret(method.module, method.sig, &map)
     }
 
@@ -993,9 +1046,44 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         if !bound_receiver {
             self.coerce(&recv, &owner, base.span);
         }
+        if method
+            .sig
+            .params
+            .iter()
+            .any(|p| matches!(p, Param::VarSelf(_)))
+        {
+            let why = format!("`{}` changes its receiver (`var self`)", name.name);
+            self.require_mutable(base, Some(why));
+        }
         let params = self.sig_params(method.module, method.sig, &map);
         self.args(&params, args, span, &name.name);
+        self.var_args(method.sig, args);
         self.sig_ret(method.module, method.sig, &map)
+    }
+
+    /// An argument for a `var` parameter must be a place the caller can change.
+    fn var_args(&mut self, sig: &FnSig, args: &[Arg]) {
+        let named: Vec<(&str, bool)> = sig
+            .params
+            .iter()
+            .filter_map(|p| match p {
+                Param::Named { name, mutable, .. } => Some((name.name.as_str(), *mutable)),
+                _ => None,
+            })
+            .collect();
+        for (i, arg) in args.iter().enumerate() {
+            let param = match &arg.label {
+                Some(label) => named.iter().find(|(n, _)| *n == label.name),
+                None => named.get(i),
+            };
+            if let Some((name, true)) = param {
+                let why = format!(
+                    "`{}` changes its argument `{name}` (`var {name}`)",
+                    sig.name.name
+                );
+                self.require_mutable(&arg.value, Some(why));
+            }
+        }
     }
 
     fn no_method(&mut self, recv: &Ty, name: &Ident, candidates: &[&str]) {
