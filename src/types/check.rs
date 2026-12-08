@@ -1407,7 +1407,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             });
         }
         let st = self.infer.zonk(&st);
-        if let Some(d) = exhaust::check(self.env, self.m, &st, arms, e.span) {
+        for d in exhaust::check(self.env, self.m, &st, arms, e.span) {
             self.report(d);
         }
         result.unwrap_or(Ty::Error)

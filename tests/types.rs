@@ -402,3 +402,61 @@ fn refinements_are_type_checked() {
         vec!["E0300"]
     );
 }
+
+fn all_codes(src: &str) -> Vec<&'static str> {
+    check_source("main", src)
+        .diagnostics
+        .iter()
+        .map(|d| d.code)
+        .collect()
+}
+
+fn message_of(src: &str, code: &str) -> String {
+    let report = check_source("main", src);
+    let d = report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == code)
+        .expect("diagnostic");
+    d.message.clone()
+}
+
+#[test]
+fn exhaustiveness_is_precise() {
+    let complete = "fn f(o: Option<Bool>) -> Int\ndo\n    match o\n    case Some(true) then\n        1\n    case Some(false) then\n        2\n    case None then\n        0\n    end match\nend f\n";
+    assert!(all_codes(complete).is_empty(), "{:?}", all_codes(complete));
+    let partial = "fn f(o: Option<Bool>) -> Int\ndo\n    match o\n    case Some(true) then\n        1\n    case None then\n        0\n    end match\nend f\n";
+    assert_eq!(
+        message_of(partial, "E0303"),
+        "`match` does not cover `Some(false)`"
+    );
+    let (text, left) = fixed(partial);
+    assert!(
+        text.contains("    case Some(false) then\n        ?\n    end match"),
+        "{text}"
+    );
+    assert!(left.is_empty());
+
+    let nested = "enum Light\n    Red\n    Green\nend Light\n\nrecord Pair\n    a: Light\n    b: Bool\nend Pair\n\nfn f(p: Pair) -> Int\ndo\n    match p\n    case Pair { a: Red, b } then\n        1\n    case Pair { a: Green, b: true } then\n        2\n    end match\nend f\n";
+    assert_eq!(
+        message_of(nested, "E0303"),
+        "`match` does not cover `Pair { a: Green, b: false, .. }`"
+    );
+    assert_eq!(
+        message_of(
+            "fn f(n: Int) -> Int\ndo\n    match n\n    case 0 then\n        1\n    case 1 then\n        2\n    end match\nend f\n",
+            "E0303"
+        ),
+        "`match` does not cover `_`"
+    );
+}
+
+#[test]
+fn unreachable_arms_are_warnings() {
+    let src = "fn f(o: Option<Int>) -> Int\ndo\n    match o\n    case Some(x) then\n        x\n    case None then\n        0\n    case Some(1) then\n        1\n    end match\nend f\n";
+    assert_eq!(all_codes(src), vec!["W0300"]);
+    let after_wild = "fn f(n: Int) -> Int\ndo\n    match n\n    case _ then\n        0\n    case 1 then\n        1\n    end match\nend f\n";
+    assert_eq!(all_codes(after_wild), vec!["W0300"]);
+    let guarded = "fn f(n: Int) -> Int\ndo\n    match n\n    case x if x > 0 then\n        x\n    case 1 then\n        1\n    case _ then\n        0\n    end match\nend f\n";
+    assert!(all_codes(guarded).is_empty(), "a guarded arm hides nothing");
+}

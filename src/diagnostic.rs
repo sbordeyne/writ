@@ -49,6 +49,7 @@ pub mod codes {
     pub const UNSATISFIED_BOUND: &str = "E0313";
     pub const UNUSED_IMPORT: &str = "W0200";
     pub const UNUSED_VARIABLE: &str = "W0201";
+    pub const UNREACHABLE_ARM: &str = "W0300";
 }
 
 /// True if `diagnostics` should fail a check: any error, or any warning when

@@ -53,6 +53,7 @@ Warnings do not fail `writ check` unless `--deny-warnings` is given.
 | `E0310` | error | An `impl` of an interface lacks some of its methods | add the missing methods with `?` bodies |
 | `E0311` | error | A method in an interface `impl` that the interface does not declare | – |
 | `E0312` | error | Call of something that is not a function | – |
+| `W0300` | warning | Unreachable `match` arm: the arms above already match every value it matches | – |
 | `E0313` | error | A generic parameter's bound does not hold: the type given for `T: Show` does not implement `Show` | – |
 
 Every fix that cannot know the right value inserts a typed hole `?`. `writ holes` then lists each hole with
@@ -73,9 +74,10 @@ main.writ:12:9 ?todo: Int  (in scope: total, count)
 * A value whose type implements an interface can be passed where the interface is expected. There is no
   other subtyping.
 * A function returning `Unit` ignores the value of its last expression.
-* `match` exhaustiveness is deliberately simple: an unguarded arm covers a variant when its payload pattern
-  cannot fail; `_` or a binding covers everything. `Some(0)` covers nothing, so the checker never misses a
-  case but can ask for an arm a finer analysis would not need.
+* `match` exhaustiveness uses the usefulness algorithm (Maranget): nested patterns, records, `Bool` and
+  literals are all taken into account, and each missing case is reported as a concrete pattern
+  (`Some(false)`, `Pair { a: Green, b: false, .. }`). Guarded arms cover nothing. An arm that no value can
+  reach is warning `W0300`.
 * A value of a generic type `T: Show` can call the methods of `Show`, and can be passed where `Show` is
   expected. Bounds are checked once the function's inference is done.
 * Refinements are type checked: in `T where > v` and `T where lo..hi`, the values have type `T`, and `T` must
