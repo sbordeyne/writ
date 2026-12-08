@@ -414,7 +414,14 @@ fn caps(ctx: &Ctx, path: &str, src: &str, json: bool) -> ExitCode {
             let list: Vec<String> = f
                 .capabilities
                 .iter()
-                .map(|c| format!("{}: {}", c.param, c.ty))
+                .map(|c| {
+                    let to = if c.passed_to.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (passed to {})", c.passed_to.join(", "))
+                    };
+                    format!("{}: {}{to}", c.param, c.ty)
+                })
                 .collect();
             let shown = if list.is_empty() {
                 "pure".to_string()

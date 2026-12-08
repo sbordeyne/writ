@@ -129,3 +129,14 @@ fn tests_and_main_take_only_capabilities() {
         vec!["E0403"]
     );
 }
+
+#[test]
+fn caps_show_where_each_capability_goes() {
+    let src = format!(
+        "{IMPORTS}fn save(db: Db.Write, clock: Clock) -> Int\ndo\n    log(db)\n    if true then\n        store(db: db, at: clock)\n    end if\n    1\nend save\n\nfn log(db: Db.Write) -> Unit\ndo\n    let x = db\nend log\n\nfn store(db: Db.Write, at: Clock) -> Unit\ndo\n    let x = db\n    let y = at\nend store\n"
+    );
+    let report = check_source("main", &src);
+    let save = &report.caps[0];
+    assert_eq!(save.capabilities[0].passed_to, vec!["log", "store"]);
+    assert_eq!(save.capabilities[1].passed_to, vec!["store"]);
+}

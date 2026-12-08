@@ -104,7 +104,7 @@ Tests and `main` receive capabilities as parameters: `test "saves"(db: Db.Write)
 `pub fn main(net: Net, fs: Fs) -> Result<Unit, Error>`. The runtime creates only what they ask for; the
 test runner passes deterministic fakes.
 
-`writ caps file.writ [--json]` lists the capability parameters of every function and method. Since
+`writ caps file.writ [--json]` lists the capability parameters of every function, method and test, and for each one the calls it is passed to (`save: db: Db.Write (passed to log, store)`). Since
 capabilities only travel through parameters, that list is also everything the function's callees can do.
 
 ## Scopes

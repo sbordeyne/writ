@@ -21,6 +21,8 @@ pub struct CapParam {
     pub param: String,
     #[serde(rename = "type")]
     pub ty: String,
+    /// The calls that receive this capability, as an argument or a receiver.
+    pub passed_to: Vec<String>,
 }
 
 /// The capabilities a function receives, which are all the effects it can have.
@@ -53,23 +55,18 @@ pub(crate) fn check_module(env: &Env, m: usize, diags: &mut Vec<Diagnostic>) -> 
     for decl in &env.modules[m].ast.decls {
         match &decl.kind {
             DeclKind::Fn(f) => {
-                caps.push(fn_caps(env, m, &f.sig, None, &referenced, true, diags));
+                let mut c = fn_caps(env, m, &f.sig, None, &referenced, true, diags);
+                flows(env, m, &f.sig.params, &f.body, &mut c);
+                caps.push(c);
                 if f.sig.name.name == "main" {
                     check_main(env, m, &f.sig, diags);
                 }
             }
             DeclKind::Test(t) => {
                 let name = format!("test {}", crate::token::quote(&t.name));
-                caps.push(params_caps(
-                    env,
-                    m,
-                    &t.params,
-                    name,
-                    t.span,
-                    &referenced,
-                    true,
-                    diags,
-                ));
+                let mut c = params_caps(env, m, &t.params, name, t.span, &referenced, true, diags);
+                flows(env, m, &t.params, &t.body, &mut c);
+                caps.push(c);
                 only_capabilities(env, m, &t.params, "a test", diags);
             }
             DeclKind::Record(r) => {
@@ -108,15 +105,10 @@ pub(crate) fn check_module(env: &Env, m: usize, diags: &mut Vec<Diagnostic>) -> 
                 for method in &imp.methods {
                     // A method of an interface keeps the interface's parameters.
                     let warn = iface.is_none() && !method.external;
-                    caps.push(fn_caps(
-                        env,
-                        m,
-                        &method.decl.sig,
-                        Some(&owner),
-                        &referenced,
-                        warn,
-                        diags,
-                    ));
+                    let sig = &method.decl.sig;
+                    let mut c = fn_caps(env, m, sig, Some(&owner), &referenced, warn, diags);
+                    flows(env, m, &sig.params, &method.decl.body, &mut c);
+                    caps.push(c);
                 }
             }
             _ => {}
@@ -243,6 +235,7 @@ fn params_caps(
         capabilities.push(CapParam {
             param: name.name.clone(),
             ty: t.to_string(),
+            passed_to: Vec::new(),
         });
         let used = referenced.contains(format!("local:{}", name.span.lo).as_str());
         if warn_unused && !used {
@@ -273,5 +266,136 @@ fn type_name(t: &Type) -> String {
             .join("."),
         TypeKind::Refined { base, .. } => type_name(base),
         TypeKind::Fn { .. } | TypeKind::Error => "_".to_string(),
+    }
+}
+
+/// Fills `passed_to`: the calls in `body` that receive each capability
+/// parameter directly, as an argument or as the receiver of a method.
+fn flows(env: &Env, m: usize, params: &[Param], body: &Block, caps: &mut FnCaps) {
+    let ids: Vec<(String, usize)> = params
+        .iter()
+        .filter_map(|p| match p {
+            Param::Named { name, .. } => caps
+                .capabilities
+                .iter()
+                .position(|c| c.param == name.name)
+                .map(|i| (format!("local:{}", name.span.lo), i)),
+            _ => None,
+        })
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let src = env.modules[m].src;
+    let which = |e: &Expr| -> Option<usize> {
+        let ExprKind::Name(_) = &e.kind else {
+            return None;
+        };
+        let def = env.def_at(m, e.span)?;
+        ids.iter().find(|(id, _)| *id == def.0).map(|(_, i)| *i)
+    };
+    let mut found: Vec<(usize, String)> = Vec::new();
+    walk_block(body, &mut |e| {
+        let ExprKind::Call { callee, args } = &e.kind else {
+            return;
+        };
+        let text = src
+            .get(callee.span.lo..callee.span.hi)
+            .unwrap_or("?")
+            .to_string();
+        if let ExprKind::Field { base, .. } = &callee.kind
+            && let Some(i) = which(base)
+        {
+            found.push((i, text.clone()));
+        }
+        for a in args {
+            if let Some(i) = which(&a.value) {
+                found.push((i, text.clone()));
+            }
+        }
+    });
+    for (i, call) in found {
+        let list = &mut caps.capabilities[i].passed_to;
+        if !list.contains(&call) {
+            list.push(call);
+        }
+    }
+}
+
+fn walk_block(b: &Block, f: &mut impl FnMut(&Expr)) {
+    for s in &b.stmts {
+        match &s.kind {
+            StmtKind::Let { value, .. } | StmtKind::Assert(value) | StmtKind::Expr(value) => {
+                walk(value, f)
+            }
+            StmtKind::Assign { target, value } => {
+                walk(target, f);
+                walk(value, f);
+            }
+            StmtKind::Return(v) => v.iter().for_each(|v| walk(v, f)),
+            StmtKind::While { cond, body } => {
+                walk(cond, f);
+                walk_block(body, f);
+            }
+            StmtKind::For { iter, body, .. } => {
+                walk(iter, f);
+                walk_block(body, f);
+            }
+            StmtKind::Break | StmtKind::Continue | StmtKind::Note(_) => {}
+        }
+    }
+}
+
+/// Calls `f` on `e` and every expression inside it.
+fn walk(e: &Expr, f: &mut impl FnMut(&Expr)) {
+    f(e);
+    match &e.kind {
+        ExprKind::List(items) => items.iter().for_each(|i| walk(i, f)),
+        ExprKind::Interpolated(parts) => parts.iter().for_each(|p| {
+            if let StrPart::Expr(x) = p {
+                walk(x, f);
+            }
+        }),
+        ExprKind::Unary { operand, .. } | ExprKind::Try(operand) => walk(operand, f),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            walk(lhs, f);
+            walk(rhs, f);
+        }
+        ExprKind::Call { callee, args } => {
+            walk(callee, f);
+            args.iter().for_each(|a| walk(&a.value, f));
+        }
+        ExprKind::Field { base, .. } => walk(base, f),
+        ExprKind::Record { ctor, fields } | ExprKind::With { base: ctor, fields } => {
+            walk(ctor, f);
+            fields.iter().for_each(|fi| walk(&fi.value, f));
+        }
+        ExprKind::If {
+            branches,
+            else_block,
+        } => {
+            for b in branches {
+                walk(&b.cond, f);
+                walk_block(&b.body, f);
+            }
+            if let Some(b) = else_block {
+                walk_block(b, f);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            walk(scrutinee, f);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    walk(g, f);
+                }
+                walk_block(&arm.body, f);
+            }
+        }
+        ExprKind::Lambda { body, .. } => walk_block(body, f),
+        ExprKind::Lit(_)
+        | ExprKind::Name(_)
+        | ExprKind::SelfRef
+        | ExprKind::Hole(_)
+        | ExprKind::Error => {}
     }
 }
