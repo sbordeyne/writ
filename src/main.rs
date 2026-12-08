@@ -11,8 +11,9 @@
 //! ```
 //!
 //! A single file is checked on its own, as the module named after its file
-//! stem. A directory is a source root: every `.writ` file under it is a module
-//! named after its relative path, and the modules can import each other.
+//! stem, unless `--root <dir>` names its source root. A directory is a source
+//! root: every `.writ` file under it is a module named after its relative
+//! path, and the modules can import each other.
 
 use serde_json::json;
 use std::io::Read;
@@ -24,7 +25,7 @@ use writ::{
     Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
 };
 
-const USAGE: &str = "usage: writ <check|parse|tokens|fmt|fix> <file|dir|-> [--json] [--deny-warnings] [--check] [--write]";
+const USAGE: &str = "usage: writ <check|parse|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -37,11 +38,25 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let flag = |name: &str| rest.iter().any(|a| a == name);
-    let files: Vec<&String> = rest.iter().filter(|a| !a.starts_with("--")).collect();
+    let mut root: Option<&str> = None;
+    let mut files: Vec<&String> = Vec::new();
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--root" {
+            let Some(dir) = args.next() else {
+                eprintln!("`--root` needs a directory\n{USAGE}");
+                return ExitCode::from(2);
+            };
+            root = Some(dir);
+        } else if !arg.starts_with("--") {
+            files.push(arg);
+        }
+    }
     let [path] = files.as_slice() else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    let ctx = Ctx { root };
     let json = flag("--json");
     let deny = flag("--deny-warnings");
     if command == "check" && Path::new(path).is_dir() {
@@ -55,11 +70,11 @@ fn main() -> ExitCode {
         }
     };
     match command.as_str() {
-        "check" => check(path, &src, json, deny),
-        "parse" => parse_cmd(path, &src, json, deny),
+        "check" => check(&ctx, path, &src, json, deny),
+        "parse" => parse_cmd(&ctx, path, &src, json, deny),
         "tokens" => tokens(&src, json),
         "fmt" => fmt(path, &src, flag("--check"), flag("--write")),
-        "fix" => fix(path, &src, flag("--write"), deny),
+        "fix" => fix(&ctx, path, &src, flag("--write"), deny),
         _ => {
             eprintln!("unknown command `{command}`\n{USAGE}");
             ExitCode::from(2)
@@ -77,8 +92,25 @@ fn read_source(path: &str) -> std::io::Result<String> {
     }
 }
 
-/// Checks one file as its own module, together with the standard library.
-fn check_file(path: &str, src: &str) -> FileReport {
+/// Options shared by the commands that check a file.
+struct Ctx<'a> {
+    root: Option<&'a str>,
+}
+
+/// Checks one file: as a module of `--root` when given, otherwise as its own
+/// module together with the standard library. Exits on an unreadable root.
+fn check_file(ctx: &Ctx, path: &str, src: &str) -> FileReport {
+    if let Some(root) = ctx.root
+        && path != "-"
+    {
+        match program::check_in_root(Path::new(root), Path::new(path), src) {
+            Ok(report) => return report,
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
     let module = if path == "-" {
         "main".to_string()
     } else {
@@ -145,8 +177,8 @@ fn report_json(report: &FileReport, deny: bool) -> serde_json::Value {
     )
 }
 
-fn check(path: &str, src: &str, json: bool, deny: bool) -> ExitCode {
-    let report = check_file(path, src);
+fn check(ctx: &Ctx, path: &str, src: &str, json: bool, deny: bool) -> ExitCode {
+    let report = check_file(ctx, path, src);
     if json {
         println!("{}", report_json(&report, deny));
     } else {
@@ -195,8 +227,8 @@ fn check_dir(root: &str, json: bool, deny: bool) -> ExitCode {
     }
 }
 
-fn parse_cmd(path: &str, src: &str, json: bool, deny: bool) -> ExitCode {
-    let report = check_file(path, src);
+fn parse_cmd(ctx: &Ctx, path: &str, src: &str, json: bool, deny: bool) -> ExitCode {
+    let report = check_file(ctx, path, src);
     let ast = serde_json::to_value(&report.ast).expect("AST serializes");
     if json {
         let mut out = report_json(&report, deny);
@@ -272,8 +304,8 @@ fn fmt(path: &str, src: &str, check: bool, write: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn fix(path: &str, src: &str, write: bool, deny: bool) -> ExitCode {
-    let report = check_file(path, src);
+fn fix(ctx: &Ctx, path: &str, src: &str, write: bool, deny: bool) -> ExitCode {
+    let report = check_file(ctx, path, src);
     let outcome = apply_fixes_counted(src, &report.diagnostics);
     let fixed = outcome.text;
     if write && path != "-" {
@@ -293,7 +325,7 @@ fn fix(path: &str, src: &str, write: bool, deny: bool) -> ExitCode {
     if report.truncated {
         eprintln!("{}", truncation_note());
     }
-    let remaining = check_file(path, &fixed).diagnostics;
+    let remaining = check_file(ctx, path, &fixed).diagnostics;
     if let Some(summary) = summary(&remaining) {
         eprintln!("{summary} left after applying fixes");
     }

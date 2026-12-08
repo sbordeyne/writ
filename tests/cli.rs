@@ -128,6 +128,23 @@ fn check_a_directory_of_modules() {
         main["diagnostics"][0]["fix"]["edits"][0]["replacement"],
         "Account"
     );
+    let main_path = root.join("main.writ");
+    let out = writ(&["check", main_path.to_str().unwrap()]);
+    assert!(
+        stderr(&out).contains("E0204"),
+        "without --root, siblings are unknown"
+    );
+    let root_arg = root.to_str().unwrap();
+    let out = writ(&["fix", main_path.to_str().unwrap(), "--root", root_arg]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("use bank.accounts.Account\n"));
+    let out = writ(&[
+        "check",
+        "--root",
+        "/nonexistent-root",
+        main_path.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(2));
 }
 
 #[test]

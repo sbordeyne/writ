@@ -34,6 +34,7 @@ cargo test
 
 writ check  file.writ [--json] [--deny-warnings]  # diagnostics (exit 1 on errors, or warnings if denied)
 writ check  src/                        # every module under a source root, with cross-module imports
+writ check  src/a/b.writ --root src     # one file, as module a.b of that root (also for fix and parse)
 writ parse  file.writ [--json]          # AST as JSON (+ diagnostics and name resolution with --json)
 writ tokens file.writ [--json]          # token stream
 writ fmt    file.writ [--check|--write] # canonical form

@@ -115,6 +115,47 @@ pub fn module_name_of_file(path: &Path) -> String {
         .unwrap_or_else(|| "main".to_string())
 }
 
+/// Checks `src`, the text of `file`, as a module of the source root `root`, so
+/// that it sees its sibling modules (D035). The text on disk is replaced by `src`.
+pub fn check_in_root(root: &Path, file: &Path, src: &str) -> std::io::Result<FileReport> {
+    let module = module_name_in_root(root, file)?;
+    let mut files = load_dir(root)?;
+    files.retain(|f| f.module != module);
+    files.push(SourceFile {
+        module: module.clone(),
+        path: file.display().to_string(),
+        src: src.to_string(),
+    });
+    let report = check(files)
+        .into_iter()
+        .find(|r| r.module == module && !r.is_std)
+        .expect("the checked file has a report");
+    Ok(report)
+}
+
+/// `root/a/b.writ` is module `a.b`.
+pub fn module_name_in_root(root: &Path, file: &Path) -> std::io::Result<String> {
+    let root = root.canonicalize()?;
+    let file = file.canonicalize()?;
+    let relative = file.strip_prefix(&root).map_err(|_| {
+        std::io::Error::other(format!(
+            "{} is not under the source root {}",
+            file.display(),
+            root.display()
+        ))
+    })?;
+    Ok(module_path(relative))
+}
+
+fn module_path(relative: &Path) -> String {
+    relative
+        .with_extension("")
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
 /// Every `.writ` file under `root`, as modules named after their relative path.
 pub fn load_dir(root: &Path) -> std::io::Result<Vec<SourceFile>> {
     let mut files = Vec::new();
@@ -135,12 +176,7 @@ fn collect_dir(root: &Path, dir: &Path, out: &mut Vec<SourceFile>) -> std::io::R
         if path.is_dir() {
             collect_dir(root, &path, out)?;
         } else if path.extension().is_some_and(|e| e == "writ") {
-            let relative = path.strip_prefix(root).unwrap_or(&path).with_extension("");
-            let module = relative
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join(".");
+            let module = module_path(path.strip_prefix(root).unwrap_or(&path));
             out.push(SourceFile {
                 module,
                 path: path.display().to_string(),
