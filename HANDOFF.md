@@ -153,7 +153,7 @@ cargo run -- fix some_file.writ          # print the file with every mechanical 
 
 Ranked by how much they will hurt the next milestones.
 
-1. **Error placeholders reuse real nodes.**
+1. ~~**Error placeholders reuse real nodes.**~~ *Resolved in Iteration 1 (task 1.2, D021).*
    * A failed condition or scrutinee becomes `ExprKind::Hole(None)` (`placeholder()` in `parser/expr.rs`).
    * A missing parameter or field type becomes `TypeKind::Named { path: ["_"] }` (`expect_field_type` in
      `parser/decl.rs`).

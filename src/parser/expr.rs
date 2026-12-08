@@ -96,7 +96,7 @@ impl<'a> Parser<'a> {
             return cond;
         }
         if self.sync_past_on_line(kw) {
-            return Ok(cond.unwrap_or_else(|_| placeholder(start)));
+            return Ok(cond.unwrap_or_else(|_| error_expr(start)));
         }
         self.orphan_ends.push(label);
         Err(Reported)
@@ -156,14 +156,8 @@ impl<'a> Parser<'a> {
             Some(Kw::For) => {
                 let for_span = self.bump().span;
                 let (var, iter) = match self.parse_for_header() {
-                    Ok(header) => header,
-                    Err(Reported) if self.sync_past_on_line(Kw::Do) => (
-                        Ident {
-                            name: "_".to_string(),
-                            span: for_span,
-                        },
-                        placeholder(for_span),
-                    ),
+                    Ok((var, iter)) => (Some(var), iter),
+                    Err(Reported) if self.sync_past_on_line(Kw::Do) => (None, error_expr(for_span)),
                     Err(Reported) => {
                         self.orphan_ends.push("for");
                         return Err(Reported);
@@ -584,7 +578,7 @@ impl<'a> Parser<'a> {
             Ok(e) => e,
             Err(Reported) => {
                 self.recover_line();
-                placeholder(start)
+                error_expr(start)
             }
         };
         let mut arms = Vec::new();
@@ -597,11 +591,11 @@ impl<'a> Parser<'a> {
                     if !self.sync_past_on_line(Kw::Then) {
                         self.recover_line();
                     }
-                    let wildcard = Pattern {
-                        kind: PatternKind::Wildcard,
+                    let error = Pattern {
+                        kind: PatternKind::Error,
                         span: case_span,
                     };
-                    (wildcard, None)
+                    (error, None)
                 }
             };
             let body = self.parse_block(&[Kw::Case, Kw::End]);
@@ -697,9 +691,9 @@ impl<'a> Parser<'a> {
 }
 
 /// Stand-in for an expression that failed to parse (already reported).
-fn placeholder(span: Span) -> Expr {
+fn error_expr(span: Span) -> Expr {
     Expr {
-        kind: ExprKind::Hole(None),
+        kind: ExprKind::Error,
         span,
     }
 }

@@ -356,7 +356,7 @@ impl Printer {
             }
             StmtKind::For { var, iter, body } => {
                 self.w("for ");
-                self.w(&var.name);
+                self.w(var.as_ref().map_or(ERROR, |v| v.name.as_str()));
                 self.w(" in ");
                 self.expr(iter, 0);
                 self.w(" do");
@@ -396,6 +396,7 @@ impl Printer {
             ExprKind::Name(n) => self.w(n),
             ExprKind::SelfRef => self.w("self"),
             ExprKind::Hole(None) => self.w("?"),
+            ExprKind::Error => self.w(ERROR),
             ExprKind::Hole(Some(name)) => {
                 self.w("?");
                 self.w(name);
@@ -675,6 +676,7 @@ impl Printer {
                 self.w(" where ");
                 self.refinement(refinement);
             }
+            TypeKind::Error => self.w(ERROR),
         }
     }
 
@@ -729,6 +731,7 @@ impl Printer {
     fn pattern(&mut self, pat: &Pattern) {
         match &pat.kind {
             PatternKind::Wildcard => self.w("_"),
+            PatternKind::Error => self.w(ERROR),
             PatternKind::Binding(name) => self.w(name),
             PatternKind::Lit { negative, lit } => {
                 if *negative {
@@ -772,6 +775,10 @@ impl Printer {
         }
     }
 }
+
+/// Printed for error nodes. It never parses, so formatting a broken AST can
+/// never silently produce a valid program. `writ fmt` refuses such files anyway.
+const ERROR: &str = "<error>";
 
 /// Maximum width of a construct printed on one line. The measure covers the
 /// construct alone, never its surroundings, so the decision does not depend on
@@ -820,7 +827,11 @@ fn single_simple_expr(block: &Block) -> Option<&Expr> {
 fn is_simple(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Lambda { .. } => false,
-        ExprKind::Lit(_) | ExprKind::Name(_) | ExprKind::SelfRef | ExprKind::Hole(_) => true,
+        ExprKind::Lit(_)
+        | ExprKind::Name(_)
+        | ExprKind::SelfRef
+        | ExprKind::Hole(_)
+        | ExprKind::Error => true,
         ExprKind::List(items) => items.iter().all(is_simple),
         ExprKind::Unary { operand, .. } => is_simple(operand),
         ExprKind::Binary { lhs, rhs, .. } => is_simple(lhs) && is_simple(rhs),

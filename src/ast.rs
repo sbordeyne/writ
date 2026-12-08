@@ -225,6 +225,8 @@ pub enum TypeKind {
         base: Box<Type>,
         refinement: Box<Refinement>,
     },
+    /// A type that failed to parse (already reported). Later passes skip it silently.
+    Error,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -293,7 +295,8 @@ pub enum StmtKind {
         body: Block,
     },
     For {
-        var: Ident,
+        /// `None` when the loop header failed to parse (already reported).
+        var: Option<Ident>,
         iter: Expr,
         body: Block,
     },
@@ -359,6 +362,8 @@ pub enum ExprKind {
         ret: Option<Type>,
         body: Block,
     },
+    /// An expression that failed to parse (already reported). Later passes skip it silently.
+    Error,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -488,6 +493,8 @@ pub enum PatternKind {
         path: Vec<Ident>,
         payload: CtorPayload,
     },
+    /// A pattern that failed to parse (already reported). Later passes skip it silently.
+    Error,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

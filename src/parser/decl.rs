@@ -296,7 +296,7 @@ impl<'a> Parser<'a> {
 
     /// `: Type` after a parameter, field or constant name. When the type is
     /// simply missing (`amount)`), the error is reported and parsing continues
-    /// with a placeholder type so the rest of the file is still checked.
+    /// with an error type so the rest of the file is still checked.
     fn expect_field_type(&mut self, name: &Ident, what: &str) -> PResult<Type> {
         if self.at(&TokenKind::Colon) {
             self.bump();
@@ -323,13 +323,7 @@ impl<'a> Parser<'a> {
             return Err(reported);
         }
         Ok(Type {
-            kind: TypeKind::Named {
-                path: vec![Ident {
-                    name: "_".to_string(),
-                    span: Span::at(name.span.hi),
-                }],
-                args: Vec::new(),
-            },
+            kind: TypeKind::Error,
             span: Span::at(name.span.hi),
         })
     }

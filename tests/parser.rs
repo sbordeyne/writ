@@ -366,3 +366,72 @@ fn example_programs_parse() {
         assert!(module.decls.len() >= 5, "{path}");
     }
 }
+
+/// The body of the single function in `src`, parsed with errors allowed.
+fn broken_body(src: &str) -> Vec<Stmt> {
+    let parsed = writ::parse(src);
+    assert!(!parsed.is_ok(), "expected diagnostics for:\n{src}");
+    let DeclKind::Fn(f) = &parsed.module.decls[0].kind else {
+        panic!("not a fn")
+    };
+    f.body.stmts.clone()
+}
+
+#[test]
+fn recovery_produces_error_nodes() {
+    let stmts = broken_body(&in_fn("if + then\n    1\nend if"));
+    let StmtKind::Expr(Expr {
+        kind: ExprKind::If { branches, .. },
+        ..
+    }) = &stmts[0].kind
+    else {
+        panic!("{stmts:?}")
+    };
+    assert_eq!(branches[0].cond.kind, ExprKind::Error);
+
+    let stmts = broken_body(&in_fn("for in xs do\n    1\nend for"));
+    let StmtKind::For { var, iter, .. } = &stmts[0].kind else {
+        panic!("{stmts:?}")
+    };
+    assert_eq!(*var, None);
+    assert_eq!(iter.kind, ExprKind::Error);
+
+    let stmts = broken_body(&in_fn("match )\ncase 1 then\n    2\nend match"));
+    let StmtKind::Expr(Expr {
+        kind: ExprKind::Match { scrutinee, .. },
+        ..
+    }) = &stmts[0].kind
+    else {
+        panic!("{stmts:?}")
+    };
+    assert_eq!(scrutinee.kind, ExprKind::Error);
+
+    let stmts = broken_body(&in_fn("match x\ncase ) then\n    1\nend match"));
+    let StmtKind::Expr(Expr {
+        kind: ExprKind::Match { arms, .. },
+        ..
+    }) = &stmts[0].kind
+    else {
+        panic!("{stmts:?}")
+    };
+    assert_eq!(arms[0].pattern.kind, PatternKind::Error);
+
+    let parsed = writ::parse("fn f(amount) -> Int\ndo\n    amount\nend f\n");
+    let DeclKind::Fn(f) = &parsed.module.decls[0].kind else {
+        panic!()
+    };
+    let Param::Named { ty, .. } = &f.sig.params[0] else {
+        panic!()
+    };
+    assert_eq!(ty.kind, TypeKind::Error);
+}
+
+#[test]
+fn error_nodes_never_format_to_a_valid_program() {
+    let parsed = writ::parse(&in_fn("if + then\n    1\nend if"));
+    let formatted = writ::format_module(&parsed.module);
+    assert!(formatted.contains("<error>"), "{formatted}");
+    assert!(!writ::parse(&formatted).is_ok());
+    let json = serde_json::to_value(&parsed.module).unwrap();
+    assert!(json.to_string().contains(r#""cond":{"kind":"error""#));
+}
