@@ -1,0 +1,2 @@
+pub type Money = Int
+    intent "An amount of money in the smallest unit of its currency."

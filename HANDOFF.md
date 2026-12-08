@@ -13,9 +13,10 @@
   * the canonical formatter;
   * a CLI.
 
-  It is about 4,900 lines of Rust. The only dependencies are `serde` and `serde_json`.
-* **State:** 56 tests pass, clippy is clean and both example programs are in canonical form. There is **no
-  semantic analysis yet**: no name resolution, types, effects or contracts.
+  It is about 7,200 lines of Rust. The only dependencies are `serde` and `serde_json`.
+* **State:** after Iteration 1, 87 tests pass, clippy is clean, CI runs `scripts/check.sh`, and both
+  examples are canonical and resolve cleanly. Name resolution (M1) is done; there are no types, effects or
+  contracts yet.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
   default, record it as *Provisional* in `docs/DECISIONS.md`, and report at the end of the iteration (§7).
@@ -35,7 +36,7 @@ Every feature targets one of these three.
 | Pillar | Meaning | Status |
 |--------|---------|--------|
 | **The signature is the whole truth** | Types, capabilities (effects), error types and contracts all live in the function header. A function is understood without reading its body or its callees. | Syntax done. Checking planned (M1–M5). |
-| **One way to write anything** | The AST is the source of truth. The formatter defines the single canonical text. No macros, operator overloading, implicit conversions, inheritance, exceptions or shadowing. | Done in the parser and formatter. No-shadowing still to enforce (M1). |
+| **One way to write anything** | The AST is the source of truth. The formatter defines the single canonical text. No macros, operator overloading, implicit conversions, inheritance, exceptions or shadowing. | Done in the parser, formatter and resolver (E0201). |
 | **Invariants live in types** | Sum types, exhaustive `match`, no null, refinement types (`Int where 0..100`), linear types for resources. | Syntax for sum types and refinements done. Checking planned. Linear types not designed yet. |
 | **Verification is first-class** | `requires` / `ensures` / `invariant` / `where` are proven by SMT where possible. Otherwise they become runtime checks and generated property tests. The pitch: proofs were too expensive for humans to write, but they are cheap for an AI. | Syntax done. M4–M5. |
 | **The compiler is an agent API** | JSON diagnostics with stable codes and fixes, typed holes (`?`, `?name`), a semantic query interface, sub-second incremental builds. | Diagnostics and fixes done. Hole syntax done. Queries and incremental builds planned (M6). |
@@ -68,9 +69,15 @@ src/
   diagnostic.rs       codes, Diagnostic builder, JSON + human rendering, apply_fixes()
   fmt.rs              canonical printer; minimal parentheses; INLINE_WIDTH = 60
   naming.rs           lower_snake / UpperCamel checks and conversions
+  resolve/            name resolution (M1): items.rs, scope.rs, walk.rs; see docs/DIAGNOSTICS.md
+  program.rs          std stubs + source files -> parse + resolve; `writ check <dir>`
+  suggest.rs          edit distance for "did you mean" fixes
   main.rs             CLI: check | parse | tokens | fmt | fix
+std/                  standard library stubs in Writ, compiled into the binary
+scripts/check.sh      quality gate, also run by CI (.github/workflows/ci.yml)
 tests/
-  lexer.rs (12)  parser.rs (17)  diagnostics.rs (16)  roundtrip.rs (9)  common/mod.rs (helpers)
+  lexer.rs (12)  parser.rs (22)  diagnostics.rs (21)  resolve.rs (13)  cli.rs (7)
+  roundtrip.rs (9)  common/mod.rs (helpers)
 ```
 
 Commands:
@@ -174,7 +181,7 @@ Ranked by how much they will hurt the next milestones.
 7. ~~**Only `error` severity exists.**~~ *Resolved in task 1.4 (D024).* Warnings are needed by M1 (unused imports, unused variables).
 8. **Columns count Unicode scalars.** LSP uses UTF-16 code units, so convert when the LSP is built (M6).
 9. **Interface method signatures do not require an `intent`** (Q7).
-10. **No shadowing** is part of the design but not enforced yet. That is the resolver's job (M1).
+10. ~~**No shadowing** is part of the design but not enforced yet.~~ *Resolved in task 1.5 (E0201, D026).*
 11. **Missing literal forms (intentional for now):** no string interpolation, raw or multi-line strings,
     tuples, map literals, or character type. See Q4 and Q5.
 12. **Integer literals are not range-checked.** The width of `Int` is undecided (Q2).

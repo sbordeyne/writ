@@ -4,7 +4,8 @@
 use crate::span::{LineIndex, Span};
 use serde_json::{Map, Value, json};
 
-/// Stable diagnostic codes. See GRAMMAR.md section 5.
+/// Stable diagnostic codes. Syntax: GRAMMAR.md section 5. Semantic codes:
+/// docs/DIAGNOSTICS.md.
 pub mod codes {
     pub const UNEXPECTED_CHAR: &str = "E0001";
     pub const UNTERMINATED_STRING: &str = "E0002";
@@ -25,6 +26,14 @@ pub mod codes {
     pub const SELF_PARAM: &str = "E0109";
     pub const MISPLACED: &str = "E0110";
     pub const MISSING_TYPE: &str = "E0111";
+    pub const UNKNOWN_NAME: &str = "E0200";
+    pub const SHADOWING: &str = "E0201";
+    pub const UNKNOWN_TYPE: &str = "E0202";
+    pub const IMPORT_CONFLICT: &str = "E0203";
+    pub const UNKNOWN_MODULE: &str = "E0204";
+    pub const DUPLICATE_DEFINITION: &str = "E0205";
+    pub const UNUSED_IMPORT: &str = "W0200";
+    pub const UNUSED_VARIABLE: &str = "W0201";
 }
 
 /// True if `diagnostics` should fail a check: any error, or any warning when

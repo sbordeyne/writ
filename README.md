@@ -2,9 +2,10 @@
 
 Writ is a compiled, statically typed language designed to be **written by AI agents** and **reviewed by
 humans through contracts** rather than code. This crate is its front end: lexer, parser, AST, structured
-diagnostics with machine-applicable fixes, and the canonical formatter.
+diagnostics with machine-applicable fixes, the canonical formatter, and name resolution across modules.
 
 * **Grammar:** [`GRAMMAR.md`](GRAMMAR.md) is the normative EBNF, plus the design rules behind it.
+* **Semantic diagnostics:** [`docs/DIAGNOSTICS.md`](docs/DIAGNOSTICS.md) (name resolution and scopes).
 * **Examples:** [`examples/bank.writ`](examples/bank.writ) and [`examples/algorithms.writ`](examples/algorithms.writ).
 * **Contributing / roadmap:** [`HANDOFF.md`](HANDOFF.md), [`CLAUDE.md`](CLAUDE.md), [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
@@ -32,13 +33,14 @@ cargo build --release
 cargo test
 
 writ check  file.writ [--json] [--deny-warnings]  # diagnostics (exit 1 on errors, or warnings if denied)
-writ parse  file.writ [--json]          # AST as JSON (+ diagnostics with --json)
+writ check  src/                        # every module under a source root, with cross-module imports
+writ parse  file.writ [--json]          # AST as JSON (+ diagnostics and name resolution with --json)
 writ tokens file.writ [--json]          # token stream
 writ fmt    file.writ [--check|--write] # canonical form
 writ fix    file.writ [--write]         # apply every machine-applicable fix
 ```
 
-Use `-` instead of a path to read from stdin.
+Use `-` instead of a path to read from stdin. `scripts/check.sh` runs the quality gate that CI runs.
 
 ## What an agent gets back
 
@@ -92,8 +94,12 @@ arguments in `check(from, to)`.
 | `src/diagnostic.rs` | Diagnostic codes, human and JSON rendering, `apply_fixes`. |
 | `src/fmt.rs` | Canonical printer: AST to text, with the minimum parentheses. |
 | `src/naming.rs` | `lower_snake_case` / `UpperCamelCase` checks and conversions. |
+| `src/resolve/` | Name resolution: `items.rs` (module-level items), `scope.rs` (prelude, imports), `walk.rs` (bodies). |
+| `src/program.rs` | Loads the std stubs and the source files, then parses and resolves them together. |
+| `src/suggest.rs` | Edit distance for "did you mean" fixes. |
 | `src/main.rs` | CLI. |
-| `tests/` | 54 integration tests: lexer, parser, every diagnostic code, formatter round-trips, robustness. |
+| `std/` | Standard library stubs, written in Writ and compiled into the binary. |
+| `tests/` | 84 integration tests: lexer, parser, resolver, CLI, every diagnostic code, formatter round-trips, robustness. |
 
 ## Implementation notes
 
@@ -109,18 +115,18 @@ arguments in `check(from, to)`.
 * **The formatter defines canonical form.** Tests check three things. Parsing the formatted output gives the
   same AST, spans aside. Formatting is idempotent. The example files are already canonical.
 * **Robustness.** Tests parse every prefix of each example, every single-token deletion and duplication, and
-  6,000 random mutations, checking that the parser never panics or loops and that every span stays inside the file.
-* **Speed.** A 193,000-line file (5.9 MB) is checked in about 0.45 s by the release build, I/O included,
+  6,000 random mutations, checking that the parser and the resolver never panic or loop and that every span
+  stays inside the file.
+* **Speed.** A 193,000-line file is parsed and resolved in about 0.4 s by the release build, I/O included,
   on one core.
 
 ## Not yet implemented
 
 This is the front end only. Next, roughly in this order:
 
-1. Name resolution and module loading (file path = module path).
-2. Type checking with local inference, and typed holes that report their expected type.
-3. Capability-based effect checking: no capability parameter means no effect.
-4. Contract and refinement verification: SMT for `requires`, `ensures`, `where` and `invariant`, with
+1. Type checking with local inference, and typed holes that report their expected type.
+2. Capability-based effect checking: no capability parameter means no effect.
+3. Contract and refinement verification: SMT for `requires`, `ensures`, `where` and `invariant`, with
    fallback to runtime checks and generated property tests.
-5. Content-addressed definitions (an AST hash per declaration) and the semantic diff for human review.
-6. Code generation, likely through Cranelift for fast debug builds and LLVM for release builds.
+4. Content-addressed definitions (an AST hash per declaration) and the semantic diff for human review.
+5. Code generation, likely through Cranelift for fast debug builds and LLVM for release builds.

@@ -1,0 +1,37 @@
+pub extern type Int
+    intent "Signed integer. Overflow traps."
+
+pub extern type Float
+    intent "IEEE 754 double-precision floating-point number."
+
+pub extern type Bool
+    intent "Truth value, written true or false."
+
+pub extern type String
+    intent "Immutable UTF-8 text."
+
+pub enum Unit
+    intent "The type with a single value, for functions that return nothing useful."
+    Unit
+end Unit
+
+pub extern type List<T>
+    intent "Immutable ordered sequence."
+
+pub enum Option<T>
+    intent "A value that may be absent. Writ has no null."
+    Some(T)
+    None
+end Option
+
+pub enum Result<T, E>
+    intent "The outcome of an operation that can fail. Writ has no exceptions."
+    Ok(T)
+    Err(E)
+end Result
+
+pub extern fn sorted(items: List<Int>) -> Bool
+    intent "Refinement predicate: the list is in ascending order."
+
+pub extern fn nonempty<T>(items: List<T>) -> Bool
+    intent "Refinement predicate: the list has at least one element."

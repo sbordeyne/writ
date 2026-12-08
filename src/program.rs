@@ -1,0 +1,152 @@
+//! A program: the standard library plus the user's source files. Each file is
+//! a module named after its path under the source root (`bank/accounts.writ`
+//! is `bank.accounts`). `check` runs the whole front end over a program.
+
+use crate::ast::Module;
+use crate::diagnostic::Diagnostic;
+use crate::parser::{MAX_DIAGNOSTICS, parse};
+use crate::resolve::{ModuleInput, Resolution, resolve};
+use std::path::Path;
+
+/// The standard library stubs, compiled into the binary.
+const STD: &[(&str, &str)] = &[
+    ("std.prelude", include_str!("../std/prelude.writ")),
+    ("std.collections", include_str!("../std/collections.writ")),
+    ("std.db", include_str!("../std/db.writ")),
+    ("std.money", include_str!("../std/money.writ")),
+];
+
+pub struct SourceFile {
+    /// Dotted module path, e.g. `bank.accounts`.
+    pub module: String,
+    /// Where the source came from, for messages.
+    pub path: String,
+    pub src: String,
+}
+
+pub struct FileReport {
+    pub module: String,
+    pub path: String,
+    pub src: String,
+    pub ast: Module,
+    /// Syntax and resolution diagnostics, sorted by position and capped.
+    pub diagnostics: Vec<Diagnostic>,
+    pub truncated: bool,
+    /// `None` if the file has syntax errors.
+    pub resolution: Option<Resolution>,
+    pub is_std: bool,
+}
+
+impl FileReport {
+    /// True if there are no errors. Warnings do not count.
+    pub fn is_ok(&self) -> bool {
+        !crate::diagnostic::fails(&self.diagnostics, false)
+    }
+}
+
+pub fn std_sources() -> Vec<SourceFile> {
+    STD.iter()
+        .map(|(module, src)| SourceFile {
+            module: module.to_string(),
+            path: format!("<{module}>"),
+            src: src.to_string(),
+        })
+        .collect()
+}
+
+/// Parses and resolves `files` together with the standard library. Returns
+/// one report per user file, in order, followed by one per std module.
+pub fn check(files: Vec<SourceFile>) -> Vec<FileReport> {
+    let user_count = files.len();
+    let all: Vec<SourceFile> = files.into_iter().chain(std_sources()).collect();
+    let parsed: Vec<_> = all.iter().map(|f| parse(&f.src)).collect();
+    let inputs: Vec<ModuleInput> = all
+        .iter()
+        .zip(&parsed)
+        .map(|(f, p)| ModuleInput {
+            name: &f.module,
+            ast: &p.module,
+            src: &f.src,
+            parse_ok: p.is_ok(),
+        })
+        .collect();
+    let outputs = resolve(&inputs);
+    all.into_iter()
+        .zip(parsed)
+        .zip(outputs)
+        .enumerate()
+        .map(|(i, ((file, parsed), output))| {
+            let mut diagnostics = parsed.diagnostics;
+            diagnostics.extend(output.diagnostics);
+            diagnostics.sort_by_key(|d| d.span.lo);
+            let mut truncated = parsed.truncated;
+            if diagnostics.len() > MAX_DIAGNOSTICS {
+                diagnostics.truncate(MAX_DIAGNOSTICS);
+                truncated = true;
+            }
+            FileReport {
+                module: file.module,
+                path: file.path,
+                src: file.src,
+                ast: parsed.module,
+                diagnostics,
+                truncated,
+                resolution: output.resolution,
+                is_std: i >= user_count,
+            }
+        })
+        .collect()
+}
+
+/// Checks one source text as module `module`, with the standard library.
+pub fn check_source(module: &str, src: &str) -> FileReport {
+    let file = SourceFile {
+        module: module.to_string(),
+        path: module.to_string(),
+        src: src.to_string(),
+    };
+    check(vec![file]).swap_remove(0)
+}
+
+/// Module name of a file on its own: its file stem (`examples/bank.writ` is `bank`).
+pub fn module_name_of_file(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "main".to_string())
+}
+
+/// Every `.writ` file under `root`, as modules named after their relative path.
+pub fn load_dir(root: &Path) -> std::io::Result<Vec<SourceFile>> {
+    let mut files = Vec::new();
+    collect_dir(root, root, &mut files)?;
+    files.sort_by(|a, b| a.module.cmp(&b.module));
+    Ok(files)
+}
+
+fn collect_dir(root: &Path, dir: &Path, out: &mut Vec<SourceFile>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let hidden = path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        if hidden {
+            continue;
+        }
+        if path.is_dir() {
+            collect_dir(root, &path, out)?;
+        } else if path.extension().is_some_and(|e| e == "writ") {
+            let relative = path.strip_prefix(root).unwrap_or(&path).with_extension("");
+            let module = relative
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(".");
+            out.push(SourceFile {
+                module,
+                path: path.display().to_string(),
+                src: std::fs::read_to_string(&path)?,
+            });
+        }
+    }
+    Ok(())
+}

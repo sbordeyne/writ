@@ -7,7 +7,7 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build --quiet
-for example in examples/*.writ; do
+for example in examples/*.writ std/*.writ; do
     ./target/debug/writ fmt --check "$example"
 done
 echo "quality gate: ok"

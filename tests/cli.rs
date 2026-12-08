@@ -61,3 +61,97 @@ fn hitting_the_diagnostic_cap_is_reported() {
     assert_eq!(json["truncated"], true);
     assert_eq!(json["diagnostics"].as_array().map(Vec::len), Some(100));
 }
+
+fn writ(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_writ"))
+        .args(args)
+        .output()
+        .expect("writ runs")
+}
+
+const UNUSED_IMPORT: &str = "use std.collections.Map\n\nfn f() -> Int\ndo\n    1\nend f\n";
+
+#[test]
+fn warnings_fail_only_when_denied() {
+    let out = run(&["check"], UNUSED_IMPORT);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(stderr(&out).contains("warning[W0200]: unused import `Map`"));
+    assert!(stderr(&out).contains("1 warning"));
+    let out = run(&["check", "--deny-warnings"], UNUSED_IMPORT);
+    assert_eq!(out.status.code(), Some(1));
+    let out = run(&["check", "--json", "--deny-warnings"], UNUSED_IMPORT);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["diagnostics"][0]["severity"], "warning");
+}
+
+#[test]
+fn fix_removes_unused_imports_and_renames_typos() {
+    let src = "use std.collections.Map\n\nfn f(account: Int) -> Int\ndo\n    acount\nend f\n";
+    let out = run(&["fix"], src);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let fixed = String::from_utf8_lossy(&out.stdout);
+    assert!(!fixed.contains("use std.collections.Map"), "{fixed}");
+    assert!(fixed.contains("    account\n"), "{fixed}");
+}
+
+#[test]
+fn check_a_directory_of_modules() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("modules");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("bank")).unwrap();
+    std::fs::write(
+        root.join("bank/accounts.writ"),
+        "pub record Account\n    intent \"An account.\"\n    balance: Int\nend Account\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("main.writ"),
+        "use bank.accounts.Account\n\nfn f(a: Account) -> Account\ndo\n    a\nend f\n",
+    )
+    .unwrap();
+    let out = writ(&["check", root.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    std::fs::write(root.join("main.writ"), "use bank.accounts.Acount\n").unwrap();
+    let out = writ(&["check", "--json", root.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    let main = json["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["file"].as_str().unwrap().ends_with("main.writ"))
+        .unwrap();
+    assert_eq!(main["diagnostics"][0]["code"], "E0200");
+    assert_eq!(
+        main["diagnostics"][0]["fix"]["edits"][0]["replacement"],
+        "Account"
+    );
+}
+
+#[test]
+fn parse_json_carries_the_resolution() {
+    let out = run(
+        &["parse", "--json"],
+        "fn f(x: Int) -> Int\ndo\n    x\nend f\n",
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let resolution = &json["resolution"];
+    assert_eq!(resolution["module"], "main");
+    assert_eq!(resolution["defs"][0]["id"], "main::f");
+    let param = &resolution["locals"][0];
+    assert_eq!(
+        (param["name"].as_str(), param["kind"].as_str()),
+        (Some("x"), Some("param"))
+    );
+    let targets: Vec<_> = resolution["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["target"].as_str().unwrap().to_string())
+        .collect();
+    assert!(targets.contains(&"std.prelude::Int".to_string()));
+    assert!(targets.contains(&param["id"].as_str().unwrap().to_string()));
+    assert!(json["ast"].is_object());
+}

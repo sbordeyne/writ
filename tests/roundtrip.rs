@@ -1,6 +1,6 @@
 //! The formatter is the definition of canonical form. These tests check that it
 //! preserves meaning (same AST after re-parsing) and is idempotent, and that the
-//! parser terminates without panicking on broken input.
+//! parser and the resolver terminate without panicking on broken input.
 
 mod common;
 
@@ -204,6 +204,7 @@ fn parser_terminates_when_any_token_is_deleted() {
         for token in lex(&src).tokens {
             let mutated = format!("{}{}", &src[..token.span.lo], &src[token.span.hi..]);
             let _ = parse(&mutated);
+            let _ = writ::check_source("main", &mutated);
         }
     }
 }
@@ -259,8 +260,9 @@ fn parser_survives_random_mutations() {
                 }
             }
             let parsed = parse(&mutated);
+            let checked = writ::check_source("main", &mutated);
             // Any diagnostics must point inside the file.
-            for d in &parsed.diagnostics {
+            for d in parsed.diagnostics.iter().chain(&checked.diagnostics) {
                 assert!(d.span.lo <= d.span.hi && d.span.hi <= mutated.len());
             }
         }

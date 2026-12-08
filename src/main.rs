@@ -1,23 +1,30 @@
 //! `writ` command-line front end.
 //!
 //! ```text
-//! writ check  <file|-> [--json] [--deny-warnings]
-//!                                          report diagnostics; warnings fail only when denied
-//! writ parse  <file|-> [--json]           print the AST as JSON
+//! writ check  <file|dir|-> [--json] [--deny-warnings]
+//!                                          report syntax and name-resolution diagnostics;
+//!                                          warnings fail only when denied
+//! writ parse  <file|-> [--json]           print the AST (and, with --json, the resolution)
 //! writ tokens <file|-> [--json]           print the token stream
 //! writ fmt    <file|-> [--check|--write]  print the canonical form
 //! writ fix    <file|-> [--write]          apply every machine-applicable fix
 //! ```
+//!
+//! A single file is checked on its own, as the module named after its file
+//! stem. A directory is a source root: every `.writ` file under it is a module
+//! named after its relative path, and the modules can import each other.
 
 use serde_json::json;
 use std::io::Read;
+use std::path::Path;
 use std::process::ExitCode;
 use writ::diagnostic::{fails, summary};
+use writ::program::{self, FileReport, SourceFile};
 use writ::{
     Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
 };
 
-const USAGE: &str = "usage: writ <check|parse|tokens|fmt|fix> <file|-> [--json] [--deny-warnings] [--check] [--write]";
+const USAGE: &str = "usage: writ <check|parse|tokens|fmt|fix> <file|dir|-> [--json] [--deny-warnings] [--check] [--write]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,6 +42,11 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    let json = flag("--json");
+    let deny = flag("--deny-warnings");
+    if command == "check" && Path::new(path).is_dir() {
+        return check_dir(path, json, deny);
+    }
     let src = match read_source(path) {
         Ok(src) => src,
         Err(e) => {
@@ -42,8 +54,6 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let json = flag("--json");
-    let deny = flag("--deny-warnings");
     match command.as_str() {
         "check" => check(path, &src, json, deny),
         "parse" => parse_cmd(path, &src, json, deny),
@@ -65,6 +75,21 @@ fn read_source(path: &str) -> std::io::Result<String> {
     } else {
         std::fs::read_to_string(path)
     }
+}
+
+/// Checks one file as its own module, together with the standard library.
+fn check_file(path: &str, src: &str) -> FileReport {
+    let module = if path == "-" {
+        "main".to_string()
+    } else {
+        program::module_name_of_file(Path::new(path))
+    };
+    let file = SourceFile {
+        module,
+        path: path.to_string(),
+        src: src.to_string(),
+    };
+    program::check(vec![file]).swap_remove(0)
 }
 
 fn exit_for(diagnostics: &[Diagnostic], deny_warnings: bool) -> ExitCode {
@@ -110,28 +135,74 @@ fn diagnostics_json(
     })
 }
 
+fn report_json(report: &FileReport, deny: bool) -> serde_json::Value {
+    diagnostics_json(
+        &report.path,
+        &report.src,
+        &report.diagnostics,
+        report.truncated,
+        deny,
+    )
+}
+
 fn check(path: &str, src: &str, json: bool, deny: bool) -> ExitCode {
-    let parsed = parse(src);
+    let report = check_file(path, src);
     if json {
-        println!(
-            "{}",
-            diagnostics_json(path, src, &parsed.diagnostics, parsed.truncated, deny)
-        );
+        println!("{}", report_json(&report, deny));
     } else {
-        print_diagnostics(path, src, &parsed.diagnostics, parsed.truncated);
-        if !fails(&parsed.diagnostics, deny) {
-            println!("{path}: ok");
+        print_report(&report, deny);
+    }
+    exit_for(&report.diagnostics, deny)
+}
+
+fn print_report(report: &FileReport, deny: bool) {
+    print_diagnostics(
+        &report.path,
+        &report.src,
+        &report.diagnostics,
+        report.truncated,
+    );
+    if !fails(&report.diagnostics, deny) {
+        println!("{}: ok", report.path);
+    }
+}
+
+fn check_dir(root: &str, json: bool, deny: bool) -> ExitCode {
+    let files = match program::load_dir(Path::new(root)) {
+        Ok(files) => files,
+        Err(e) => {
+            eprintln!("error: cannot read {root}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let reports: Vec<FileReport> = program::check(files)
+        .into_iter()
+        .filter(|r| !r.is_std)
+        .collect();
+    let failed = reports.iter().any(|r| fails(&r.diagnostics, deny));
+    if json {
+        let files: Vec<_> = reports.iter().map(|r| report_json(r, deny)).collect();
+        println!("{}", json!({ "ok": !failed, "files": files }));
+    } else {
+        for report in &reports {
+            print_report(report, deny);
         }
     }
-    exit_for(&parsed.diagnostics, deny)
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 fn parse_cmd(path: &str, src: &str, json: bool, deny: bool) -> ExitCode {
-    let parsed = parse(src);
-    let ast = serde_json::to_value(&parsed.module).expect("AST serializes");
+    let report = check_file(path, src);
+    let ast = serde_json::to_value(&report.ast).expect("AST serializes");
     if json {
-        let mut out = diagnostics_json(path, src, &parsed.diagnostics, parsed.truncated, deny);
+        let mut out = report_json(&report, deny);
         out["ast"] = ast;
+        out["resolution"] =
+            serde_json::to_value(&report.resolution).expect("resolution serializes");
         println!(
             "{}",
             serde_json::to_string_pretty(&out).expect("valid JSON")
@@ -141,9 +212,9 @@ fn parse_cmd(path: &str, src: &str, json: bool, deny: bool) -> ExitCode {
             "{}",
             serde_json::to_string_pretty(&ast).expect("valid JSON")
         );
-        print_diagnostics(path, src, &parsed.diagnostics, parsed.truncated);
+        print_diagnostics(path, src, &report.diagnostics, report.truncated);
     }
-    exit_for(&parsed.diagnostics, deny)
+    exit_for(&report.diagnostics, deny)
 }
 
 fn tokens(src: &str, json: bool) -> ExitCode {
@@ -202,8 +273,8 @@ fn fmt(path: &str, src: &str, check: bool, write: bool) -> ExitCode {
 }
 
 fn fix(path: &str, src: &str, write: bool, deny: bool) -> ExitCode {
-    let parsed = parse(src);
-    let outcome = apply_fixes_counted(src, &parsed.diagnostics);
+    let report = check_file(path, src);
+    let outcome = apply_fixes_counted(src, &report.diagnostics);
     let fixed = outcome.text;
     if write && path != "-" {
         if let Err(e) = std::fs::write(path, &fixed) {
@@ -219,10 +290,10 @@ fn fix(path: &str, src: &str, write: bool, deny: bool) -> ExitCode {
             outcome.skipped
         );
     }
-    if parsed.truncated {
+    if report.truncated {
         eprintln!("{}", truncation_note());
     }
-    let remaining = parse(&fixed).diagnostics;
+    let remaining = check_file(path, &fixed).diagnostics;
     if let Some(summary) = summary(&remaining) {
         eprintln!("{summary} left after applying fixes");
     }

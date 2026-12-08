@@ -1,0 +1,2 @@
+pub extern type Map<K, V>
+    intent "Immutable map from keys to values."

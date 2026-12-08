@@ -1,0 +1,2 @@
+pub extern type Db
+    intent "Database capability. Code can only touch the database through a value of this type."
