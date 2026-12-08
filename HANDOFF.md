@@ -291,14 +291,14 @@ keep going. Simon will confirm or overturn them in batches.
 | # | Question | Answer |
 |---|----------|--------|
 | Q1 | How should the formatter handle long lines? | Over **120** columns, one parameter or argument per line (D036). |
-| Q2 | What is `Int`? | One integer type; the compiler picks the width from the refinement (D037). Default for an unbounded `Int` still provisional. |
+| Q2 | What is `Int`? | One integer type; the width comes from the refinement; unbounded `Int` is arbitrary precision (D037, D057). |
 | Q3 | How are body-less declarations written? | `extern fn` and `extern type` (D025). |
 | Q4 | Tuples? | No, records only (D038). |
 | Q5 | String interpolation? | Yes, `f"text {expr}"` (D039). |
 | Q6 | Keep blank lines inside bodies? | No (D040). |
 | Q7 | Must interface methods have an `intent`? | Yes (D041). |
 | Q8 | Shadowing? | Forbidden everywhere (D026, D034). |
-| Q9 | Explicit generic instantiation in expressions? | **Open.** Annotations (`let xs: List<Int> = List.empty()`) work with the M2 checker. |
+| Q9 | Explicit generic instantiation in expressions? | No: annotate the binding (D058). |
 | Q10 | Should `match` arms on enums from another module need qualification? | No (D027, approximated until types narrow it). |
 
 ## 7. Working agreement
