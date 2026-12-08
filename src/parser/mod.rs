@@ -19,6 +19,8 @@ use crate::token::{Kw, Token, TokenKind};
 pub struct ParseResult {
     pub module: Module,
     pub diagnostics: Vec<Diagnostic>,
+    /// True if diagnostics were dropped because the file hit `MAX_DIAGNOSTICS`.
+    pub truncated: bool,
 }
 
 impl ParseResult {
@@ -38,13 +40,20 @@ pub fn parse(src: &str) -> ParseResult {
         diags: lexed.diagnostics,
         orphan_ends: Vec::new(),
         last_span: Span::at(0),
+        truncated: false,
     };
     let module = parser.parse_module();
     let mut diagnostics = parser.diags;
+    let mut truncated = parser.truncated;
     diagnostics.sort_by_key(|d| d.span.lo);
+    if diagnostics.len() > MAX_DIAGNOSTICS {
+        diagnostics.truncate(MAX_DIAGNOSTICS);
+        truncated = true;
+    }
     ParseResult {
         module,
         diagnostics,
+        truncated,
     }
 }
 
@@ -54,7 +63,8 @@ pub(crate) struct Reported;
 
 pub(crate) type PResult<T> = Result<T, Reported>;
 
-const MAX_DIAGNOSTICS: usize = 100;
+/// Beyond this many, diagnostics are dropped and `ParseResult::truncated` is set.
+pub const MAX_DIAGNOSTICS: usize = 100;
 
 pub(crate) struct Parser<'a> {
     src: &'a str,
@@ -69,6 +79,7 @@ pub(crate) struct Parser<'a> {
     /// the enclosing block, which prevents cascades of follow-up errors.
     orphan_ends: Vec<&'static str>,
     last_span: Span,
+    truncated: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -164,6 +175,25 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Expects the `>` that closes a generic list. A `>=` there (`List<Int>= x`)
+    /// is split into `>` and `=`, since the lexer cannot know it closes a list.
+    pub(crate) fn expect_generic_close(&mut self) -> PResult<Token> {
+        if self.at(&TokenKind::Ge) {
+            let i = self.skip_index(self.pos);
+            let span = self.toks[i].span;
+            self.toks[i] = Token {
+                kind: TokenKind::Gt,
+                span: Span::new(span.lo, span.lo + 1),
+            };
+            let eq = Token {
+                kind: TokenKind::Eq,
+                span: Span::new(span.lo + 1, span.hi),
+            };
+            self.toks.insert(i + 1, eq);
+        }
+        self.expect(&TokenKind::Gt)
+    }
+
     /// Skips newline tokens regardless of the current mode.
     pub(crate) fn skip_newlines(&mut self) {
         while self.toks[self.pos].kind == TokenKind::Newline {
@@ -205,6 +235,8 @@ impl<'a> Parser<'a> {
     pub(crate) fn report(&mut self, d: Diagnostic) -> Reported {
         if self.diags.len() < MAX_DIAGNOSTICS {
             self.diags.push(d);
+        } else {
+            self.truncated = true;
         }
         Reported
     }

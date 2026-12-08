@@ -31,16 +31,14 @@ impl<'a> Parser<'a> {
                     lit: self.parse_pattern_lit()?,
                 }
             }
-            TokenKind::Ident(name) if !starts_upper(&name) => {
+            TokenKind::Ident(name)
+                if !starts_upper(&name) && self.peek_nth(1) != &TokenKind::Dot =>
+            {
                 let id = self.expect_lower("a binding name")?;
                 PatternKind::Binding(id.name)
             }
             TokenKind::Ident(_) => {
-                let mut path = vec![self.expect_upper("a constructor")?];
-                while self.at(&TokenKind::Dot) {
-                    self.bump();
-                    path.push(self.expect_upper("a constructor")?);
-                }
+                let path = self.parse_ctor_path()?;
                 let payload = if self.at(&TokenKind::LParen) {
                     self.bump();
                     let inner = self.with_newlines(false, |p| -> PResult<Pattern> {
@@ -63,6 +61,24 @@ impl<'a> Parser<'a> {
             kind,
             span: self.span_from(start),
         })
+    }
+
+    /// `Account`, `WithdrawError.Frozen`, `bank.Account`: lower-case module
+    /// segments first, then upper-case type and variant segments.
+    fn parse_ctor_path(&mut self) -> PResult<Vec<Ident>> {
+        let mut path = Vec::new();
+        while let TokenKind::Ident(name) = self.peek_kind()
+            && !starts_upper(name)
+            && self.peek_nth(1) == &TokenKind::Dot
+        {
+            path.push(self.expect_lower("a module name")?);
+            self.bump(); // `.`
+        }
+        path.push(self.expect_upper("a constructor")?);
+        while self.eat(&TokenKind::Dot) {
+            path.push(self.expect_upper("a constructor")?);
+        }
+        Ok(path)
     }
 
     fn parse_pattern_lit(&mut self) -> PResult<Lit> {

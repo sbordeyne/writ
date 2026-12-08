@@ -220,3 +220,47 @@ end
     let remaining = parse(&fixed);
     assert!(remaining.is_ok(), "{fixed}\n{:?}", remaining.diagnostics);
 }
+
+fn fix_at(lo: usize, hi: usize, replacement: &str) -> writ::Diagnostic {
+    writ::Diagnostic::error("E0100", writ::Span::new(lo, hi), "test").with_replacement(
+        writ::Span::new(lo, hi),
+        replacement,
+        "test fix",
+    )
+}
+
+#[test]
+fn overlapping_fixes_are_skipped_whole_and_counted() {
+    let src = "abcdef";
+    let mut second = fix_at(2, 4, "Y");
+    second
+        .fix
+        .as_mut()
+        .unwrap()
+        .edits
+        .push(writ::diagnostic::Edit {
+            span: writ::Span::new(5, 6),
+            replacement: "Z".to_string(),
+        });
+    let diags = [fix_at(1, 3, "X"), second, fix_at(0, 0, ">")];
+    let outcome = writ::apply_fixes_counted(src, &diags);
+    assert_eq!(
+        outcome.text, ">aXdef",
+        "the skipped fix left no partial edit"
+    );
+    assert_eq!((outcome.applied, outcome.skipped), (2, 1));
+
+    let same = [fix_at(1, 2, "B"), fix_at(1, 2, "B")];
+    let outcome = writ::apply_fixes_counted(src, &same);
+    assert_eq!(outcome.text, "aBcdef");
+    assert_eq!(outcome.skipped, 0, "an identical edit is not a conflict");
+}
+
+#[test]
+fn diagnostics_are_capped_and_flagged() {
+    let body = "x;\n".repeat(writ::MAX_DIAGNOSTICS + 20);
+    let parsed = parse(&in_fn(&body));
+    assert_eq!(parsed.diagnostics.len(), writ::MAX_DIAGNOSTICS);
+    assert!(parsed.truncated);
+    assert!(!parse(&in_fn("x;")).truncated);
+}

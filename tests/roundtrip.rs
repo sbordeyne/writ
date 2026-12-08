@@ -168,6 +168,14 @@ do
         ?todo
     end match
 end g
+
+fn h(account: bank.Account) -> Int
+do
+    match account
+    case bank.Account { balance, .. } then
+        balance
+    end match
+end h
 ";
     assert_eq!(assert_round_trip(src), src);
 }
@@ -219,7 +227,8 @@ fn parser_survives_random_mutations() {
     let fragments = [
         "end", "end if", "if", "then", "else", "do", "match", "case", "fn", "(", ")", "{", "}",
         "[", "]", "<", ">", ",", ".", "..", "?", "\"", "'", "//", "&&", ";", "\n", "  ", "=", "==",
-        "=>", "where", "not", "and", "or", "pub", "record", "_", "-", "0x", "1_", "é",
+        "=>", ">=", "bank.", "where", "not", "and", "or", "pub", "record", "_", "-", "0x", "1_",
+        "é",
     ];
     for path in EXAMPLES {
         let src = std::fs::read_to_string(path).unwrap();

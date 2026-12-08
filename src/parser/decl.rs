@@ -237,7 +237,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
-            p.expect(&TokenKind::Gt)?;
+            p.expect_generic_close()?;
             Ok(generics)
         })
     }

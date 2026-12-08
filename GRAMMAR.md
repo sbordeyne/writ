@@ -317,7 +317,7 @@ Pattern       = "_"
               | LOWER_IDENT                                   (* binds a variable *)
               | CtorPath [ "(" Pattern ")"
                          | "{" [ FieldPat { "," FieldPat } [ "," ] ] [ ".." ] "}" ] ;
-CtorPath      = UPPER_IDENT { "." UPPER_IDENT } ;
+CtorPath      = { LOWER_IDENT "." } UPPER_IDENT { "." UPPER_IDENT } ;   (* module prefix first *)
 FieldPat      = LOWER_IDENT [ ":" Pattern ] ;                 (* `{ limit }` binds `limit` *)
 ```
 

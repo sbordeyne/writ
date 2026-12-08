@@ -36,3 +36,28 @@ fn fmt_refuses_files_with_errors() {
     assert!(stderr(&out).contains("refusing to format"));
     assert!(out.stdout.is_empty());
 }
+
+#[test]
+fn fix_reports_skipped_overlapping_fixes() {
+    let out = run(&["fix"], "fn f(a: _int) -> Int\ndo\n    1\nend f\n");
+    assert!(
+        stderr(&out).contains("1 fixes skipped (overlapping)"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("fn f(a: int)"));
+}
+
+#[test]
+fn hitting_the_diagnostic_cap_is_reported() {
+    let src = format!(
+        "fn f() -> Int\ndo\n{}    1\nend f\n",
+        "    x;\n".repeat(150)
+    );
+    let out = run(&["check"], &src);
+    assert!(stderr(&out).contains("note: stopped after 100 diagnostics"));
+    let out = run(&["check", "--json"], &src);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON output");
+    assert_eq!(json["truncated"], true);
+    assert_eq!(json["diagnostics"].as_array().map(Vec::len), Some(100));
+}

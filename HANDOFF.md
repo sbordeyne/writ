@@ -161,15 +161,15 @@ Ranked by how much they will hurt the next milestones.
 
    A type checker would report bogus holes. Add `ExprKind::Error`, `TypeKind::Error` and
    `PatternKind::Error`, and use them instead. Later passes must skip them silently.
-2. **`List<Int>= y` fails** ("expected `>`, found `>=`") because the lexer produces `>=`. When the parser
+2. ~~**`List<Int>= y` fails**~~ *Resolved in task 1.3.* ("expected `>`, found `>=`") because the lexer produces `>=`. When the parser
    closes a generic list and meets `>=`, it should split the token.
-3. **Patterns cannot be module-qualified.** `case bank.Account { .. }` fails with "expected `then`, found
+3. ~~**Patterns cannot be module-qualified.**~~ *Resolved in task 1.3.* `case bank.Account { .. }` fails with "expected `then`, found
    `.`", while expressions accept `bank.Account { ... }`. Allow a lower-case module prefix when it is
    followed by `.UpperName`.
 4. **The formatter never wraps long lines.** The `withdraw` signature in `examples/bank.writ` is 116
    characters. Needs a decision (Q1).
 5. **The formatter drops blank lines inside bodies.** Deliberate for now (Q6).
-6. **`writ fix` silently drops overlapping edits,** and hitting the 100-diagnostic cap is silent too. Report
+6. ~~**`writ fix` silently drops overlapping edits,**~~ *Resolved in task 1.3 (D022, D023).* and hitting the 100-diagnostic cap is silent too. Report
    both.
 7. **Only `error` severity exists.** Warnings are needed by M1 (unused imports, unused variables).
 8. **Columns count Unicode scalars.** LSP uses UTF-16 code units, so convert when the LSP is built (M6).

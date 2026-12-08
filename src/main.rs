@@ -11,7 +11,9 @@
 use serde_json::json;
 use std::io::Read;
 use std::process::ExitCode;
-use writ::{Diagnostic, LineIndex, apply_fixes, format_module, lex, parse};
+use writ::{
+    Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
+};
 
 const USAGE: &str =
     "usage: writ <check|parse|tokens|fmt|fix> <file|-> [--json] [--check] [--write]";
@@ -71,7 +73,7 @@ fn exit_for(diagnostics: &[Diagnostic]) -> ExitCode {
     }
 }
 
-fn print_diagnostics(path: &str, src: &str, diagnostics: &[Diagnostic]) {
+fn print_diagnostics(path: &str, src: &str, diagnostics: &[Diagnostic], truncated: bool) {
     let index = LineIndex::new(src);
     for d in diagnostics {
         eprintln!("{}", d.render(&index, path));
@@ -79,25 +81,43 @@ fn print_diagnostics(path: &str, src: &str, diagnostics: &[Diagnostic]) {
     if !diagnostics.is_empty() {
         eprintln!("{} error(s)", diagnostics.len());
     }
+    if truncated {
+        eprintln!("{}", truncation_note());
+    }
 }
 
-fn diagnostics_json(path: &str, src: &str, diagnostics: &[Diagnostic]) -> serde_json::Value {
+fn truncation_note() -> String {
+    format!(
+        "note: stopped after {MAX_DIAGNOSTICS} diagnostics; fix these and run again to see the rest"
+    )
+}
+
+fn diagnostics_json(
+    path: &str,
+    src: &str,
+    diagnostics: &[Diagnostic],
+    truncated: bool,
+) -> serde_json::Value {
     let index = LineIndex::new(src);
     json!({
         "file": path,
         "ok": diagnostics.is_empty(),
         "diagnostics": diagnostics.iter().map(|d| d.to_json(&index)).collect::<Vec<_>>(),
+        "truncated": truncated,
     })
 }
 
 fn check(path: &str, src: &str, json: bool) -> ExitCode {
     let parsed = parse(src);
     if json {
-        println!("{}", diagnostics_json(path, src, &parsed.diagnostics));
+        println!(
+            "{}",
+            diagnostics_json(path, src, &parsed.diagnostics, parsed.truncated)
+        );
     } else if parsed.is_ok() {
         println!("{path}: ok");
     } else {
-        print_diagnostics(path, src, &parsed.diagnostics);
+        print_diagnostics(path, src, &parsed.diagnostics, parsed.truncated);
     }
     exit_for(&parsed.diagnostics)
 }
@@ -106,7 +126,7 @@ fn parse_cmd(path: &str, src: &str, json: bool) -> ExitCode {
     let parsed = parse(src);
     let ast = serde_json::to_value(&parsed.module).expect("AST serializes");
     if json {
-        let mut out = diagnostics_json(path, src, &parsed.diagnostics);
+        let mut out = diagnostics_json(path, src, &parsed.diagnostics, parsed.truncated);
         out["ast"] = ast;
         println!(
             "{}",
@@ -117,7 +137,7 @@ fn parse_cmd(path: &str, src: &str, json: bool) -> ExitCode {
             "{}",
             serde_json::to_string_pretty(&ast).expect("valid JSON")
         );
-        print_diagnostics(path, src, &parsed.diagnostics);
+        print_diagnostics(path, src, &parsed.diagnostics, parsed.truncated);
     }
     exit_for(&parsed.diagnostics)
 }
@@ -147,7 +167,7 @@ fn tokens(src: &str, json: bool) -> ExitCode {
             );
         }
     }
-    print_diagnostics("<input>", src, &lexed.diagnostics);
+    print_diagnostics("<input>", src, &lexed.diagnostics, false);
     exit_for(&lexed.diagnostics)
 }
 
@@ -155,7 +175,7 @@ fn fmt(path: &str, src: &str, check: bool, write: bool) -> ExitCode {
     let parsed = parse(src);
     if !parsed.is_ok() {
         eprintln!("refusing to format a file with errors:");
-        print_diagnostics(path, src, &parsed.diagnostics);
+        print_diagnostics(path, src, &parsed.diagnostics, parsed.truncated);
         return ExitCode::from(1);
     }
     let formatted = format_module(&parsed.module);
@@ -179,7 +199,8 @@ fn fmt(path: &str, src: &str, check: bool, write: bool) -> ExitCode {
 
 fn fix(path: &str, src: &str, write: bool) -> ExitCode {
     let parsed = parse(src);
-    let fixed = apply_fixes(src, &parsed.diagnostics);
+    let outcome = apply_fixes_counted(src, &parsed.diagnostics);
+    let fixed = outcome.text;
     if write && path != "-" {
         if let Err(e) = std::fs::write(path, &fixed) {
             eprintln!("error: cannot write {path}: {e}");
@@ -187,6 +208,15 @@ fn fix(path: &str, src: &str, write: bool) -> ExitCode {
         }
     } else {
         print!("{fixed}");
+    }
+    if outcome.skipped > 0 {
+        eprintln!(
+            "{} fixes skipped (overlapping); run `writ fix` again to apply them",
+            outcome.skipped
+        );
+    }
+    if parsed.truncated {
+        eprintln!("{}", truncation_note());
     }
     let remaining = parse(&fixed).diagnostics;
     if !remaining.is_empty() {

@@ -435,3 +435,36 @@ fn error_nodes_never_format_to_a_valid_program() {
     let json = serde_json::to_value(&parsed.module).unwrap();
     assert!(json.to_string().contains(r#""cond":{"kind":"error""#));
 }
+
+#[test]
+fn generic_list_closed_by_greater_equal_is_split() {
+    let module = parse_ok(&in_fn("let xs: List<Int>= ys\nxs"));
+    let DeclKind::Fn(f) = &module.decls[0].kind else {
+        panic!()
+    };
+    let StmtKind::Let { ty: Some(ty), .. } = &f.body.stmts[0].kind else {
+        panic!("{:?}", f.body.stmts[0])
+    };
+    assert!(matches!(&ty.kind, TypeKind::Named { args, .. } if args.len() == 1));
+    parse_ok(&in_fn("let xs: Map<String, List<Int>>= ys\nxs"));
+    parse_ok("type Pair<A>= List<A>\n");
+}
+
+#[test]
+fn patterns_can_be_module_qualified() {
+    let e = expr_of(
+        "match x\ncase bank.Account { .. } then\n    1\ncase std.option.Option.Some(y) then\n    y\nend match",
+    );
+    let ExprKind::Match { arms, .. } = &e.kind else {
+        panic!("{e:?}")
+    };
+    let paths: Vec<Vec<&str>> = arms
+        .iter()
+        .map(|arm| match &arm.pattern.kind {
+            PatternKind::Ctor { path, .. } => path.iter().map(|i| i.name.as_str()).collect(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(paths[0], ["bank", "Account"]);
+    assert_eq!(paths[1], ["std", "option", "Option", "Some"]);
+}

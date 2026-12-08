@@ -170,24 +170,65 @@ fn span_json(span: Span, index: &LineIndex) -> Value {
     })
 }
 
+/// Result of applying fixes: the new text and how many fixes were left out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FixOutcome {
+    pub text: String,
+    pub applied: usize,
+    /// Fixes skipped because an edit overlapped an edit of an earlier fix.
+    /// Running the fixer again usually applies them.
+    pub skipped: usize,
+}
+
 /// Applies the fixes of `diagnostics` to `src`. Overlapping edits are skipped.
 pub fn apply_fixes(src: &str, diagnostics: &[Diagnostic]) -> String {
-    let mut edits: Vec<&Edit> = diagnostics
-        .iter()
-        .filter_map(|d| d.fix.as_ref())
-        .flat_map(|f| f.edits.iter())
-        .collect();
-    edits.sort_by_key(|e| (e.span.lo, e.span.hi));
-    let mut out = String::with_capacity(src.len());
-    let mut cursor = 0;
-    for edit in edits {
-        if edit.span.lo < cursor {
-            continue;
+    apply_fixes_counted(src, diagnostics).text
+}
+
+/// Like `apply_fixes`, and says how many fixes were skipped. A fix is applied
+/// whole or not at all, so a skipped fix never leaves half its edits behind.
+pub fn apply_fixes_counted(src: &str, diagnostics: &[Diagnostic]) -> FixOutcome {
+    let mut accepted: Vec<&Edit> = Vec::new();
+    let (mut applied, mut skipped) = (0, 0);
+    for fix in diagnostics.iter().filter_map(|d| d.fix.as_ref()) {
+        let mut new_edits = Vec::new();
+        let mut conflict = false;
+        for edit in &fix.edits {
+            match accepted.iter().find(|a| overlaps(a.span, edit.span)) {
+                // Two diagnostics can propose the very same edit (a linked end label).
+                Some(a) if *a == edit => {}
+                Some(_) => conflict = true,
+                None => new_edits.push(edit),
+            }
         }
-        out.push_str(&src[cursor..edit.span.lo]);
-        out.push_str(&edit.replacement);
+        if conflict {
+            skipped += 1;
+        } else {
+            applied += 1;
+            accepted.extend(new_edits);
+        }
+    }
+    accepted.sort_by_key(|e| (e.span.lo, e.span.hi));
+    let mut text = String::with_capacity(src.len());
+    let mut cursor = 0;
+    for edit in accepted {
+        text.push_str(&src[cursor..edit.span.lo]);
+        text.push_str(&edit.replacement);
         cursor = edit.span.hi;
     }
-    out.push_str(&src[cursor..]);
-    out
+    text.push_str(&src[cursor..]);
+    FixOutcome {
+        text,
+        applied,
+        skipped,
+    }
+}
+
+/// True if two edits touch the same text. Insertions at the boundary of a
+/// replacement do not overlap it; two insertions at the same point do.
+fn overlaps(a: Span, b: Span) -> bool {
+    if a.lo == a.hi && b.lo == b.hi {
+        return a.lo == b.lo;
+    }
+    a.lo < b.hi && b.lo < a.hi
 }
