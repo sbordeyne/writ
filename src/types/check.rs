@@ -482,24 +482,35 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
     }
 
     /// Only `var` bindings (and fields reached through them) can be assigned.
+    /// Only `var` bindings can be reassigned, and a field can only be assigned
+    /// through a `var` binding or through `self` in a method (D050).
     fn check_assignable(&mut self, target: &Expr) {
-        let ExprKind::Name(name) = &target.kind else {
-            return;
+        let mut root = target;
+        while let ExprKind::Field { base, .. } = &root.kind {
+            root = base;
+        }
+        let ExprKind::Name(name) = &root.kind else {
+            return; // `self` (or a place the parser already rejected)
         };
-        let Some(def) = self.def_at(target.span) else {
+        let Some(def) = self.def_at(root.span) else {
             return;
         };
         let kind = self.env.modules[self.m].local_kinds.get(&def.0).copied();
-        let Some(kind) = kind.filter(|k| *k != "var") else {
+        if kind == Some("var") {
             return;
+        }
+        let through = if std::ptr::eq(root, target) {
+            format!("cannot assign to `{name}`")
+        } else {
+            format!("cannot assign to a field of `{name}`")
         };
-        let mut d = Diagnostic::error(
-            codes::IMMUTABLE,
-            target.span,
-            format!("cannot assign to `{name}`: it is not declared with `var`"),
-        )
-        .with_help("only `var` bindings can be reassigned");
-        if kind == "let"
+        let why = match kind {
+            Some(_) => "it is not declared with `var`",
+            None => "it is not a variable",
+        };
+        let mut d = Diagnostic::error(codes::IMMUTABLE, target.span, format!("{through}: {why}"))
+            .with_help("only `var` bindings (and `self` in a method) can be assigned; or build a new value with `with`");
+        if kind == Some("let")
             && let Some(span) = self.let_keyword(&def)
         {
             d = d.with_replacement(span, "var", "declare it with `var`");

@@ -460,3 +460,33 @@ fn unreachable_arms_are_warnings() {
     let guarded = "fn f(n: Int) -> Int\ndo\n    match n\n    case x if x > 0 then\n        x\n    case 1 then\n        1\n    case _ then\n        0\n    end match\nend f\n";
     assert!(all_codes(guarded).is_empty(), "a guarded arm hides nothing");
 }
+
+#[test]
+fn fields_are_assigned_through_var_or_self() {
+    let rec = "record Counter\n    n: Int\nend Counter\n\n";
+    ok(&format!(
+        "{rec}fn f() -> Int\ndo\n    var c = Counter {{ n: 0 }}\n    c.n = 1\n    c.n\nend f\n"
+    ));
+    let let_bound = format!(
+        "{rec}fn f() -> Int\ndo\n    let c = Counter {{ n: 0 }}\n    c.n = 1\n    c.n\nend f\n"
+    );
+    assert_eq!(codes(&let_bound), vec!["E0309"]);
+    assert!(message_of(&let_bound, "E0309").starts_with("cannot assign to a field of `c`"));
+    assert!(
+        fixed(&let_bound).1.is_empty(),
+        "the fix declares `c` with `var`"
+    );
+    assert_eq!(
+        codes(&format!(
+            "{rec}fn f(c: Counter) -> Int\ndo\n    c.n = 1\n    c.n\nend f\n"
+        )),
+        vec!["E0309"]
+    );
+    assert_eq!(
+        codes("const k: Int = 1\n\nfn f() -> Int\ndo\n    k = 2\n    k\nend f\n"),
+        vec!["E0309"]
+    );
+    ok(&format!(
+        "{rec}impl Counter\n    fn bump(self) -> Int\n    do\n        self.n = self.n + 1\n        self.n\n    end bump\nend impl\n"
+    ));
+}

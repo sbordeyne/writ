@@ -49,7 +49,7 @@ Warnings do not fail `writ check` unless `--deny-warnings` is given.
 | `E0306` | error | `?` on something that is not a `Result` or `Option`, or in a function whose return type cannot carry the failure | – |
 | `E0307` | error | No such method, or a method called on a type instead of a value | replace with the closest method name |
 | `E0308` | error | Operator not defined for the operand type (`+` on `Bool`, `*` on `String`...) | – |
-| `E0309` | error | Assignment to a binding that is not a `var` | replace `let` with `var` |
+| `E0309` | error | Assignment to a binding that is not a `var`, or to a field reached through one (except `self` in a method) | replace `let` with `var` |
 | `E0310` | error | An `impl` of an interface lacks some of its methods | add the missing methods with `?` bodies |
 | `E0311` | error | A method in an interface `impl` that the interface does not declare | – |
 | `E0312` | error | Call of something that is not a function | – |
@@ -83,7 +83,7 @@ main.writ:12:9 ?todo: Int  (in scope: total, count)
 * Refinements are type checked: in `T where > v` and `T where lo..hi`, the values have type `T`, and `T` must
   be ordered (a range needs `Int` or `Float`). A predicate (`where sorted`, `where between(low: 1, high: 9)`)
   is a function returning `Bool` whose first parameter is the refined value; the arguments fill the others.
-* Not yet checked: assignment to fields.
+* A field can be assigned only through a `var` binding (`c.n = 1`) or through `self` in a method.
 
 ## Scopes
 
