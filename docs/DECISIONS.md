@@ -1,0 +1,31 @@
+# Design decisions
+
+This log is append-only. Never rewrite an entry: supersede it with a new one that references it.
+
+**Status values:**
+* **Adopted:** in effect since v0.1.
+* **Provisional:** a default applied to keep moving, awaiting Simon's confirmation.
+* **Superseded by Dxxx:** replaced by a later entry.
+
+| ID | Decision | Rationale | Status |
+|----|----------|-----------|--------|
+| D001 | Blocks are keyword-delimited and closed by a labelled `end` (`end withdraw`, `end if`, `end impl`). | Long-range bracket matching is a frequent generation failure. A wrong label is caught at the exact line, with a fix. | Adopted |
+| D002 | Statements end at a newline. A line continues only after a continuation token (binary operator except `<` / `>`, `,`, `.`, `=`, `->`, `=>`, an opening bracket, `and`, `or`, `not`, `with`, `where`). Inside delimited lists newlines are ignored, except in nested blocks. | No semicolons, and no ambiguity about where a statement ends. | Adopted |
+| D003 | No comments. Explanations are AST nodes: `intent "..."` on declarations, `note "..."` in blocks. `//` and `/* */` are rejected with a fix. | Explanations survive formatting and can be queried, so the codebase becomes the agent's memory. | Adopted |
+| D004 | Case is syntax: values `lower_snake_case`, types and variants `UpperCamelCase`. Checked with rename fixes. | Removes the binding-versus-constructor ambiguity in patterns and record literals without name resolution. | Adopted |
+| D005 | Calls with two or more arguments label every argument. | Prevents swapped-argument bugs, and calls read without the callee's signature. | Adopted |
+| D006 | `and` / `or` never mix without parentheses. Comparisons and ranges are non-associative. | No precedence puzzles. | Adopted |
+| D007 | No generic arguments in expression position. Instantiate through type annotations. | `<` is always a comparison in expressions, so there is no `a < b > c` ambiguity. | Adopted (see Q9 in HANDOFF.md) |
+| D008 | If the formatter can fix it, it is not an error: clause order, trailing commas, spacing and `use` order are normalised. | The agent never spends a compile round on cosmetics. | Adopted |
+| D009 | Types are mandatory at boundaries (parameters, fields, constants) and inferred inside bodies. | A signature is a complete contract; bodies stay short. | Adopted |
+| D010 | `pub` items require a non-empty `intent`. | The review layer and the codebase-as-memory depend on it. | Adopted |
+| D011 | No `module` header: a file's path is its module path. | One source of truth. | Adopted |
+| D012 | Capabilities are ordinary parameter types. No capability parameter means no effect. | Effects are visible in the signature with a single mechanism. | Adopted (enforcement in M3) |
+| D013 | Function declarations put `do` alone on its own line, after the signature and clauses. | Adding a clause never moves `do`, so diffs stay minimal. | Adopted |
+| D014 | An `if` or lambda is printed on one line only when every branch is a single expression with no nested block, and the construct alone is at most 60 characters. | A deterministic layout that does not depend on context. | Adopted |
+| D015 | No tuples. Use records. | One way to group values, with named fields. | Provisional (Q4) |
+| D016 | An enum variant has either no payload, one positional payload, or named fields. | Consistent with D005: more than one value means names. | Adopted |
+| D017 | `_` is only a wildcard (patterns, `for _ in`). Identifiers cannot start with `_`. | Unused variables are reported by the checker, not hidden by a naming trick. | Adopted |
+| D018 | `else if` must be on one line. `else` followed by a line break and `if` is a nested `if`. | Keeps `if` chains under a single `end if` with no ambiguity. | Adopted |
+| D019 | Record literals are only recognised after a constructor path (an upper-case final segment). | Blocks never start with `{`, so there is no struct-literal-versus-block ambiguity. | Adopted |
+| D020 | Dependencies: `serde`, `serde_json` (with `preserve_order`, so JSON keys keep a stable, readable order). | Minimal footprint. | Adopted |

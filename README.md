@@ -6,6 +6,7 @@ diagnostics with machine-applicable fixes, and the canonical formatter.
 
 * **Grammar:** [`GRAMMAR.md`](GRAMMAR.md) is the normative EBNF, plus the design rules behind it.
 * **Examples:** [`examples/bank.writ`](examples/bank.writ) and [`examples/algorithms.writ`](examples/algorithms.writ).
+* **Contributing / roadmap:** [`HANDOFF.md`](HANDOFF.md), [`CLAUDE.md`](CLAUDE.md), [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 ```writ
 pub fn withdraw(db: Db.Write, acct: AccountId, amount: Money where > 0) -> Result<Money where >= 0, WithdrawError>

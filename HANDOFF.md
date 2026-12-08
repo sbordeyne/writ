@@ -1,0 +1,311 @@
+# Writ — handoff for Claude Code
+
+> Read this first, then `CLAUDE.md` (working rules), `GRAMMAR.md` (the normative grammar) and
+> `docs/DECISIONS.md` (design decisions already made). The project owner is **Simon**.
+
+## 0. TL;DR
+
+* **What:** Writ is a compiled, statically typed language designed to be **written by AI agents** and
+  **reviewed by humans through contracts** rather than code. Humans rarely read or write the code itself.
+* **This repo:** the front end, v0.1. It contains:
+  * the lexer, parser and AST;
+  * structured diagnostics with machine-applicable fixes;
+  * the canonical formatter;
+  * a CLI.
+
+  It is about 4,900 lines of Rust. The only dependencies are `serde` and `serde_json`.
+* **State:** 56 tests pass, clippy is clean and both example programs are in canonical form. There is **no
+  semantic analysis yet**: no name resolution, types, effects or contracts.
+* **Your job:** iterate on the project, starting with **Iteration 1** in §5.
+* **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
+  default, record it as *Provisional* in `docs/DECISIONS.md`, and report at the end of the iteration (§7).
+
+---
+
+## 1. The idea: why this language exists
+
+For an AI writer, keystrokes are free. Three things are expensive:
+
+* **context:** how much code must be loaded to understand one piece;
+* **iterations:** rounds of compile, read the error, fix;
+* **trust:** how a human who never reads the code knows it is right.
+
+Every feature targets one of these three.
+
+| Pillar | Meaning | Status |
+|--------|---------|--------|
+| **The signature is the whole truth** | Types, capabilities (effects), error types and contracts all live in the function header. A function is understood without reading its body or its callees. | Syntax done. Checking planned (M1–M5). |
+| **One way to write anything** | The AST is the source of truth. The formatter defines the single canonical text. No macros, operator overloading, implicit conversions, inheritance, exceptions or shadowing. | Done in the parser and formatter. No-shadowing still to enforce (M1). |
+| **Invariants live in types** | Sum types, exhaustive `match`, no null, refinement types (`Int where 0..100`), linear types for resources. | Syntax for sum types and refinements done. Checking planned. Linear types not designed yet. |
+| **Verification is first-class** | `requires` / `ensures` / `invariant` / `where` are proven by SMT where possible. Otherwise they become runtime checks and generated property tests. The pitch: proofs were too expensive for humans to write, but they are cheap for an AI. | Syntax done. M4–M5. |
+| **The compiler is an agent API** | JSON diagnostics with stable codes and fixes, typed holes (`?`, `?name`), a semantic query interface, sub-second incremental builds. | Diagnostics and fixes done. Hole syntax done. Queries and incremental builds planned (M6). |
+| **Content-addressed code** | Each definition is identified by the hash of its AST, and names are metadata. Renames become free and dependencies are pinned by hash. | Planned (M7). |
+| **Deterministic, observable execution** | Time, randomness, network and file system are only reachable through capability parameters. Structured concurrency only. Record and replay. | Not started. |
+| **A review layer for humans** | `intent` is mandatory on public items. A semantic diff shows changed contracts, capabilities and public types ("this change gives `billing` the `Net` capability"). | `intent` done. Semantic diff planned (M7). |
+
+Intended memory model (not designed in detail yet): immutable values with compiler-managed reference
+counting (Koka's Perceus approach), and linear types only for real resources such as files, sockets, locks
+and transactions. There is no Rust-style borrow checker, because lifetimes cost a model too many iterations.
+
+---
+
+## 2. Repository tour
+
+```
+GRAMMAR.md            normative EBNF + design rules + diagnostic table + canonical-form rules
+README.md             user-facing overview
+docs/DECISIONS.md     decision log (append-only)
+examples/*.writ       bank.writ, algorithms.writ; must stay canonical
+src/
+  lexer.rs            source -> tokens; newline/continuation rules; foreign-syntax fixes (&&, //, ;, ::, ' ')
+  token.rs            TokenKind, keyword macro (Kw), quote()
+  parser/mod.rs       Parser cursor, newline-mode stack, recovery, labelled `end` checks, naming checks
+  parser/decl.rs      use, fn, record, enum, type, const, interface, impl, test; intent rules
+  parser/expr.rs      blocks, statements, expressions, postfix, args (E0102), if / match / lambda
+  parser/ty.rs        types and refinements
+  parser/pattern.rs   match patterns
+  ast.rs              AST; every node has a byte Span; serde-serialisable
+  diagnostic.rs       codes, Diagnostic builder, JSON + human rendering, apply_fixes()
+  fmt.rs              canonical printer; minimal parentheses; INLINE_WIDTH = 60
+  naming.rs           lower_snake / UpperCamel checks and conversions
+  main.rs             CLI: check | parse | tokens | fmt | fix
+tests/
+  lexer.rs (12)  parser.rs (17)  diagnostics.rs (16)  roundtrip.rs (9)  common/mod.rs (helpers)
+```
+
+Commands:
+
+```sh
+cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test   # quality gate
+cargo run -- check examples/bank.writ --json
+cargo run -- fmt --check examples/bank.writ
+cargo run -- fix some_file.writ          # print the file with every mechanical fix applied
+```
+
+### Mechanics worth knowing before you touch the parser
+
+* **Newlines.** Line breaks are handled in two places.
+  * The **lexer** emits no `Newline` after a continuation token: binary operators except `<` and `>`, `,`,
+    `.`, `=`, `->`, `=>`, an opening bracket, and `and`, `or`, `not`, `with`, `where`.
+  * The **parser** keeps a stack of "are newlines significant?" modes (`Parser::with_newlines`). Delimited
+    lists push `false` and blocks push `true`. That is what lets a multi-line lambda sit inside call
+    arguments. Always change modes through `with_newlines` so the stack stays balanced when an error
+    unwinds with `?`.
+* **Errors.** `PResult<T> = Result<T, Reported>`. A diagnostic is always recorded *before* `Err(Reported)`
+  is returned. `report()` caps the list at 100 diagnostics.
+* **Recovery** has four levels:
+  1. A broken statement is skipped by `recover_line()`, which stops *before* an `end`.
+  2. A broken declaration is skipped by `recover_to_decl()` to the next declaration keyword at column 1.
+  3. A broken `if` / `while` / `for` / lambda header resumes after `then` / `do` when that keyword is on
+     the same line (`parse_condition`, `sync_past_on_line`).
+  4. Otherwise the construct's label is pushed onto `orphan_ends`. `skip_orphan()` then swallows its
+     `end <label>`, `else` and `case` lines instead of letting them close the enclosing block. Orphans are
+     truncated when the block that owns them exits.
+* **Labelled ends.** Use `expect_end(label)` for constructs. For declarations, use `expect_decl_end(name)`:
+  it also extends a rename fix (E0106) to the `end` label, so applying the fix keeps them in sync.
+* **Diagnostics.** Codes live in `diagnostic::codes`. `E00xx` are lexical and `E01xx` syntactic. Reserved
+  ranges: `E02xx` name resolution, `E03xx` types, `E04xx` capabilities and effects, `E05xx` contracts and
+  refinements, `Wxxxx` warnings (severity does not exist yet). A fix is a list of `Edit { span, replacement }`.
+  `apply_fixes` applies them all and skips overlapping edits.
+* **Formatter.** `fmt.rs` prints from the AST only, never from the source text.
+  * Parentheses come from `precedence()` plus the rule that `and` / `or` never mix.
+  * An `if` or lambda is printed on one line only if the construct alone fits in 60 characters.
+  * The canonical rules are in GRAMMAR.md §6.
+* **Test helpers** (`tests/common`):
+  * `parse_ok(src)` panics with the rendered diagnostics;
+  * `codes(src)` returns the diagnostic codes;
+  * `shape(module)` returns the AST as JSON without spans;
+  * `in_fn(body)` wraps statements in a function.
+* **Baseline.**
+  * Robustness: the tests parse every prefix of each example, every single-token deletion and duplication,
+    and 6,000 random mutations. The parser never panics or loops.
+  * Performance: a 193,000-line file (5.9 MB) is checked in about 0.45 s by the release build.
+
+---
+
+## 3. Ground rules (do not break)
+
+1. **`GRAMMAR.md` is normative.** Any syntax change updates the EBNF and the related sections (keywords,
+   precedence, diagnostics table, canonical form) in the same commit.
+2. **Diagnostic codes are stable.** Never reuse or renumber a code. Every new diagnostic gets:
+   * a code in the right range;
+   * a row in the diagnostics table: GRAMMAR.md §5 for syntax, or `docs/DIAGNOSTICS.md` for semantic codes
+     (create that file in M1);
+   * at least one test;
+   * a machine-applicable fix whenever the fix is unambiguous.
+3. **The parser never panics and never loops on any input.** New constructs are added to the fragment list
+   of the random-mutation test (`tests/roundtrip.rs`).
+4. **The formatter round-trips.** `parse(fmt(x))` must give the same AST as `x`, spans aside, and `fmt` must
+   be idempotent. `examples/*.writ` must pass `writ fmt --check`.
+5. **If the formatter can fix it, it is not an error.** Spacing, clause order, trailing commas and `use`
+   order are normalised, not reported.
+6. **Foreign syntax gets a targeted fix.** If models commonly emit something from another language, recognise
+   it and suggest the Writ form instead of a generic parse error.
+7. **JSON output is an API.** Only additive changes. Never rename or remove a field without bumping a
+   `"format_version"` field (add one the first time you need it).
+8. **Dependencies stay minimal.** Each new crate gets a line in `docs/DECISIONS.md` with its justification.
+   `z3`, `cranelift` and `salsa`-style incremental crates are expected later; others need a reason.
+9. **The quality gate passes before every commit.**
+
+---
+
+## 4. Known gaps and technical debt
+
+Ranked by how much they will hurt the next milestones.
+
+1. **Error placeholders reuse real nodes.**
+   * A failed condition or scrutinee becomes `ExprKind::Hole(None)` (`placeholder()` in `parser/expr.rs`).
+   * A missing parameter or field type becomes `TypeKind::Named { path: ["_"] }` (`expect_field_type` in
+     `parser/decl.rs`).
+   * A broken `for` header gives the loop variable `"_"`.
+
+   A type checker would report bogus holes. Add `ExprKind::Error`, `TypeKind::Error` and
+   `PatternKind::Error`, and use them instead. Later passes must skip them silently.
+2. **`List<Int>= y` fails** ("expected `>`, found `>=`") because the lexer produces `>=`. When the parser
+   closes a generic list and meets `>=`, it should split the token.
+3. **Patterns cannot be module-qualified.** `case bank.Account { .. }` fails with "expected `then`, found
+   `.`", while expressions accept `bank.Account { ... }`. Allow a lower-case module prefix when it is
+   followed by `.UpperName`.
+4. **The formatter never wraps long lines.** The `withdraw` signature in `examples/bank.writ` is 116
+   characters. Needs a decision (Q1).
+5. **The formatter drops blank lines inside bodies.** Deliberate for now (Q6).
+6. **`writ fix` silently drops overlapping edits,** and hitting the 100-diagnostic cap is silent too. Report
+   both.
+7. **Only `error` severity exists.** Warnings are needed by M1 (unused imports, unused variables).
+8. **Columns count Unicode scalars.** LSP uses UTF-16 code units, so convert when the LSP is built (M6).
+9. **Interface method signatures do not require an `intent`** (Q7).
+10. **No shadowing** is part of the design but not enforced yet. That is the resolver's job (M1).
+11. **Missing literal forms (intentional for now):** no string interpolation, raw or multi-line strings,
+    tuples, map literals, or character type. See Q4 and Q5.
+12. **Integer literals are not range-checked.** The width of `Int` is undecided (Q2).
+
+---
+
+## 5. Roadmap
+
+Each step ends green on the quality gate, with tests and docs updated.
+
+### Iteration 1 (start here)
+
+| # | Task | Done when |
+|---|------|-----------|
+| 1.1 | **Repo hygiene.** `git init`, commit the current state as the baseline. Add GitHub Actions CI running `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `writ fmt --check` on every example. Add `scripts/check.sh` running the same locally. | CI config present and `scripts/check.sh` passes locally. |
+| 1.2 | **Error nodes** (debt #1). | No placeholder `Hole`, no `_` type paths, no `_` loop variable from recovery. `writ fmt` still refuses files with errors. Tests assert that recovery produces `Error` nodes. |
+| 1.3 | **Parser debts** #2, #3, #6. | A test for each. `writ fix` prints "N fixes skipped (overlapping)" when that happens. A note diagnostic or stderr line appears when the cap is hit. |
+| 1.4 | **Severity and warnings.** Add `Severity::{Error, Warning}` to `Diagnostic`, output it in JSON (`"severity"` already exists) and in human rendering. Warnings don't fail `check` unless `--deny-warnings` is set. | Tested. |
+| 1.5 | **Name resolution (M1),** spec below. | The M1 acceptance criteria pass. |
+
+### M1: Modules and name resolution
+
+* A module is its file path relative to a source root: `src/bank/accounts.writ` is `bank.accounts`.
+  `writ check <dir>` checks a whole tree. Single-file mode keeps working.
+* Std library stubs are written in Writ (for example `std/prelude.writ`, `std/collections.writ`):
+  `Int`, `Float`, `Bool`, `String`, `Unit`, `List<T>`, `Map<K, V>`, `Option<T>`, `Result<T, E>`. Body-less
+  declarations need syntax first; see Q3.
+* Resolve every name: module scope, parameters, `let` / `var`, `for` variables, `match` bindings, lambda
+  parameters, record fields, enum variants (`Some` / `None` / `Ok` / `Err` via the prelude), `self` in
+  methods, and `use` imports and aliases.
+* New diagnostics:
+  * `E0200` unknown name, with a "did you mean" fix based on edit distance;
+  * `E0201` shadowing an existing binding (no shadowing in Writ);
+  * `E0202` unknown type;
+  * `E0203` ambiguous or conflicting import;
+  * `E0204` unknown module;
+  * `W0200` unused import, with a fix that removes it;
+  * `W0201` unused variable.
+* Output: give each declaration a stable `DefId`, and expose resolution as a side table (not a mutated AST)
+  in `writ parse --json` under a new `"resolution"` key. This keeps the JSON change additive.
+* Acceptance:
+  * both examples resolve, with a std stub that covers what they use;
+  * at least one test per diagnostic;
+  * the fixes are applied correctly by `writ fix`.
+
+### M2: Type checking
+
+* Bidirectional checking with unification for generics. Signatures are mandatory; bodies are inferred.
+* Records:
+  * every field is required in a record literal;
+  * `with` may only name existing fields;
+  * field access must be valid.
+* Sum types and exhaustive `match`. A missing arm is reported with a **fix that inserts the missing
+  `case ... then ?` arms**, since typed holes are the agent workflow.
+* `?` is only valid when the enclosing function's return type can absorb the error.
+* Labelled arguments must match parameter names, with a fix for typos. Arity is checked.
+* Interfaces and impls: method resolution, completeness of each impl, bound checking.
+* Contracts must be `Bool`. `result` is only valid in `ensures`, and so is `old(e)`.
+* Refinements are erased to their base type here. They are verified in M4 and M5.
+* **Typed holes:** for each `?` / `?name`, report the expected type and the in-scope values whose type
+  fits, in a `writ holes --json` command or as info diagnostics.
+
+### M3: Capabilities (effects)
+
+* Capability types (`Db.Read`, `Db.Write`, `Net`, `Clock`, `Fs`, `Random`) are declared in std. User code
+  has no way to construct them: they only reach code through `main` or `test` parameters. Most of the
+  enforcement then falls out of M2.
+* `writ caps <fn> --json` lists the transitive capabilities each function needs.
+
+### M4: Execution and runtime contracts
+
+* A tree-walking interpreter, enough to run `test` blocks (`writ test`). It checks `requires`, `ensures`,
+  `invariant` and refinements at runtime.
+* Property-based test generation from refinements and `requires`.
+
+### M5: Static verification
+
+* Lower contracts and refinements to SMT-LIB2. Start by piping text to a `z3` / `cvc5` binary, before
+  taking on a crate dependency.
+* A proven obligation drops its runtime check. An unproven one reports a counterexample in the diagnostic.
+
+### M6: Agent API
+
+* `writ query --json`: callers, references, type at a position, capabilities, match sites of an enum.
+* An LSP server.
+* Incremental, per-definition recompilation (`salsa`-style).
+
+### M7: Content addressing and review layer
+
+* Hash each declaration's normalised, name-resolved AST.
+* `writ diff <old> <new> --json`: changed contracts, capabilities, public types and intents. This is the
+  human review surface.
+
+### M8: Code generation
+
+* Cranelift for fast debug builds; LLVM later. The memory model (reference counting plus linear resource
+  types) gets designed in detail here.
+
+---
+
+## 6. Open design questions for Simon
+
+When one blocks you, apply the **recommended default**, mark it *Provisional* in `docs/DECISIONS.md`, and
+keep going. Simon will confirm or overturn them in batches.
+
+| # | Question | Recommended default |
+|---|----------|---------------------|
+| Q1 | How should the formatter handle long lines? | Over 100 columns, put each parameter or argument on its own line, with no trailing comma. Decided by the construct's width alone, like the 60-character rule. |
+| Q2 | What is `Int`? | 64-bit signed with checked arithmetic: overflow traps. Sized integers (`I32`, `U8`...) come later as separate types. |
+| Q3 | How are body-less declarations written (std, FFI)? | `extern fn name(...) -> T` plus its clauses, with no body. `intent` is required when `pub`. |
+| Q4 | Tuples? | Keep them out; use records. Revisit if multiple return values become painful. |
+| Q5 | String interpolation? | Yes, eventually: `"text {expr}"` with `{{` as the escape. Not before M2. |
+| Q6 | Keep blank lines inside bodies? | No: canonical form has none. Use `note` to separate steps. |
+| Q7 | Must interface methods have an `intent`? | Yes, since they are public API. |
+| Q8 | Shadowing? | Forbidden everywhere, including in nested blocks (E0201). |
+| Q9 | Explicit generic instantiation in expressions? | Not allowed, by design: use a type annotation (`let xs: List<Int> = List.empty()`). Confirm this stays workable once M2 lands. |
+| Q10 | Should `match` arms on enums from another module need qualification? | No: the variants of the scrutinee's type are in scope inside its `match` arms. |
+
+---
+
+## 7. Working agreement
+
+* **Be autonomous and batch your questions.** Simon prefers reviewing a batch over being interrupted. Only
+  stop for something irreversible or truly ambiguous with no reasonable default.
+* **Make small, coherent commits,** one task each, using conventional commit messages (`feat(parser): ...`,
+  `fix(lexer): ...`, `docs(grammar): ...`).
+* **Follow the checklist** in `CLAUDE.md` when adding syntax or diagnostics.
+* **Report at the end of each iteration,** in a short markdown summary:
+  * what changed;
+  * the new test count and whether the gate is green;
+  * decisions taken, flagged *Provisional*;
+  * open questions;
+  * the proposed next iteration.
+* **Keep `README.md` current:** test counts, performance numbers, and the "Not yet implemented" list.
