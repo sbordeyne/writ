@@ -14,7 +14,7 @@
   * a CLI.
 
   It is about 10,000 lines of Rust. The only dependencies are `serde` and `serde_json`.
-* **State:** after Iteration 4, 129 tests pass, clippy is clean, CI runs `scripts/check.sh`, and both
+* **State:** after Iteration 4, 130 tests pass, clippy is clean, CI runs `scripts/check.sh`, and both
   examples are canonical, check cleanly and pass `writ test`. M1 (names) and M2 (types) are done. M3
   (capabilities) covers capability types, entry points and `writ caps`. M4 has the interpreter and runtime
   contract checks; property-based testing is next. No SMT verification yet (M5).

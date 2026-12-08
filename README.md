@@ -106,7 +106,7 @@ arguments in `check(from, to)`.
 | `src/suggest.rs` | Edit distance for "did you mean" fixes. |
 | `src/main.rs` | CLI. |
 | `std/` | Standard library stubs, written in Writ and compiled into the binary. |
-| `tests/` | 126 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
+| `tests/` | 127 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
 
 ## Implementation notes
 
@@ -124,7 +124,7 @@ arguments in `check(from, to)`.
 * **Robustness.** Tests parse every prefix of each example, every single-token deletion and duplication, and
   6,000 random mutations, checking that the parser and the resolver never panic or loop and that every span
   stays inside the file.
-* **Speed.** A 193,000-line file is parsed, resolved and type checked in about 0.7 s by the release build,
+* **Speed.** A 193,000-line file is parsed, resolved and type checked in about 0.75 s by the release build,
   I/O included, on one core.
 
 ## Not yet implemented
