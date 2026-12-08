@@ -396,6 +396,8 @@ of a program:
 
 * 4-space indentation, no trailing whitespace, a single blank line between declarations, a final newline.
 * `use` declarations sorted and deduplicated, then one blank line.
+* A function signature or a call whose one-line form, measured alone, is over 120 columns puts each parameter
+  or argument on its own line, indented by 4, with no trailing comma, and `)` on its own line.
 * Function headers: signature on one line, then one clause per line indented by 4 in the order
   `requires`, `ensures`, `intent`, then `do` alone on its own line. Adding a clause therefore never moves
   `do`, which keeps diffs minimal.

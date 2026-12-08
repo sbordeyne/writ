@@ -268,28 +268,8 @@ impl Printer {
 
     /// Signature line plus one clause per line; leaves the cursor at a line start.
     fn fn_sig(&mut self, sig: &FnSig) {
-        self.w("fn ");
-        self.w(&sig.name.name);
-        self.generics(&sig.generics);
-        self.w("(");
-        for (i, param) in sig.params.iter().enumerate() {
-            if i > 0 {
-                self.w(", ");
-            }
-            match param {
-                Param::SelfParam(_) => self.w("self"),
-                Param::Named { name, ty } => {
-                    self.w(&name.name);
-                    self.w(": ");
-                    self.ty(ty);
-                }
-            }
-        }
-        self.w(")");
-        if let Some(ret) = &sig.ret {
-            self.w(" -> ");
-            self.ty(ret);
-        }
+        let wrap = first_line_width(|p| p.fn_header(sig, false)) > LINE_WIDTH;
+        self.fn_header(sig, wrap);
         self.nl();
         self.indent += 1;
         for e in &sig.requires {
@@ -306,6 +286,50 @@ impl Printer {
             self.intent_line(intent);
         }
         self.indent -= 1;
+    }
+
+    /// `fn name<G>(params) -> Ret`, with one parameter per line when `wrap`.
+    fn fn_header(&mut self, sig: &FnSig, wrap: bool) {
+        self.w("fn ");
+        self.w(&sig.name.name);
+        self.generics(&sig.generics);
+        self.list(&sig.params, wrap, |p, param| match param {
+            Param::SelfParam(_) => p.w("self"),
+            Param::Named { name, ty } => {
+                p.w(&name.name);
+                p.w(": ");
+                p.ty(ty);
+            }
+        });
+        if let Some(ret) = &sig.ret {
+            self.w(" -> ");
+            self.ty(ret);
+        }
+    }
+
+    /// `(a, b)` on one line, or one item per line when `wrap` (Q1, D036).
+    fn list<T>(&mut self, items: &[T], wrap: bool, mut item: impl FnMut(&mut Self, &T)) {
+        self.w("(");
+        if wrap {
+            self.nl();
+            self.indent += 1;
+        }
+        for (i, it) in items.iter().enumerate() {
+            if i > 0 && !wrap {
+                self.w(", ");
+            }
+            item(self, it);
+            if wrap {
+                if i + 1 < items.len() {
+                    self.w(",");
+                }
+                self.nl();
+            }
+        }
+        if wrap {
+            self.indent -= 1;
+        }
+        self.w(")");
     }
 
     fn fn_decl(&mut self, f: &FnDecl) {
@@ -436,8 +460,12 @@ impl Printer {
             },
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs),
             ExprKind::Call { callee, args } => {
+                let wrap = first_line_width(|p| {
+                    p.expr(callee, 9);
+                    p.args_with(args, false);
+                }) > LINE_WIDTH;
                 self.expr(callee, 9);
-                self.args(args);
+                self.args_with(args, wrap);
             }
             ExprKind::Field { base, name } => {
                 self.expr(base, 9);
@@ -569,18 +597,17 @@ impl Printer {
     }
 
     fn args(&mut self, args: &[Arg]) {
-        self.w("(");
-        for (i, arg) in args.iter().enumerate() {
-            if i > 0 {
-                self.w(", ");
-            }
+        self.args_with(args, false);
+    }
+
+    fn args_with(&mut self, args: &[Arg], wrap: bool) {
+        self.list(args, wrap, |p, arg| {
             if let Some(label) = &arg.label {
-                self.w(&label.name);
-                self.w(": ");
+                p.w(&label.name);
+                p.w(": ");
             }
-            self.expr(&arg.value, 0);
-        }
-        self.w(")");
+            p.expr(&arg.value, 0);
+        });
     }
 
     fn field_inits(&mut self, fields: &[FieldInit]) {
@@ -797,6 +824,17 @@ const ERROR: &str = "<error>";
 /// construct alone, never its surroundings, so the decision does not depend on
 /// indentation or context and the canonical form stays unique.
 const INLINE_WIDTH: usize = 60;
+
+/// Over this width, a signature or call puts one parameter or argument per
+/// line. Measured on the construct alone, like `INLINE_WIDTH`.
+const LINE_WIDTH: usize = 120;
+
+/// Width of the first line of `render`'s output, without indentation.
+fn first_line_width(render: impl FnOnce(&mut Printer)) -> usize {
+    let mut probe = Printer::default();
+    render(&mut probe);
+    probe.out.lines().next().map_or(0, |l| l.chars().count())
+}
 
 fn fits_inline(render: impl FnOnce(&mut Printer)) -> bool {
     let mut probe = Printer::default();

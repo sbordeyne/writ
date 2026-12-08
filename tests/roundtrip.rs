@@ -268,3 +268,30 @@ fn parser_survives_random_mutations() {
         }
     }
 }
+
+#[test]
+fn long_signatures_and_calls_wrap_at_120_columns() {
+    let src = "\
+fn transfer_between_accounts(source_account: AccountId, destination_account: AccountId, amount: Money where > 0) -> Result<Unit, Error>
+do
+    record_transfer(source_account: source_account, destination_account: destination_account, amount: amount, at: current_time)
+end transfer_between_accounts
+";
+    let expected = "\
+fn transfer_between_accounts(
+    source_account: AccountId,
+    destination_account: AccountId,
+    amount: Money where > 0
+) -> Result<Unit, Error>
+do
+    record_transfer(
+        source_account: source_account,
+        destination_account: destination_account,
+        amount: amount,
+        at: current_time
+    )
+end transfer_between_accounts
+";
+    assert_eq!(assert_round_trip(src), expected);
+    assert_eq!(assert_round_trip(expected), expected);
+}
