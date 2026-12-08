@@ -128,7 +128,9 @@ fn misplaced_items() {
     assert_eq!(codes(pub_impl), vec!["E0110"]);
     assert!(parse(&first_fix(pub_impl)).is_ok());
     assert_eq!(
-        codes("interface I\n    fn m(self) -> Int\n    do\n        1\n    end m\nend I\n"),
+        codes(
+            "interface I\n    fn m(self) -> Int\n        intent \"M.\"\n    do\n        1\n    end m\nend I\n"
+        ),
         vec!["E0110"]
     );
     assert_eq!(
@@ -316,4 +318,11 @@ fn extern_declarations_are_bodiless() {
     assert_eq!(codes("pub extern fn f() -> Int\n"), vec!["E0107"]);
     assert_eq!(codes("pub extern type T\n"), vec!["E0107"]);
     assert_eq!(codes("extern record R\nend R\n"), vec!["E0100"]);
+}
+
+#[test]
+fn interface_methods_need_an_intent() {
+    let src = "interface I\n    fn m(self) -> Int\nend I\n";
+    assert_eq!(codes(src), vec!["E0107"]);
+    assert!(codes("interface I\n    fn m(self) -> Int\n        intent \"M.\"\nend I\n").is_empty());
 }

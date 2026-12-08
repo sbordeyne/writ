@@ -29,9 +29,11 @@ pub interface Ledger
     intent "Read and write access to account balances."
 
     fn find(self, account: AccountId) -> Option<Account>
+        intent "The account with this id, if it exists."
 
     fn save(self, account: Account) -> Result<Unit, Db.Error>
         ensures result.ok => self.find(account.id) == Some(account)
+        intent "Store the account, replacing any previous version."
 end Ledger
 
 pub fn withdraw(ledger: Ledger, acct: AccountId, amount: Money where > 0) -> Result<Money where >= 0, WithdrawError>

@@ -559,6 +559,7 @@ impl<'a> Parser<'a> {
                 }
                 Some(Kw::Fn) => {
                     let sig = self.parse_fn_sig(FnContext::Interface)?;
+                    self.require_intent("fn", Some(&sig.name), sig.intent.as_ref());
                     if matches!(self.peek_past_newlines(), TokenKind::Kw(Kw::Do)) {
                         self.skip_newlines();
                         let tok = self.bump();

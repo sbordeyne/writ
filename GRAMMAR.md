@@ -377,7 +377,7 @@ machine-applicable fix.
 | `E0104` | Chained comparison (`a < b < c`) or range | – |
 | `E0105` | Assignment to something that is not a variable or a field | – |
 | `E0106` | Naming convention violated | rename the declaration |
-| `E0107` | Public item without an `intent`, or an empty `intent` | – |
+| `E0107` | Public item or interface method without an `intent`, or an empty `intent` | – |
 | `E0108` | Duplicate `intent` | remove the duplicate |
 | `E0109` | Misplaced `self` (outside a method, or not the first parameter) | – |
 | `E0110` | Misplaced item (`pub impl`, `pub test`, `pub` on an interface method, a body in an interface or on an `extern fn`, a definition on an `extern type`, a nested named `fn`, a variant with two positional payloads) | remove `pub` where applicable |

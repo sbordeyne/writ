@@ -328,7 +328,7 @@ fn declarations() {
          record Pair<A, B: Eq + Hash>\n    first: A\n    second: B\n    invariant self.first != self.second\nend Pair\n\n\
          enum Shape\n    Circle { radius: Float }\n    Square(Float)\n    Empty\nend Shape\n\n\
          const limit: Int = 10\n\n\
-         interface Area\n    fn area(self) -> Float\n        ensures result >= 0\nend Area\n\n\
+         interface Area\n    fn area(self) -> Float\n        ensures result >= 0\n        intent \"Area.\"\nend Area\n\n\
          impl Area for Shape\n    pub fn area(self) -> Float\n        intent \"Area in square units.\"\n    do\n        0.0\n    end area\nend impl\n\n\
          test \"area of empty\" do\n    assert Shape.Empty.area() == 0.0\nend test\n",
     );
