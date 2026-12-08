@@ -228,6 +228,9 @@ impl Printer {
             DeclKind::Test(t) => {
                 self.w("test ");
                 self.w(&quote(&t.name));
+                if !t.params.is_empty() {
+                    self.list(&t.params, false, |p, param| p.param(param));
+                }
                 self.w(" do");
                 self.nl();
                 self.block(&t.body);
@@ -315,21 +318,25 @@ impl Printer {
         self.w("fn ");
         self.w(&sig.name.name);
         self.generics(&sig.generics);
-        self.list(&sig.params, wrap, |p, param| match param {
-            Param::SelfParam(_) => p.w("self"),
-            Param::VarSelf(_) => p.w("var self"),
-            Param::Named { name, ty, mutable } => {
-                if *mutable {
-                    p.w("var ");
-                }
-                p.w(&name.name);
-                p.w(": ");
-                p.ty(ty);
-            }
-        });
+        self.list(&sig.params, wrap, |p, param| p.param(param));
         if let Some(ret) = &sig.ret {
             self.w(" -> ");
             self.ty(ret);
+        }
+    }
+
+    fn param(&mut self, param: &Param) {
+        match param {
+            Param::SelfParam(_) => self.w("self"),
+            Param::VarSelf(_) => self.w("var self"),
+            Param::Named { name, ty, mutable } => {
+                if *mutable {
+                    self.w("var ");
+                }
+                self.w(&name.name);
+                self.w(": ");
+                self.ty(ty);
+            }
         }
     }
 

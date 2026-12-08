@@ -49,6 +49,8 @@ pub mod codes {
     pub const UNSATISFIED_BOUND: &str = "E0313";
     pub const CAPABILITY_STORED: &str = "E0400";
     pub const CAPABILITY_IMPL: &str = "E0401";
+    pub const ENTRY_PARAM: &str = "E0402";
+    pub const ENTRY_RETURN: &str = "E0403";
     pub const UNUSED_IMPORT: &str = "W0200";
     pub const UNUSED_VARIABLE: &str = "W0201";
     pub const UNREACHABLE_ARM: &str = "W0300";

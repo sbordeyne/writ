@@ -199,6 +199,10 @@ impl Counter
     end bump
 end impl
 
+test \"uses the clock\"(clock: Clock, db: Db.Write) do
+    assert true
+end test
+
 fn h(account: bank.Account) -> Int
 do
     match account

@@ -232,7 +232,7 @@ ImplDecl      = "impl" [ GenericParams ] Type [ "for" Type ] NL (* `impl Iface f
                 { [ "pub" ] ( FnDecl | "extern" FnSig ) NL }
                 "end" "impl" ;
 
-TestDecl      = "test" STRING "do" Block "end" "test" ;
+TestDecl      = "test" STRING [ Params ] "do" Block "end" "test" ;   (* params: capabilities only *)
 ```
 
 ### 3.5 Types and refinements

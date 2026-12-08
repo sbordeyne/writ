@@ -678,11 +678,22 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_test(&mut self) -> PResult<TestDecl> {
-        self.bump(); // `test`
+        let start = self.bump().span; // `test`
         let (name, _) = self.expect_string("the test name (a string)")?;
+        let params = if self.at(&TokenKind::LParen) {
+            self.parse_params(FnContext::Free)?
+        } else {
+            Vec::new()
+        };
         self.expect_kw(Kw::Do)?;
+        let span = self.span_from(start);
         let body = self.parse_block(&[Kw::End]);
         self.expect_end("test")?;
-        Ok(TestDecl { name, body })
+        Ok(TestDecl {
+            name,
+            params,
+            body,
+            span,
+        })
     }
 }

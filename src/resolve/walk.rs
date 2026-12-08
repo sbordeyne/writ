@@ -458,7 +458,17 @@ impl<'a> Walker<'a> {
                     w.fn_sig(&m.decl.sig, body);
                 }
             }),
-            DeclKind::Test(t) => self.block(&t.body),
+            DeclKind::Test(t) => {
+                self.push();
+                for param in &t.params {
+                    if let Param::Named { name, ty, .. } = param {
+                        self.ty(ty);
+                        self.bind(&name.name, name.span, LocalKind::Param);
+                    }
+                }
+                self.block(&t.body);
+                self.pop();
+            }
         }
     }
 

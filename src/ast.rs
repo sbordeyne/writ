@@ -238,7 +238,10 @@ pub struct Method {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TestDecl {
     pub name: String,
+    /// Capabilities the test needs; the runner supplies fakes (D055).
+    pub params: Vec<Param>,
     pub body: Block,
+    pub span: Span,
 }
 
 // ---------------------------------------------------------------- types

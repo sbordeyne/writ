@@ -54,6 +54,23 @@ pub(crate) fn check_module(env: &Env, m: usize, diags: &mut Vec<Diagnostic>) -> 
         match &decl.kind {
             DeclKind::Fn(f) => {
                 caps.push(fn_caps(env, m, &f.sig, None, &referenced, true, diags));
+                if f.sig.name.name == "main" {
+                    check_main(env, m, &f.sig, diags);
+                }
+            }
+            DeclKind::Test(t) => {
+                let name = format!("test {}", crate::token::quote(&t.name));
+                caps.push(params_caps(
+                    env,
+                    m,
+                    &t.params,
+                    name,
+                    t.span,
+                    &referenced,
+                    true,
+                    diags,
+                ));
+                only_capabilities(env, m, &t.params, "a test", diags);
             }
             DeclKind::Record(r) => {
                 for f in &r.fields {
@@ -122,6 +139,62 @@ fn stored(env: &Env, m: usize, t: &Type, place: &str, diags: &mut Vec<Diagnostic
     }
 }
 
+/// E0402 and E0403: `main` takes only capabilities and returns `Unit` or
+/// `Result<Unit, E>`, so its signature is the program's whole authority (D056).
+fn check_main(env: &Env, m: usize, sig: &FnSig, diags: &mut Vec<Diagnostic>) {
+    only_capabilities(env, m, &sig.params, "`main`", diags);
+    let ret = sig.ret.as_ref().map(|t| env.lower(m, t));
+    let ok = match &ret {
+        None | Some(Ty::Error) => true,
+        Some(t) if t.is(super::ty::UNIT) => true,
+        Some(Ty::Named(d, args)) => {
+            d.0 == super::ty::RESULT
+                && args
+                    .first()
+                    .is_some_and(|a| a.is(super::ty::UNIT) || *a == Ty::Error)
+        }
+        Some(_) => false,
+    };
+    if !ok {
+        let span = sig.ret.as_ref().map_or(sig.name.span, |t| t.span);
+        let d = Diagnostic::error(
+            codes::ENTRY_RETURN,
+            span,
+            "`main` returns `Unit` or `Result<Unit, E>`",
+        )
+        .with_help("report results through a capability (a file, the network) or as the error of a `Result`");
+        diags.push(d);
+    }
+}
+
+/// E0402: the runtime can only supply capabilities to an entry point.
+fn only_capabilities(
+    env: &Env,
+    m: usize,
+    params: &[Param],
+    what: &str,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for p in params {
+        let (span, ok) = match p {
+            Param::Named { ty, .. } => (
+                ty.span,
+                is_capability(env, &env.lower(m, ty)) || env.lower(m, ty) == Ty::Error,
+            ),
+            Param::SelfParam(span) | Param::VarSelf(span) => (*span, true),
+        };
+        if !ok {
+            let d = Diagnostic::error(
+                codes::ENTRY_PARAM,
+                span,
+                format!("{what} can only take capabilities as parameters"),
+            )
+            .with_help("the runtime supplies capabilities (`Db.Write`, `Net`, `Clock`, `Fs`, `Random`); build other values in the body");
+            diags.push(d);
+        }
+    }
+}
+
 fn fn_caps(
     env: &Env,
     m: usize,
@@ -131,8 +204,35 @@ fn fn_caps(
     warn_unused: bool,
     diags: &mut Vec<Diagnostic>,
 ) -> FnCaps {
+    let name = match owner {
+        Some(owner) => format!("{owner}.{}", sig.name.name),
+        None => sig.name.name.clone(),
+    };
+    params_caps(
+        env,
+        m,
+        &sig.params,
+        name,
+        sig.name.span,
+        referenced,
+        warn_unused,
+        diags,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn params_caps(
+    env: &Env,
+    m: usize,
+    params: &[Param],
+    name: String,
+    span: Span,
+    referenced: &HashSet<&str>,
+    warn_unused: bool,
+    diags: &mut Vec<Diagnostic>,
+) -> FnCaps {
     let mut capabilities = Vec::new();
-    for p in &sig.params {
+    for p in params {
         let Param::Named { name, ty, .. } = p else {
             continue;
         };
@@ -157,13 +257,9 @@ fn fn_caps(
             diags.push(d);
         }
     }
-    let name = match owner {
-        Some(owner) => format!("{owner}.{}", sig.name.name),
-        None => sig.name.name.clone(),
-    };
     FnCaps {
         name,
-        span: sig.name.span,
+        span,
         capabilities,
     }
 }

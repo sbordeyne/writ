@@ -90,3 +90,42 @@ fn caps_lists_each_function() {
         ]
     );
 }
+
+#[test]
+fn tests_and_main_take_only_capabilities() {
+    let ok = format!(
+        "{IMPORTS}test \"writes\"(db: Db.Write, clock: Clock) do\n    let d = db\n    let c = clock\n    assert true\nend test\n"
+    );
+    let report = check_source("main", &ok);
+    assert!(report.is_ok(), "{:?}", codes(&ok));
+    let names: Vec<&str> = report.caps.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, vec!["test \"writes\""]);
+    assert_eq!(report.caps[0].capabilities.len(), 2);
+    assert_eq!(
+        codes(&format!(
+            "{IMPORTS}test \"t\"(n: Int) do\n    assert n > 0\nend test\n"
+        )),
+        vec!["W0200", "W0200", "E0402"]
+    );
+    assert_eq!(
+        codes(&format!(
+            "{IMPORTS}test \"t\"(db: Db.Write) do\n    assert true\nend test\n"
+        )),
+        vec!["W0200", "W0400"]
+    );
+
+    let main_ok = "use std.sys.Clock\n\npub fn main(clock: Clock) -> Result<Unit, String>\n    intent \"Entry point.\"\ndo\n    let c = clock\n    Ok(Unit)\nend main\n";
+    assert!(
+        check_source("main", main_ok).is_ok(),
+        "{:?}",
+        codes(main_ok)
+    );
+    assert_eq!(
+        codes("pub fn main(n: Int) -> Unit\n    intent \"E.\"\ndo\n    note \"x\"\nend main\n"),
+        vec!["E0402"]
+    );
+    assert_eq!(
+        codes("pub fn main() -> Int\n    intent \"E.\"\ndo\n    1\nend main\n"),
+        vec!["E0403"]
+    );
+}

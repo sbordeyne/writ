@@ -95,7 +95,13 @@ effect it receives as a parameter: its signature lists every effect it can have.
 |------|----------|------|--------------|
 | `E0400` | error | A capability stored in a record field, an enum variant or a constant (also inside `List<...>` and other type arguments) | – |
 | `E0401` | error | `impl Capability for ...` outside the standard library | – |
+| `E0402` | error | A parameter of a `test` or of `main` that is not a capability: the runtime can only supply capabilities | – |
+| `E0403` | error | `main` returns something other than `Unit` or `Result<Unit, E>` | – |
 | `W0400` | warning | A capability parameter that the function never uses. Not reported for methods of an interface `impl`, which keep the interface's parameters. | – |
+
+Tests and `main` receive capabilities as parameters: `test "saves"(db: Db.Write) do` and
+`pub fn main(net: Net, fs: Fs) -> Result<Unit, Error>`. The runtime creates only what they ask for; the
+test runner passes deterministic fakes.
 
 `writ caps file.writ [--json]` lists the capability parameters of every function and method. Since
 capabilities only travel through parameters, that list is also everything the function's callees can do.

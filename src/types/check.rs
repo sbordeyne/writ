@@ -60,6 +60,12 @@ pub(crate) fn check_module(env: &Env, m: usize) -> TypeOutput {
             }
             DeclKind::Test(t) => {
                 let mut fcx = Fcx::new(env, m, &mut out);
+                for param in &t.params {
+                    if let Param::Named { name, ty, .. } = param {
+                        let t = env.lower(m, ty);
+                        fcx.bind(&name.name, name.span, t);
+                    }
+                }
                 fcx.rets.push(Ty::prim(ty::UNIT));
                 fcx.block(&t.body, None);
                 fcx.finish();
