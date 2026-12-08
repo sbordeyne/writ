@@ -8,9 +8,9 @@
 
 mod caps;
 mod check;
-mod env;
+pub(crate) mod env;
 mod exhaust;
-mod ty;
+pub(crate) mod ty;
 
 pub use caps::{CapParam, FnCaps};
 pub use ty::Ty;

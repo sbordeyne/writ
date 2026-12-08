@@ -200,3 +200,27 @@ fn caps_command() {
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["functions"][0]["capabilities"][0]["type"], "Clock");
 }
+
+#[test]
+fn test_command_reports_failures() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("testcmd");
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("t.writ");
+    std::fs::write(&file, "test \"good\" do\n    assert 1 + 1 == 2\nend test\n\ntest \"bad\" do\n    assert 1 + 1 == 3\nend test\n").unwrap();
+    let out = writ(&["test", file.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("test \"good\" ... ok\ntest \"bad\" ... FAILED\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("t.writ:6:12: assertion failed: 1 + 1 == 3"),
+        "{stdout}"
+    );
+    assert!(stdout.ends_with("1 passed, 1 failed, 0 skipped\n"));
+    let out = writ(&["test", "--json", file.to_str().unwrap()]);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["failed"], 1);
+    assert_eq!(json["tests"][1]["at"]["line"], 6);
+}

@@ -134,3 +134,20 @@ capabilities only travel through parameters, that list is also everything the fu
 | Local binding | `local:<byte offset>` | `local:812` |
 | `result`, `old` in `ensures` | `builtin::name` | `builtin::result` |
 | Module | its path | `std.collections` |
+
+## Running tests (M4)
+
+`writ test file.writ|dir` checks the files, and if none has an error, runs every `test` block. A test fails
+when a contract is broken; the message names the promise and the place:
+
+| Failure | Reported at |
+|---------|-------------|
+| `requires` violated | the call |
+| argument breaks a parameter refinement (`n: Int where > 0`) | the call |
+| `ensures` violated (`result`, `old(e)` available) | the `ensures` clause |
+| result breaks the return type's refinement | the return type |
+| record field breaks its refinement, invariant false after building or changing a record | the field or invariant |
+| `assert` false, unfilled hole reached, `unwrap` on `None`/`Err`, division by zero | the expression |
+| more than 10 million steps, or more than 2,000 nested calls | where it stopped |
+
+Tests receive fake capabilities; a test that needs `Net` is skipped unless `--allow-net` is given.

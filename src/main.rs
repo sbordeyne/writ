@@ -7,6 +7,8 @@
 //! writ parse  <file|-> [--json]           print the AST (and, with --json, the resolution)
 //! writ holes  <file|-> [--json]           list typed holes with their expected types
 //! writ caps   <file|-> [--json]           list the capabilities (effects) of each function
+//! writ test   <file|dir> [--json] [--allow-net]
+//!                                          run the tests, checking contracts at runtime
 //! writ tokens <file|-> [--json]           print the token stream
 //! writ fmt    <file|-> [--check|--write]  print the canonical form
 //! writ fix    <file|-> [--write]          apply every machine-applicable fix
@@ -22,12 +24,12 @@ use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 use writ::diagnostic::{fails, summary};
-use writ::program::{self, FileReport, SourceFile};
+use writ::program::{self, FileReport, SourceFile, TestOutcome};
 use writ::{
     Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
 };
 
-const USAGE: &str = "usage: writ <check|parse|holes|caps|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]";
+const USAGE: &str = "usage: writ <check|parse|holes|caps|test|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -63,6 +65,9 @@ fn main() -> ExitCode {
     let deny = flag("--deny-warnings");
     if command == "check" && Path::new(path).is_dir() {
         return check_dir(path, json, deny);
+    }
+    if command == "test" {
+        return test_cmd(root, path, json, flag("--allow-net"));
     }
     let src = match read_source(path) {
         Ok(src) => src,
@@ -251,6 +256,107 @@ fn parse_cmd(ctx: &Ctx, path: &str, src: &str, json: bool, deny: bool) -> ExitCo
         print_diagnostics(path, src, &report.diagnostics, report.truncated);
     }
     exit_for(&report.diagnostics, deny)
+}
+
+/// The files `writ test` checks: a whole directory, a file within `--root`, or a file alone.
+fn test_files(root: Option<&str>, path: &str) -> std::io::Result<Vec<SourceFile>> {
+    if Path::new(path).is_dir() {
+        return program::load_dir(Path::new(path));
+    }
+    let src = read_source(path)?;
+    if let Some(root) = root {
+        let module = program::module_name_in_root(Path::new(root), Path::new(path))?;
+        let mut files = program::load_dir(Path::new(root))?;
+        files.retain(|f| f.module != module);
+        files.push(SourceFile {
+            module,
+            path: path.to_string(),
+            src,
+        });
+        return Ok(files);
+    }
+    let module = program::module_name_of_file(Path::new(path));
+    Ok(vec![SourceFile {
+        module,
+        path: path.to_string(),
+        src,
+    }])
+}
+
+/// Runs the tests and prints one line per test, then a summary.
+fn test_cmd(root: Option<&str>, path: &str, json: bool, allow_net: bool) -> ExitCode {
+    let files = match test_files(root, path) {
+        Ok(files) => files,
+        Err(e) => {
+            eprintln!("error: cannot read {path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let only = (root.is_some() && !Path::new(path).is_dir()).then(|| path.to_string());
+    let (reports, results) = program::run_tests(files, allow_net);
+    let Some(results) = results else {
+        for r in reports.iter().filter(|r| !r.is_std && !r.is_ok()) {
+            print_diagnostics(&r.path, &r.src, &r.diagnostics, r.truncated);
+        }
+        eprintln!("tests not run: fix the errors first");
+        return ExitCode::from(1);
+    };
+    let results: Vec<_> = results
+        .into_iter()
+        .filter(|r| only.as_ref().is_none_or(|p| *p == r.path))
+        .collect();
+    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
+    let mut rows = Vec::new();
+    for r in &results {
+        match &r.outcome {
+            TestOutcome::Passed => {
+                passed += 1;
+                rows.push(json!({ "file": r.path, "name": r.name, "outcome": "passed" }));
+                if !json {
+                    println!("test {} ... ok", writ::token::quote(&r.name));
+                }
+            }
+            TestOutcome::Skipped(why) => {
+                skipped += 1;
+                rows.push(
+                    json!({ "file": r.path, "name": r.name, "outcome": "skipped", "message": why }),
+                );
+                if !json {
+                    println!("test {} ... skipped: {why}", writ::token::quote(&r.name));
+                }
+            }
+            TestOutcome::Failed {
+                message,
+                path,
+                src,
+                span,
+            } => {
+                failed += 1;
+                let pos = LineIndex::new(src).position(span.lo);
+                rows.push(json!({
+                    "file": r.path, "name": r.name, "outcome": "failed", "message": message,
+                    "at": { "file": path, "line": pos.line, "col": pos.col, "bytes": [span.lo, span.hi] },
+                }));
+                if !json {
+                    println!("test {} ... FAILED", writ::token::quote(&r.name));
+                    println!("    {path}:{}:{}: {message}", pos.line, pos.col);
+                }
+            }
+        }
+    }
+    if json {
+        println!(
+            "{}",
+            json!({ "ok": failed == 0, "passed": passed, "failed": failed, "skipped": skipped, "tests": rows })
+        );
+    } else {
+        println!("{passed} passed, {failed} failed, {skipped} skipped");
+    }
+    if failed > 0 {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 /// Every typed hole, with the type it must have and the local values that fit.

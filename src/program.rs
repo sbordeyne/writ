@@ -63,6 +63,43 @@ pub fn std_sources() -> Vec<SourceFile> {
 /// Parses and resolves `files` together with the standard library. Returns
 /// one report per user file, in order, followed by one per std module.
 pub fn check(files: Vec<SourceFile>) -> Vec<FileReport> {
+    analyze(files, None).0
+}
+
+/// The result of one `test` block.
+pub struct TestResult {
+    /// Path of the file that declares the test.
+    pub path: String,
+    pub name: String,
+    pub outcome: TestOutcome,
+}
+
+pub enum TestOutcome {
+    Passed,
+    /// The failure message, and the file and span it points at.
+    Failed {
+        message: String,
+        path: String,
+        src: String,
+        span: crate::span::Span,
+    },
+    Skipped(String),
+}
+
+/// Checks `files`, then, if none of them has an error, runs their tests.
+/// Returns the reports and, when the tests ran, their results.
+pub fn run_tests(
+    files: Vec<SourceFile>,
+    allow_net: bool,
+) -> (Vec<FileReport>, Option<Vec<TestResult>>) {
+    analyze(files, Some(allow_net))
+}
+
+/// Parses, resolves and type checks; runs the tests when `tests` is given.
+fn analyze(
+    files: Vec<SourceFile>,
+    tests: Option<bool>,
+) -> (Vec<FileReport>, Option<Vec<TestResult>>) {
     let user_count = files.len();
     let all: Vec<SourceFile> = files.into_iter().chain(std_sources()).collect();
     let parsed: Vec<_> = all.iter().map(|f| parse(&f.src)).collect();
@@ -89,8 +126,56 @@ pub fn check(files: Vec<SourceFile>) -> Vec<FileReport> {
         })
         .collect();
     let typed = typecheck(&type_inputs);
+    let user_ok = (0..user_count).all(|i| {
+        let errors = |d: &[crate::diagnostic::Diagnostic]| crate::diagnostic::fails(d, false);
+        !errors(&parsed[i].diagnostics)
+            && !errors(&outputs[i].diagnostics)
+            && !errors(&typed[i].diagnostics)
+    });
+    let results = match tests {
+        Some(allow_net) if user_ok => {
+            let env = crate::types::env::Env::build(&type_inputs);
+            let modules: Vec<usize> = (0..user_count).collect();
+            // Deep recursion in a test must hit the interpreter's depth limit, not the stack.
+            let outcomes = std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(1 << 29)
+                    .spawn_scoped(scope, || {
+                        crate::interp::run_tests(&env, &modules, allow_net)
+                    })
+                    .expect("the test thread starts")
+                    .join()
+                    .expect("the interpreter does not panic")
+            });
+            Some(
+                outcomes
+                    .into_iter()
+                    .map(|o| TestResult {
+                        path: all[o.module].path.clone(),
+                        name: o.name,
+                        outcome: match o.result {
+                            crate::interp::Outcome::Passed => TestOutcome::Passed,
+                            crate::interp::Outcome::Skipped(why) => TestOutcome::Skipped(why),
+                            crate::interp::Outcome::Failed {
+                                message,
+                                module,
+                                span,
+                            } => TestOutcome::Failed {
+                                message,
+                                path: all[module].path.clone(),
+                                src: all[module].src.clone(),
+                                span,
+                            },
+                        },
+                    })
+                    .collect(),
+            )
+        }
+        _ => None,
+    };
     drop(type_inputs);
-    all.into_iter()
+    let reports = all
+        .into_iter()
         .zip(parsed)
         .zip(outputs)
         .zip(typed)
@@ -118,7 +203,8 @@ pub fn check(files: Vec<SourceFile>) -> Vec<FileReport> {
                 is_std: i >= user_count,
             }
         })
-        .collect()
+        .collect();
+    (reports, results)
 }
 
 /// Checks one source text as module `module`, with the standard library.
