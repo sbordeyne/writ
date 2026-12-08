@@ -44,6 +44,7 @@ impl<'a> Parser<'a> {
         let public = pub_tok.is_some();
         let kind = match self.peek_kw() {
             Some(Kw::Fn) => DeclKind::Fn(self.parse_fn_decl(FnContext::Free)?),
+            Some(Kw::Extern) => self.parse_extern()?,
             Some(Kw::Record) => DeclKind::Record(self.parse_record()?),
             Some(Kw::Enum) => DeclKind::Enum(self.parse_enum()?),
             Some(Kw::Type) => DeclKind::TypeAlias(self.parse_type_alias()?),
@@ -69,7 +70,7 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 return Err(self.unexpected(&[
-                    "a declaration (`fn`, `record`, `enum`, `type`, `const`, `interface`, `impl`, `test`)".to_string(),
+                    "a declaration (`fn`, `extern`, `record`, `enum`, `type`, `const`, `interface`, `impl`, `test`)".to_string(),
                     "`use`".to_string(),
                 ]))
             }
@@ -211,6 +212,50 @@ impl<'a> Parser<'a> {
         let body = self.parse_block(&[Kw::End]);
         self.expect_decl_end(&sig.name)?;
         Ok(FnDecl { sig, body })
+    }
+
+    /// `extern fn sig` or `extern type Name<T>`: declarations with no body,
+    /// provided by the compiler or runtime (the standard library, FFI).
+    fn parse_extern(&mut self) -> PResult<DeclKind> {
+        self.bump(); // `extern`
+        match self.peek_kw() {
+            Some(Kw::Fn) => {
+                let sig = self.parse_fn_sig(FnContext::Free)?;
+                if matches!(self.peek_past_newlines(), TokenKind::Kw(Kw::Do)) {
+                    self.skip_newlines();
+                    let tok = self.bump();
+                    let d =
+                        Diagnostic::error(codes::MISPLACED, tok.span, "an `extern fn` has no body")
+                            .with_help("remove `extern` to define the function here");
+                    self.report(d);
+                    self.parse_block(&[Kw::End]);
+                    self.expect_end(&sig.name.name)?;
+                }
+                Ok(DeclKind::ExternFn(sig))
+            }
+            Some(Kw::Type) => {
+                self.bump();
+                let name = self.expect_upper("a type name")?;
+                let generics = self.parse_generic_params()?;
+                if self.at(&TokenKind::Eq) {
+                    let tok = self.peek().clone();
+                    let d = Diagnostic::error(
+                        codes::MISPLACED,
+                        tok.span,
+                        "an `extern type` has no definition",
+                    )
+                    .with_help("remove `extern` to declare a type alias: `type Name = Type`");
+                    return Err(self.report(d));
+                }
+                let intent = self.parse_trailing_intent()?;
+                Ok(DeclKind::ExternType(ExternType {
+                    name,
+                    generics,
+                    intent,
+                }))
+            }
+            _ => Err(self.unexpected(&["`fn`".to_string(), "`type`".to_string()])),
+        }
     }
 
     pub(crate) fn parse_generic_params(&mut self) -> PResult<Vec<GenericParam>> {

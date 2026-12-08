@@ -468,3 +468,21 @@ fn patterns_can_be_module_qualified() {
     assert_eq!(paths[0], ["bank", "Account"]);
     assert_eq!(paths[1], ["std", "option", "Option", "Some"]);
 }
+
+#[test]
+fn extern_declarations_have_no_body() {
+    let module = parse_ok(
+        "pub extern fn sqrt(x: Float where >= 0) -> Float\n    ensures result >= 0\n    intent \"Square root.\"\n\npub extern type List<T>\n    intent \"Ordered sequence.\"\n\nextern type Handle\n",
+    );
+    let DeclKind::ExternFn(sig) = &module.decls[0].kind else {
+        panic!("{:?}", module.decls[0])
+    };
+    assert_eq!(sig.name.name, "sqrt");
+    assert_eq!(sig.ensures.len(), 1);
+    let DeclKind::ExternType(t) = &module.decls[1].kind else {
+        panic!("{:?}", module.decls[1])
+    };
+    assert_eq!((t.name.name.as_str(), t.generics.len()), ("List", 1));
+    assert!(t.intent.is_some());
+    assert!(matches!(&module.decls[2].kind, DeclKind::ExternType(t) if t.intent.is_none()));
+}

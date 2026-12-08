@@ -307,3 +307,13 @@ fn warnings_do_not_make_a_parse_fail() {
     };
     assert!(parsed.is_ok());
 }
+
+#[test]
+fn extern_declarations_are_bodiless() {
+    let body = "extern fn f() -> Int\ndo\n    1\nend f\n";
+    assert_eq!(codes(body), vec!["E0110"]);
+    assert_eq!(codes("extern type T = Int\n"), vec!["E0110"]);
+    assert_eq!(codes("pub extern fn f() -> Int\n"), vec!["E0107"]);
+    assert_eq!(codes("pub extern type T\n"), vec!["E0107"]);
+    assert_eq!(codes("extern record R\nend R\n"), vec!["E0100"]);
+}

@@ -505,6 +505,7 @@ fn starts_decl(kind: &TokenKind) -> bool {
         kind,
         TokenKind::Kw(
             Kw::Pub
+                | Kw::Extern
                 | Kw::Fn
                 | Kw::Record
                 | Kw::Enum

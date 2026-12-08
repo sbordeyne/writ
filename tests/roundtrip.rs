@@ -157,6 +157,12 @@ type Odd = Int where (> 0 and < 10) or == -1
 
 type Callback = fn(Int, String) -> Result<Unit where valid, Error>
 
+extern type Map<K, V>
+    intent \"Immutable hash map.\"
+
+extern fn sqrt(x: Float where >= 0) -> Float
+    ensures result >= 0
+
 const greeting: String = \"line\\n\\ttab \\\"quoted\\\" \\\\ \\u{1}\"
 
 fn g<T: Eq + Hash>(xs: List<T> where nonempty) -> Option<T>
@@ -227,8 +233,8 @@ fn parser_survives_random_mutations() {
     let fragments = [
         "end", "end if", "if", "then", "else", "do", "match", "case", "fn", "(", ")", "{", "}",
         "[", "]", "<", ">", ",", ".", "..", "?", "\"", "'", "//", "&&", ";", "\n", "  ", "=", "==",
-        "=>", ">=", "bank.", "where", "not", "and", "or", "pub", "record", "_", "-", "0x", "1_",
-        "é",
+        "=>", ">=", "bank.", "extern", "where", "not", "and", "or", "pub", "record", "_", "-",
+        "0x", "1_", "é",
     ];
     for path in EXAMPLES {
         let src = std::fs::read_to_string(path).unwrap();

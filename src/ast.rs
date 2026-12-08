@@ -42,6 +42,10 @@ pub struct Decl {
 #[serde(rename_all = "snake_case")]
 pub enum DeclKind {
     Fn(FnDecl),
+    /// `extern fn`: a signature whose body is provided by the compiler or runtime.
+    ExternFn(FnSig),
+    /// `extern type`: an opaque type provided by the compiler or runtime.
+    ExternType(ExternType),
     Record(RecordDecl),
     Enum(EnumDecl),
     TypeAlias(TypeAlias),
@@ -56,6 +60,8 @@ impl DeclKind {
     pub fn name(&self) -> Option<&Ident> {
         match self {
             DeclKind::Fn(f) => Some(&f.sig.name),
+            DeclKind::ExternFn(sig) => Some(&sig.name),
+            DeclKind::ExternType(t) => Some(&t.name),
             DeclKind::Record(r) => Some(&r.name),
             DeclKind::Enum(e) => Some(&e.name),
             DeclKind::TypeAlias(t) => Some(&t.name),
@@ -68,6 +74,8 @@ impl DeclKind {
     pub fn intent(&self) -> Option<&Intent> {
         match self {
             DeclKind::Fn(f) => f.sig.intent.as_ref(),
+            DeclKind::ExternFn(sig) => sig.intent.as_ref(),
+            DeclKind::ExternType(t) => t.intent.as_ref(),
             DeclKind::Record(r) => r.intent.as_ref(),
             DeclKind::Enum(e) => e.intent.as_ref(),
             DeclKind::TypeAlias(t) => t.intent.as_ref(),
@@ -80,6 +88,8 @@ impl DeclKind {
     pub fn keyword(&self) -> &'static str {
         match self {
             DeclKind::Fn(_) => "fn",
+            DeclKind::ExternFn(_) => "extern fn",
+            DeclKind::ExternType(_) => "extern type",
             DeclKind::Record(_) => "record",
             DeclKind::Enum(_) => "enum",
             DeclKind::TypeAlias(_) => "type",
@@ -120,6 +130,13 @@ pub struct GenericParam {
 pub enum Param {
     SelfParam(Span),
     Named { name: Ident, ty: Type },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ExternType {
+    pub name: Ident,
+    pub generics: Vec<GenericParam>,
+    pub intent: Option<Intent>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

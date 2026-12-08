@@ -25,7 +25,7 @@ macro_rules! keywords {
 keywords! {
     And => "and", As => "as", Assert => "assert", Break => "break", Case => "case",
     Const => "const", Continue => "continue", Do => "do", Else => "else", End => "end",
-    Ensures => "ensures", Enum => "enum", False => "false", Fn => "fn", For => "for",
+    Ensures => "ensures", Enum => "enum", Extern => "extern", False => "false", Fn => "fn", For => "for",
     If => "if", Impl => "impl", In => "in", Intent => "intent", Interface => "interface",
     Invariant => "invariant", Let => "let", Match => "match", Not => "not", Note => "note",
     Or => "or", Pub => "pub", Record => "record", Requires => "requires", Return => "return",

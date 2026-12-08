@@ -80,6 +80,19 @@ impl Printer {
                 self.w(vis);
                 self.fn_decl(f);
             }
+            DeclKind::ExternFn(sig) => {
+                self.w(vis);
+                self.w("extern ");
+                self.fn_sig(sig);
+            }
+            DeclKind::ExternType(t) => {
+                self.w(vis);
+                self.w("extern type ");
+                self.w(&t.name.name);
+                self.generics(&t.generics);
+                self.nl();
+                self.trailing_intent(t.intent.as_ref());
+            }
             DeclKind::Record(r) => {
                 self.w(vis);
                 self.w("record ");

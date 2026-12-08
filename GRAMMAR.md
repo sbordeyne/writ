@@ -83,8 +83,8 @@ Naming conventions are part of the language (diagnostic `E0106`):
 Reserved keywords:
 
 ```
-and as assert break case const continue do else end ensures enum false fn for if impl in
-intent interface invariant let match not note or pub record requires return self test then
+and as assert break case const continue do else end ensures enum extern false fn for if impl
+in intent interface invariant let match not note or pub record requires return self test then
 true type use var where while with
 ```
 
@@ -148,7 +148,8 @@ File          = ~ { ( Use | Decl ) ( NL | EOF ) ~ } EOF ;
 Use           = "use" Path [ "as" IDENT ] ;
 Path          = IDENT { "." IDENT } ;
 
-Decl          = [ "pub" ] ( FnDecl | RecordDecl | EnumDecl | TypeAlias | ConstDecl | InterfaceDecl )
+Decl          = [ "pub" ] ( FnDecl | ExternDecl | RecordDecl | EnumDecl | TypeAlias | ConstDecl
+                          | InterfaceDecl )
               | ImplDecl
               | TestDecl ;
 ```
@@ -172,6 +173,15 @@ Param         = "self"                                          (* first paramet
 GenericParams = "<" GenericParam { "," GenericParam } [ "," ] ">" ;
 GenericParam  = UPPER_IDENT [ ":" Type { "+" Type } ] ;         (* bounds *)
 ```
+
+```ebnf
+ExternDecl    = "extern" ( FnSig                                (* no body *)
+                         | "type" UPPER_IDENT [ GenericParams ] [ ~ "intent" STRING ] ) ;
+```
+
+`extern` declares something the compiler or runtime provides: the standard library's primitive types
+and functions, and later foreign functions. An `extern fn` is a signature with its clauses and no body.
+An `extern type` is opaque: it has no fields or variants that Writ code can see.
 
 A function with no `->` returns `Unit`. Capabilities (for example `Db.Write`) are ordinary parameter
 types. A function can only perform an effect if a capability for it is passed in, so the signature lists
@@ -370,7 +380,7 @@ machine-applicable fix.
 | `E0107` | Public item without an `intent`, or an empty `intent` | – |
 | `E0108` | Duplicate `intent` | remove the duplicate |
 | `E0109` | Misplaced `self` (outside a method, or not the first parameter) | – |
-| `E0110` | Misplaced item (`pub impl`, `pub test`, `pub` on an interface method, a body in an interface, a nested named `fn`, a variant with two positional payloads) | remove `pub` where applicable |
+| `E0110` | Misplaced item (`pub impl`, `pub test`, `pub` on an interface method, a body in an interface or on an `extern fn`, a definition on an `extern type`, a nested named `fn`, a variant with two positional payloads) | remove `pub` where applicable |
 | `E0111` | Missing type annotation on a parameter, field or constant | – |
 
 Diagnostics are available as JSON (`writ check --json`). Each one has a stable `code`, byte and
@@ -389,6 +399,8 @@ of a program:
 * Function headers: signature on one line, then one clause per line indented by 4 in the order
   `requires`, `ensures`, `intent`, then `do` alone on its own line. Adding a clause therefore never moves
   `do`, which keeps diffs minimal.
+* An `extern fn` is printed like a function header without `do` or a body. An `extern type` is one line,
+  with its `intent` on the next line, indented by 4.
 * In records and enums, `intent` comes first, then fields or variants, then invariants.
 * Interfaces put a blank line after the `intent` and between method signatures; `impl` blocks put a blank
   line between methods.
