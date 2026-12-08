@@ -119,7 +119,8 @@ fn add_items<'a>(
     public_only: bool,
 ) {
     for (name, item) in items {
-        if item.public || !public_only {
+        let nested = name.contains('.');
+        if !nested && (item.public || !public_only) {
             let bound = Bound::Item(item);
             map.insert(name.clone(), Entry { bound, origin });
         }

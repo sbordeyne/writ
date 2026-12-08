@@ -176,12 +176,16 @@ GenericParam  = UPPER_IDENT [ ":" Type { "+" Type } ] ;         (* bounds *)
 
 ```ebnf
 ExternDecl    = "extern" ( FnSig                                (* no body *)
-                         | "type" UPPER_IDENT [ GenericParams ] [ ~ "intent" STRING ] ) ;
+                         | "type" TypeDeclName [ GenericParams ] [ ~ "intent" STRING ] ) ;
 ```
 
 `extern` declares something the compiler or runtime provides: the standard library's primitive types
 and functions, and later foreign functions. An `extern fn` is a signature with its clauses and no body.
-An `extern type` is opaque: it has no fields or variants that Writ code can see.
+An `extern type` is opaque: it has no fields or variants that Writ code can see. An `impl` can declare
+`extern fn` methods, which is how the standard library gives methods to its extern types.
+
+A type declared as `Owner.Name` is nested in the type `Owner`, which must be declared in the same module.
+It is written `Owner.Name` everywhere, for example the capability `Db.Write` or the error type `Db.Error`.
 
 A function with no `->` returns `Unit`. Capabilities (for example `Db.Write`) are ordinary parameter
 types. A function can only perform an effect if a capability for it is passed in, so the signature lists
@@ -205,7 +209,8 @@ Variant       = UPPER_IDENT [ "(" Type ")"                      (* at most one p
                             | "{" FieldDecl { "," FieldDecl } [ "," ] "}" ] ;
 FieldDecl     = LOWER_IDENT ":" Type ;
 
-TypeAlias     = "type" UPPER_IDENT [ GenericParams ] "=" Type [ ~ "intent" STRING ] ;
+TypeAlias     = "type" TypeDeclName [ GenericParams ] "=" Type [ ~ "intent" STRING ] ;
+TypeDeclName  = [ UPPER_IDENT "." ] UPPER_IDENT ;              (* `Owner.Name`: a nested type *)
 ConstDecl     = "const" LOWER_IDENT ":" Type "=" Expr [ ~ "intent" STRING ] ;
 ```
 
@@ -216,8 +221,8 @@ InterfaceDecl = "interface" UPPER_IDENT [ GenericParams ] NL
                 { ( "intent" STRING | FnSig ) NL }              (* signatures only, no bodies *)
                 "end" UPPER_IDENT ;
 
-ImplDecl      = "impl" Type [ "for" Type ] NL                   (* `impl Iface for Target` or `impl Target` *)
-                { [ "pub" ] FnDecl NL }
+ImplDecl      = "impl" [ GenericParams ] Type [ "for" Type ] NL (* `impl Iface for Target` or `impl Target` *)
+                { [ "pub" ] ( FnDecl | "extern" FnSig ) NL }
                 "end" "impl" ;
 
 TestDecl      = "test" STRING "do" Block "end" "test" ;

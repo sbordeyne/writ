@@ -235,7 +235,7 @@ impl<'a> Parser<'a> {
             }
             Some(Kw::Type) => {
                 self.bump();
-                let name = self.expect_upper("a type name")?;
+                let (owner, name) = self.parse_type_decl_name()?;
                 let generics = self.parse_generic_params()?;
                 if self.at(&TokenKind::Eq) {
                     let tok = self.peek().clone();
@@ -249,6 +249,7 @@ impl<'a> Parser<'a> {
                 }
                 let intent = self.parse_trailing_intent()?;
                 Ok(DeclKind::ExternType(ExternType {
+                    owner,
                     name,
                     generics,
                     intent,
@@ -499,14 +500,25 @@ impl<'a> Parser<'a> {
         Ok(Variant { name, payload })
     }
 
+    /// `Name` or `Owner.Name` (a nested type, D033).
+    fn parse_type_decl_name(&mut self) -> PResult<(Option<Ident>, Ident)> {
+        let first = self.expect_upper("a type name")?;
+        if self.eat(&TokenKind::Dot) {
+            let name = self.expect_upper("a nested type name")?;
+            return Ok((Some(first), name));
+        }
+        Ok((None, first))
+    }
+
     fn parse_type_alias(&mut self) -> PResult<TypeAlias> {
         self.bump(); // `type`
-        let name = self.expect_upper("a type name")?;
+        let (owner, name) = self.parse_type_decl_name()?;
         let generics = self.parse_generic_params()?;
         self.expect(&TokenKind::Eq)?;
         let ty = self.parse_type()?;
         let intent = self.parse_trailing_intent()?;
         Ok(TypeAlias {
+            owner,
             name,
             generics,
             ty,
@@ -596,6 +608,7 @@ impl<'a> Parser<'a> {
 
     fn parse_impl(&mut self) -> PResult<ImplDecl> {
         self.bump(); // `impl`
+        let generics = self.parse_generic_params()?;
         let first = self.parse_type()?;
         let (interface, target) = if self.eat_kw(Kw::For) {
             (Some(first), self.parse_type()?)
@@ -609,24 +622,53 @@ impl<'a> Parser<'a> {
                 break;
             }
             let public = self.eat_kw(Kw::Pub);
+            let external = self.eat_kw(Kw::Extern);
             if !self.at_kw(Kw::Fn) {
                 return Err(
                     self.unexpected(&["a method (`fn`)".to_string(), "`end impl`".to_string()])
                 );
             }
-            let decl = self.parse_fn_decl(FnContext::Impl)?;
+            let decl = if external {
+                self.parse_extern_method()?
+            } else {
+                self.parse_fn_decl(FnContext::Impl)?
+            };
             if public {
                 self.require_intent("fn", Some(&decl.sig.name), decl.sig.intent.as_ref());
             }
-            methods.push(Method { public, decl });
+            methods.push(Method {
+                public,
+                external,
+                decl,
+            });
             self.expect_item_end()?;
         }
         self.expect_end("impl")?;
         Ok(ImplDecl {
+            generics,
             interface,
             target,
             methods,
         })
+    }
+
+    /// `extern fn` inside an `impl`: a signature with an empty body.
+    fn parse_extern_method(&mut self) -> PResult<FnDecl> {
+        let sig = self.parse_fn_sig(FnContext::Impl)?;
+        if matches!(self.peek_past_newlines(), TokenKind::Kw(Kw::Do)) {
+            self.skip_newlines();
+            let tok = self.bump();
+            let d = Diagnostic::error(codes::MISPLACED, tok.span, "an `extern fn` has no body")
+                .with_help("remove `extern` to define the method here");
+            self.report(d);
+            self.parse_block(&[Kw::End]);
+            self.expect_end(&sig.name.name)?;
+        }
+        let body = Block {
+            stmts: Vec::new(),
+            span: Span::at(sig.span.hi),
+        };
+        Ok(FnDecl { sig, body })
     }
 
     fn parse_test(&mut self) -> PResult<TestDecl> {

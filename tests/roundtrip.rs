@@ -160,6 +160,11 @@ type Callback = fn(Int, String) -> Result<Unit where valid, Error>
 extern type Map<K, V>
     intent \"Immutable hash map.\"
 
+extern type Map.Entry<K, V>
+
+type Map.Key = String
+    intent \"Key of a string map.\"
+
 extern fn sqrt(x: Float where >= 0) -> Float
     ensures result >= 0
 
@@ -174,6 +179,16 @@ do
         ?todo
     end match
 end g
+
+impl<T> List<T>
+    pub extern fn len(self) -> Int
+        intent \"Number of items.\"
+
+    fn first_or(self, fallback: T) -> T
+    do
+        fallback
+    end first_or
+end impl
 
 fn h(account: bank.Account) -> Int
 do
@@ -234,8 +249,8 @@ fn parser_survives_random_mutations() {
     let fragments = [
         "end", "end if", "if", "then", "else", "do", "match", "case", "fn", "(", ")", "{", "}",
         "[", "]", "<", ">", ",", ".", "..", "?", "\"", "'", "//", "&&", ";", "\n", "  ", "=", "==",
-        "=>", ">=", "bank.", "extern", "where", "not", "and", "or", "pub", "record", "_", "-",
-        "0x", "1_", "é",
+        "=>", ">=", "bank.", "extern", "impl<T>", "Db.", "where", "not", "and", "or", "pub",
+        "record", "_", "-", "0x", "1_", "é",
     ];
     for path in EXAMPLES {
         let src = std::fs::read_to_string(path).unwrap();

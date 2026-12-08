@@ -1,2 +1,11 @@
 pub extern type Db
-    intent "Database capability. Code can only touch the database through a value of this type."
+    intent "Database handle. Code reaches the database only through its capabilities."
+
+pub extern type Db.Read
+    intent "Capability to read from the database."
+
+pub extern type Db.Write
+    intent "Capability to read from and write to the database."
+
+pub extern type Db.Error
+    intent "Why a database operation failed."

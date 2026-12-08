@@ -88,7 +88,7 @@ impl Printer {
             DeclKind::ExternType(t) => {
                 self.w(vis);
                 self.w("extern type ");
-                self.w(&t.name.name);
+                self.type_decl_name(t.owner.as_ref(), &t.name);
                 self.generics(&t.generics);
                 self.nl();
                 self.trailing_intent(t.intent.as_ref());
@@ -153,7 +153,7 @@ impl Printer {
             DeclKind::TypeAlias(t) => {
                 self.w(vis);
                 self.w("type ");
-                self.w(&t.name.name);
+                self.type_decl_name(t.owner.as_ref(), &t.name);
                 self.generics(&t.generics);
                 self.w(" = ");
                 self.ty(&t.ty);
@@ -191,7 +191,9 @@ impl Printer {
                 self.end(&i.name.name);
             }
             DeclKind::Impl(imp) => {
-                self.w("impl ");
+                self.w("impl");
+                self.generics(&imp.generics);
+                self.w(" ");
                 if let Some(iface) = &imp.interface {
                     self.ty(iface);
                     self.w(" for ");
@@ -206,7 +208,12 @@ impl Printer {
                     if m.public {
                         self.w("pub ");
                     }
-                    self.fn_decl(&m.decl);
+                    if m.external {
+                        self.w("extern ");
+                        self.fn_sig(&m.decl.sig);
+                    } else {
+                        self.fn_decl(&m.decl);
+                    }
                 }
                 self.indent -= 1;
                 self.end("impl");
@@ -220,6 +227,14 @@ impl Printer {
                 self.end("test");
             }
         }
+    }
+
+    fn type_decl_name(&mut self, owner: Option<&Ident>, name: &Ident) {
+        if let Some(owner) = owner {
+            self.w(&owner.name);
+            self.w(".");
+        }
+        self.w(&name.name);
     }
 
     fn end(&mut self, label: &str) {

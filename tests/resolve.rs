@@ -279,3 +279,31 @@ fn a_variant_of_several_imported_enums_is_ambiguous() {
     assert_eq!(codes, vec!["E0203"], "{}", rendered(&reports[2]));
     assert!(rendered(&reports[2]).contains("a::A::Same, b::B::Same"));
 }
+
+#[test]
+fn nested_types() {
+    let src = "use std.db.Db\n\nfn f(db: Db.Write) -> Db.Error\ndo\n    ?\nend f\n";
+    let report = check_source("main", src);
+    assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+    assert!(target_of(&report, "Write").contains(&"std.db::Db::Write".to_string()));
+
+    let typo = "use std.db.Db\n\nfn f(db: Db.Wrte) -> Int\ndo\n    1\nend f\n";
+    assert_eq!(codes(typo), vec!["E0202"]);
+    assert!(fixed(typo).0.contains("db: Db.Write"));
+    assert_eq!(codes("type Nope.Inner = Int\n"), vec!["E0202"]);
+    assert!(
+        codes(
+            "record Outer\n    x: Int\nend Outer\n\ntype Outer.Id = Int\n\nconst o: Outer.Id = 1\n"
+        )
+        .is_empty()
+    );
+    let deep = "use std.db.Db\n\nfn f(db: Db.Write.Deep) -> Int\ndo\n    1\nend f\n";
+    assert_eq!(codes(deep), vec!["E0202"]);
+}
+
+#[test]
+fn generic_impls_and_extern_methods_resolve() {
+    let src = "record Box<T>\n    item: T\nend Box\n\nimpl<T> Box<T>\n    extern fn get(self) -> T\n\n    fn get_or(self, fallback: T) -> T\n    do\n        fallback\n    end get_or\nend impl\n";
+    let report = check_source("main", src);
+    assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+}

@@ -100,12 +100,18 @@ impl Builder<'_> {
             DeclKind::Fn(f) => self.value(&f.sig.name, ItemKind::Fn, public, None),
             DeclKind::ExternFn(sig) => self.value(&sig.name, ItemKind::ExternFn, public, None),
             DeclKind::Const(c) => self.value(&c.name, ItemKind::Const, public, None),
-            DeclKind::TypeAlias(t) => {
-                self.ty(&t.name, ItemKind::TypeAlias, public, None);
-            }
-            DeclKind::ExternType(t) => {
-                self.ty(&t.name, ItemKind::ExternType, public, None);
-            }
+            DeclKind::TypeAlias(t) => match &t.owner {
+                Some(owner) => self.nested(owner, &t.name, ItemKind::TypeAlias, public),
+                None => {
+                    self.ty(&t.name, ItemKind::TypeAlias, public, None);
+                }
+            },
+            DeclKind::ExternType(t) => match &t.owner {
+                Some(owner) => self.nested(owner, &t.name, ItemKind::ExternType, public),
+                None => {
+                    self.ty(&t.name, ItemKind::ExternType, public, None);
+                }
+            },
             DeclKind::Record(r) => {
                 let id = self.items.item_id(&r.name.name);
                 let fields = self.fields(&id, &r.fields, public);
@@ -136,6 +142,27 @@ impl Builder<'_> {
             }
             DeclKind::Test(_) => {}
         }
+    }
+
+    /// `type Owner.Name`: stored in `types` under the key `Owner.Name`, which
+    /// no plain identifier can collide with.
+    fn nested(&mut self, owner: &Ident, name: &Ident, kind: ItemKind, public: bool) {
+        let key = nested_key(&owner.name, &name.name);
+        if self.items.types.contains_key(&key) {
+            self.duplicate(name);
+            return;
+        }
+        let id = sub_id(&self.items.item_id(&owner.name), &name.name);
+        self.def(id.clone(), name, kind.as_str(), public);
+        let item = Item {
+            id,
+            name: key.clone(),
+            module: self.items.name.clone(),
+            kind,
+            public,
+            fields: None,
+        };
+        self.items.types.insert(key, item);
     }
 
     fn variants(&mut self, e: &EnumDecl, public: bool) {
@@ -265,6 +292,11 @@ impl Builder<'_> {
             span: name.span,
         });
     }
+}
+
+/// Key of a nested type in `ModuleItems::types`.
+pub(crate) fn nested_key(owner: &str, name: &str) -> String {
+    format!("{owner}.{name}")
 }
 
 fn sub_id(owner: &DefId, name: &str) -> DefId {

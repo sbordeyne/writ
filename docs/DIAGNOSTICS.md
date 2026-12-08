@@ -41,8 +41,8 @@ Warnings do not fail `writ check` unless `--deny-warnings` is given.
 * `use a.b.Item` imports one item. `use a.b` imports the module as `b`, so its items are written `b.Item`.
   Importing an enum does not import its variants: write `Enum.Variant`. In a `match` pattern, an
   unqualified variant is also looked up among the variants of every enum in scope.
-* Members of values (`account.balance`, `items.len()`) depend on types and are checked in M2. So are the
-  segments after a type in a type path (`Db.Write`).
+* A nested type is written `Owner.Name` (`Db.Write`). Its owner must be declared in the same module.
+* Members of values (`account.balance`, `items.len()`) depend on types and are checked by the type checker.
 
 ## Resolution output
 

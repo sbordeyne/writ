@@ -2,7 +2,7 @@
 //! values, constructors, record fields, patterns and imports. Records the
 //! results in the side table and reports E0200-E0205, W0200 and W0201.
 
-use super::items::{Item, ItemKind, ModuleItems};
+use super::items::{Item, ItemKind, ModuleItems, nested_key};
 use super::scope::{self, Bound, Entry, ModuleScope, Origin, with_suggestion};
 use super::{DefId, Local, Reference, Resolution};
 use crate::ast::*;
@@ -404,7 +404,10 @@ impl<'a> Walker<'a> {
         match &decl.kind {
             DeclKind::Fn(f) => self.fn_sig(&f.sig, Some(&f.body)),
             DeclKind::ExternFn(sig) => self.fn_sig(sig, None),
-            DeclKind::ExternType(t) => self.generics_only(&t.generics, |_| {}),
+            DeclKind::ExternType(t) => {
+                self.nested_owner(t.owner.as_ref());
+                self.generics_only(&t.generics, |_| {});
+            }
             DeclKind::Record(r) => {
                 let id = self.me.item_id(&r.name.name);
                 self.generics_only(&r.generics, |w| {
@@ -427,7 +430,10 @@ impl<'a> Walker<'a> {
                     }
                 }
             }),
-            DeclKind::TypeAlias(t) => self.generics_only(&t.generics, |w| w.ty(&t.ty)),
+            DeclKind::TypeAlias(t) => {
+                self.nested_owner(t.owner.as_ref());
+                self.generics_only(&t.generics, |w| w.ty(&t.ty));
+            }
             DeclKind::Const(c) => {
                 self.ty(&c.ty);
                 self.expr(&c.value);
@@ -437,16 +443,47 @@ impl<'a> Walker<'a> {
                     w.fn_sig(m, None);
                 }
             }),
-            DeclKind::Impl(imp) => {
+            DeclKind::Impl(imp) => self.generics_only(&imp.generics, |w| {
                 if let Some(iface) = &imp.interface {
-                    self.ty(iface);
+                    w.ty(iface);
                 }
-                self.ty(&imp.target);
+                w.ty(&imp.target);
                 for m in &imp.methods {
-                    self.fn_sig(&m.decl.sig, Some(&m.decl.body));
+                    let body = (!m.external).then_some(&m.decl.body);
+                    w.fn_sig(&m.decl.sig, body);
                 }
-            }
+            }),
             DeclKind::Test(t) => self.block(&t.body),
+        }
+    }
+
+    /// The owner of a nested type must be a type of this module (D033).
+    fn nested_owner(&mut self, owner: Option<&Ident>) {
+        let Some(owner) = owner else {
+            return;
+        };
+        match self.me.types.get(&owner.name) {
+            Some(item) => self.reference(owner.span, &owner.name, &item.id),
+            None => {
+                let candidates = self
+                    .me
+                    .types
+                    .keys()
+                    .filter(|k| !k.contains('.'))
+                    .cloned()
+                    .collect();
+                let message = format!(
+                    "unknown type `{}`: a nested type's owner must be declared in the same module",
+                    owner.name
+                );
+                self.unknown(
+                    codes::UNKNOWN_TYPE,
+                    owner.span,
+                    message,
+                    &owner.name,
+                    candidates,
+                );
+            }
         }
     }
 
@@ -974,8 +1011,8 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Resolves the head of a type path. Segments after the type itself
-    /// (`Db.Write`) are members, checked with types in M2/M3.
+    /// Resolves a type path: module prefix, type, then at most one nested
+    /// type (`Db.Write`, D033).
     fn type_path(&mut self, path: &[Ident]) {
         let Some((module, start)) = self.module_prefix(path) else {
             return;
@@ -983,18 +1020,58 @@ impl<'a> Walker<'a> {
         let Some(head) = path.get(start) else {
             return;
         };
-        if let Some(m) = module {
-            self.module_member(m, head, codes::UNKNOWN_TYPE, true);
+        let item = match module {
+            Some(m) => match self.module_member(m, head, codes::UNKNOWN_TYPE, true) {
+                Res::Item(item) => Some(item),
+                _ => None,
+            },
+            None => self.plain_type(head),
+        };
+        let (Some(owner), Some(nested)) = (item, path.get(start + 1)) else {
             return;
+        };
+        let Some(module) = self.all.get(&owner.module) else {
+            return;
+        };
+        if let Some(found) = module.types.get(&nested_key(&owner.name, &nested.name)) {
+            self.reference(nested.span, &nested.name, &found.id);
+        } else if module.parse_ok {
+            let prefix = format!("{}.", owner.name);
+            let candidates = module
+                .types
+                .keys()
+                .filter_map(|k| k.strip_prefix(&prefix).map(String::from))
+                .collect();
+            let message = format!("type `{}` has no nested type `{}`", owner.name, nested.name);
+            self.unknown(
+                codes::UNKNOWN_TYPE,
+                nested.span,
+                message,
+                &nested.name,
+                candidates,
+            );
         }
+        if let Some(extra) = path.get(start + 2) {
+            let d = Diagnostic::error(
+                codes::UNKNOWN_TYPE,
+                extra.span,
+                "types nest one level only: `Owner.Name`",
+            );
+            self.diags.push(d);
+        }
+    }
+
+    /// A type named without a module prefix: a type parameter or a type in scope.
+    fn plain_type(&mut self, head: &Ident) -> Option<&'a Item> {
         if let Some(i) = self.local_type(&head.name) {
             self.use_local(i, head.span);
-            return;
+            return None;
         }
         match self.scope_type(&head.name) {
-            Some(entry) => {
-                self.bound(entry.bound, head.span, &head.name);
-            }
+            Some(entry) => match self.bound(entry.bound, head.span, &head.name) {
+                Res::Item(item) => Some(item),
+                _ => None,
+            },
             None => {
                 let candidates = self.type_candidates();
                 let message = format!("unknown type `{}`", head.name);
@@ -1005,6 +1082,7 @@ impl<'a> Walker<'a> {
                     &head.name,
                     candidates,
                 );
+                None
             }
         }
     }

@@ -134,6 +134,8 @@ pub enum Param {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ExternType {
+    /// `Db` in `extern type Db.Write`: the type this one is nested in.
+    pub owner: Option<Ident>,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub intent: Option<Intent>,
@@ -178,6 +180,8 @@ pub enum VariantPayload {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TypeAlias {
+    /// `Db` in `type Db.Error = ...`: the type this one is nested in.
+    pub owner: Option<Ident>,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub ty: Type,
@@ -202,6 +206,8 @@ pub struct InterfaceDecl {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ImplDecl {
+    /// `<T>` in `impl<T> List<T>`.
+    pub generics: Vec<GenericParam>,
     pub interface: Option<Type>,
     pub target: Type,
     pub methods: Vec<Method>,
@@ -210,6 +216,9 @@ pub struct ImplDecl {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Method {
     pub public: bool,
+    /// `extern fn` method: provided by the compiler or runtime; `decl.body` is empty.
+    #[serde(rename = "extern")]
+    pub external: bool,
     pub decl: FnDecl,
 }
 

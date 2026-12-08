@@ -326,3 +326,10 @@ fn interface_methods_need_an_intent() {
     assert_eq!(codes(src), vec!["E0107"]);
     assert!(codes("interface I\n    fn m(self) -> Int\n        intent \"M.\"\nend I\n").is_empty());
 }
+
+#[test]
+fn extern_methods_are_bodiless() {
+    let src = "impl A\n    extern fn m(self) -> Int\n    do\n        1\n    end m\nend impl\n";
+    assert_eq!(codes(src), vec!["E0110"]);
+    assert!(codes("impl<T> A<T>\n    extern fn m(self) -> T\nend impl\n").is_empty());
+}
