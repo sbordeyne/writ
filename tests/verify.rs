@@ -106,3 +106,36 @@ fn the_solver_proves_and_refutes() {
         assert_eq!(o.status, Status::Proved, "{} {}", o.kind, o.text);
     }
 }
+
+#[test]
+fn proved_obligations_skip_their_runtime_checks() {
+    use writ::program::{TestOptions, TestOutcome, run_tests_with};
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = format!(
+        "{ABS}\ntest \"abs\" do\n    assert abs(-3) == 3\nend test\n\ntest \"bad\" do\n    assert bad_abs(-3) == 3\nend test\n"
+    );
+    let file = SourceFile {
+        module: "main".to_string(),
+        path: "main.writ".to_string(),
+        src,
+    };
+    let options = TestOptions {
+        verified: true,
+        ..TestOptions::default()
+    };
+    let (_, run) = run_tests_with(vec![file], options);
+    let run = run.expect("no errors");
+    assert_eq!(
+        run.proved, 5,
+        "abs (2), half (1), quarter (2); bad_abs and careless are refuted"
+    );
+    assert_eq!(run.skipped_checks, 2, "abs's result refinement and ensures");
+    assert!(matches!(run.results[0].outcome, TestOutcome::Passed));
+    let TestOutcome::Failed { message, .. } = &run.results[1].outcome else {
+        panic!("bad_abs's unproved refinement still runs");
+    };
+    assert_eq!(message, "the result must satisfy `>= 0`, but it is -3");
+}

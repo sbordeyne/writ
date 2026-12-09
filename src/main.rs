@@ -8,7 +8,7 @@
 //! writ holes  <file|-> [--json]           list typed holes with their expected types
 //! writ caps   <file|-> [--json]           list the capabilities (effects) of each function
 //! writ verify <file|dir> [--json] [--smt]  prove contracts with an SMT solver (z3)
-//! writ test   <file|dir> [--json] [--allow-net] [--properties [--cases N] [--seed N]]
+//! writ test   <file|dir> [--json] [--allow-net] [--verified] [--properties [--cases N] [--seed N]]
 //!                                          run the tests, checking contracts at runtime;
 //!                                          --properties also calls every `pub fn` with
 //!                                          generated valid inputs
@@ -86,6 +86,7 @@ fn main() -> ExitCode {
     if command == "test" {
         let options = program::TestOptions {
             allow_net: flag("--allow-net"),
+            verified: flag("--verified"),
             properties: flag("--properties").then_some(program::PropertyOptions { cases, seed }),
         };
         return test_cmd(root, path, json, options);
@@ -322,6 +323,7 @@ fn test_cmd(root: Option<&str>, path: &str, json: bool, options: program::TestOp
         eprintln!("tests not run: fix the errors first");
         return ExitCode::from(1);
     };
+    let (proved, skipped_checks) = (results.proved, results.skipped_checks);
     let results: Vec<_> = results
         .into_iter()
         .filter(|r| only.as_ref().is_none_or(|p| *p == r.path))
@@ -368,10 +370,16 @@ fn test_cmd(root: Option<&str>, path: &str, json: bool, options: program::TestOp
     if json {
         println!(
             "{}",
-            json!({ "ok": failed == 0, "passed": passed, "failed": failed, "skipped": skipped, "tests": rows })
+            json!({
+                "ok": failed == 0, "passed": passed, "failed": failed, "skipped": skipped,
+                "proved_obligations": proved, "skipped_checks": skipped_checks, "tests": rows,
+            })
         );
     } else {
         println!("{passed} passed, {failed} failed, {skipped} skipped");
+        if options.verified {
+            println!("{proved} obligations proved; {skipped_checks} runtime checks skipped");
+        }
     }
     if failed > 0 {
         ExitCode::from(1)

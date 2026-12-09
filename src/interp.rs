@@ -11,7 +11,7 @@ use crate::resolve::DefId;
 use crate::span::Span;
 use crate::types::env::{Env, Item};
 use crate::types::ty::{self, Ty};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// Evaluation steps allowed per test before it is stopped as a likely infinite loop.
@@ -181,25 +181,52 @@ struct Callable<'a> {
     owner: String,
 }
 
-struct Interp<'e, 'a> {
+pub(crate) struct Interp<'e, 'a> {
     env: &'e Env<'a>,
     fuel: u64,
     depth: usize,
     methods: HashMap<(String, String), Callable<'a>>,
     consts: HashMap<DefId, Value<'a>>,
+    /// Obligations proved statically (module, span of the clause, result type
+    /// or call site): their runtime checks are skipped.
+    proven: &'e HashSet<(usize, Span)>,
+    /// Runtime checks skipped because they were proved.
+    pub(crate) skipped: usize,
+}
+
+impl<'e, 'a> Interp<'e, 'a> {
+    pub(crate) fn new(env: &'e Env<'a>, proven: &'e HashSet<(usize, Span)>) -> Self {
+        let mut interp = Interp {
+            env,
+            fuel: FUEL,
+            depth: 0,
+            methods: HashMap::new(),
+            consts: HashMap::new(),
+            proven,
+            skipped: 0,
+        };
+        interp.index_methods();
+        interp
+    }
+
+    /// True (and counted) if the obligation at `span` was proved.
+    fn proved(&mut self, module: usize, span: Span) -> bool {
+        let proved = self.proven.contains(&(module, span));
+        if proved {
+            self.skipped += 1;
+        }
+        proved
+    }
 }
 
 /// Runs every test of the `modules` given; each test gets fresh fakes for the
 /// capabilities it declares. `Net` is only given with `allow_net`.
-pub(crate) fn run_tests(env: &Env, modules: &[usize], allow_net: bool) -> Vec<TestOutcome> {
-    let mut interp = Interp {
-        env,
-        fuel: FUEL,
-        depth: 0,
-        methods: HashMap::new(),
-        consts: HashMap::new(),
-    };
-    interp.index_methods();
+pub(crate) fn run_tests(
+    interp: &mut Interp,
+    modules: &[usize],
+    allow_net: bool,
+) -> Vec<TestOutcome> {
+    let env = interp.env;
     let mut out = Vec::new();
     for &m in modules {
         for decl in &env.modules[m].ast.decls {
@@ -1137,6 +1164,7 @@ impl<'e, 'a> Interp<'e, 'a> {
                 }
             }
         }
+        let pre_proved = self.proved(caller, call_span);
         let mut positional = named.iter();
         for (label, v) in args {
             let slot = match label {
@@ -1146,11 +1174,13 @@ impl<'e, 'a> Interp<'e, 'a> {
             let Some((name, ty, _)) = slot else {
                 return fail("argument without a parameter", caller, call_span);
             };
-            self.refinement_of(&mut frame, ty, &v, &format!("`{}`", name.name))
-                .map_err(|e| self.blame_caller(e, caller, call_span))?;
+            if !pre_proved {
+                self.refinement_of(&mut frame, ty, &v, &format!("`{}`", name.name))
+                    .map_err(|e| self.blame_caller(e, caller, call_span))?;
+            }
             frame.locals.insert(format!("local:{}", name.span.lo), v);
         }
-        for r in &c.sig.requires {
+        for r in c.sig.requires.iter().filter(|_| !pre_proved) {
             if !self.truth(&mut frame, r)? {
                 let text = self.src(c.module, r.span);
                 return fail(
@@ -1176,11 +1206,16 @@ impl<'e, 'a> Interp<'e, 'a> {
         };
         self.depth -= 1;
         let ret = ret?;
-        if let Some(t) = &c.sig.ret {
+        if let Some(t) = &c.sig.ret
+            && !self.proved(c.module, t.span)
+        {
             self.refinement_of(&mut frame, t, &ret, "the result")?;
         }
         frame.result = Some(ret.clone());
         for e in &c.sig.ensures {
+            if self.proved(c.module, e.span) {
+                continue;
+            }
             if !self.truth(&mut frame, e)? {
                 let text = self.src(c.module, e.span);
                 return fail(
@@ -1585,19 +1620,12 @@ fn find_olds<'a>(env: &Env, m: usize, e: &'a Expr, out: &mut Vec<&'a Expr>) {
 /// shrinking) for which the call breaks a contract: its own `ensures` or result
 /// refinement, a callee's `requires`, an `assert`, an `unwrap`...
 pub(crate) fn run_properties(
-    env: &Env,
+    interp: &mut Interp,
     modules: &[usize],
     opts: PropertyOptions,
     allow_net: bool,
 ) -> Vec<TestOutcome> {
-    let mut interp = Interp {
-        env,
-        fuel: FUEL,
-        depth: 0,
-        methods: HashMap::new(),
-        consts: HashMap::new(),
-    };
-    interp.index_methods();
+    let env = interp.env;
     let mut rng = Rng(opts.seed | 1);
     let mut out = Vec::new();
     for &m in modules {

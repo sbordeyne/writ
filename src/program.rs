@@ -81,11 +81,55 @@ pub fn verify(files: Vec<SourceFile>) -> (Vec<FileReport>, Option<Vec<FileObliga
 }
 
 pub use crate::interp::PropertyOptions;
+use std::collections::HashSet;
+
+/// The results of a `writ test` run.
+pub struct TestRun {
+    pub results: Vec<TestResult>,
+    /// Obligations proved before running (with `verified`).
+    pub proved: usize,
+    /// Runtime checks skipped because their obligation was proved.
+    pub skipped_checks: usize,
+}
+
+impl IntoIterator for TestRun {
+    type Item = TestResult;
+    type IntoIter = std::vec::IntoIter<TestResult>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.results.into_iter()
+    }
+}
+
+/// Proves the obligations of `modules`; returns the proved ones as (module,
+/// span), the keys under which the interpreter skips their runtime checks.
+fn proven_obligations(
+    env: &crate::types::env::Env,
+    modules: &[usize],
+) -> HashSet<(usize, crate::span::Span)> {
+    let Some(solver) = crate::verify::solver() else {
+        return HashSet::new();
+    };
+    let mut out = HashSet::new();
+    for &m in modules {
+        let mut obligations = crate::verify::obligations(env, m);
+        crate::verify::solve(&mut obligations, &solver);
+        for o in obligations
+            .iter()
+            .filter(|o| o.status == crate::verify::Status::Proved)
+        {
+            out.insert((m, o.span));
+        }
+    }
+    out
+}
 
 /// What `writ test` runs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TestOptions {
     pub allow_net: bool,
+    /// Prove contracts first, and skip the runtime checks of proved ones.
+    pub verified: bool,
     /// Also test every public function with generated inputs.
     pub properties: Option<PropertyOptions>,
 }
@@ -123,14 +167,12 @@ pub enum TestOutcome {
 
 /// Checks `files`, then, if none of them has an error, runs their tests.
 /// Returns the reports and, when the tests ran, their results.
-pub fn run_tests(
-    files: Vec<SourceFile>,
-    allow_net: bool,
-) -> (Vec<FileReport>, Option<Vec<TestResult>>) {
+pub fn run_tests(files: Vec<SourceFile>, allow_net: bool) -> (Vec<FileReport>, Option<TestRun>) {
     run_tests_with(
         files,
         TestOptions {
             allow_net,
+            verified: false,
             properties: None,
         },
     )
@@ -140,7 +182,7 @@ pub fn run_tests(
 pub fn run_tests_with(
     files: Vec<SourceFile>,
     options: TestOptions,
-) -> (Vec<FileReport>, Option<Vec<TestResult>>) {
+) -> (Vec<FileReport>, Option<TestRun>) {
     let (reports, tests, _) = analyze(files, Some(options), false);
     (reports, tests)
 }
@@ -152,7 +194,7 @@ fn analyze(
     verify: bool,
 ) -> (
     Vec<FileReport>,
-    Option<Vec<TestResult>>,
+    Option<TestRun>,
     Option<Vec<FileObligations>>,
 ) {
     let user_count = files.len();
@@ -192,47 +234,62 @@ fn analyze(
             let env = crate::types::env::Env::build(&type_inputs);
             let modules: Vec<usize> = (0..user_count).collect();
             // Deep recursion in a test must hit the interpreter's depth limit, not the stack.
-            let outcomes = std::thread::scope(|scope| {
+            let proven = if options.verified {
+                proven_obligations(&env, &modules)
+            } else {
+                HashSet::new()
+            };
+            let (outcomes, skipped_checks) = std::thread::scope(|scope| {
                 std::thread::Builder::new()
                     .stack_size(1 << 29)
                     .spawn_scoped(scope, || {
-                        let tests = crate::interp::run_tests(&env, &modules, options.allow_net);
+                        let mut interp = crate::interp::Interp::new(&env, &proven);
+                        let tests =
+                            crate::interp::run_tests(&mut interp, &modules, options.allow_net);
                         let props = options.properties.map(|p| {
-                            crate::interp::run_properties(&env, &modules, p, options.allow_net)
+                            crate::interp::run_properties(
+                                &mut interp,
+                                &modules,
+                                p,
+                                options.allow_net,
+                            )
                         });
                         let tagged = tests.into_iter().map(|t| (TestKind::Test, t));
                         let props = props.into_iter().flatten().map(|t| (TestKind::Property, t));
-                        tagged.chain(props).collect::<Vec<_>>()
+                        (tagged.chain(props).collect::<Vec<_>>(), interp.skipped)
                     })
                     .expect("the test thread starts")
                     .join()
                     .expect("the interpreter does not panic")
             });
-            Some(
-                outcomes
-                    .into_iter()
-                    .map(|(kind, o)| TestResult {
-                        path: all[o.module].path.clone(),
-                        name: o.name,
-                        kind,
-                        cases: o.cases,
-                        outcome: match o.result {
-                            crate::interp::Outcome::Passed => TestOutcome::Passed,
-                            crate::interp::Outcome::Skipped(why) => TestOutcome::Skipped(why),
-                            crate::interp::Outcome::Failed {
-                                message,
-                                module,
-                                span,
-                            } => TestOutcome::Failed {
-                                message,
-                                path: all[module].path.clone(),
-                                src: all[module].src.clone(),
-                                span,
-                            },
+            let results = outcomes
+                .into_iter()
+                .map(|(kind, o)| TestResult {
+                    path: all[o.module].path.clone(),
+                    name: o.name,
+                    kind,
+                    cases: o.cases,
+                    outcome: match o.result {
+                        crate::interp::Outcome::Passed => TestOutcome::Passed,
+                        crate::interp::Outcome::Skipped(why) => TestOutcome::Skipped(why),
+                        crate::interp::Outcome::Failed {
+                            message,
+                            module,
+                            span,
+                        } => TestOutcome::Failed {
+                            message,
+                            path: all[module].path.clone(),
+                            src: all[module].src.clone(),
+                            span,
                         },
-                    })
-                    .collect(),
-            )
+                    },
+                })
+                .collect();
+            Some(TestRun {
+                results,
+                proved: proven.len(),
+                skipped_checks,
+            })
         }
         _ => None,
     };

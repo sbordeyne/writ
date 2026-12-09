@@ -190,3 +190,7 @@ Supported so far: `Int` and `Bool` parameters and results (aliases included), an
 is verified modularly: its result is assumed to satisfy the callee's `ensures` and result refinement, and
 the callee's preconditions become obligations under the branch conditions that lead to the call. This is
 how a recursive function such as `gcd` is proved.
+
+`writ test --verified` proves first, then skips at runtime every check whose obligation was proved (an
+`ensures`, a result refinement, or the preconditions at a call site), and reports how many it skipped.
+Checks that were not proved still run, so a test still fails on an unproved contract.
