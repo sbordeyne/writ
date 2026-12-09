@@ -190,22 +190,49 @@ flowchart LR
     z3 -->|sat| failed[failed + counterexample]
 ```
 
-Supported so far: `Int` and `Bool` values (aliases included), and bodies made of `let`, `var`, assignment,
-`if`, `match` on literals, `while`, `for` over a range, `return`, `assert`, arithmetic (`/` and `%` truncate,
-as at runtime), comparisons, logic, constants and calls. The body is executed symbolically:
+Supported so far:
 
-* A call is verified modularly: its result is assumed to satisfy the callee's `ensures` and result
-  refinement, and the callee's preconditions become obligations under the conditions that lead to the
-  call. This is how a recursive function such as `gcd` is proved.
+* values of type `Int`, `Bool`, records, enums (generic ones included), `List`, interfaces and extern types;
+* bodies made of `let`, `var`, assignment (to fields too), `if`, `match`, `while`, `for` over a range or a
+  list, `return`, `assert`, arithmetic (`/` and `%` truncate, as at runtime), comparisons, logic, constants,
+  calls and method calls;
+* functions and methods with `self`, with or without `var` parameters.
+
+The types come from the type checker. The body is executed symbolically:
+
+* A call is verified modularly: the callee's preconditions become obligations under the conditions that
+  lead to the call, and its `ensures` and result refinement are assumed where those preconditions hold. A
+  call that changes nothing is an uninterpreted function of its arguments, so `ledger.find(acct)` means the
+  same in `requires` and in the body. This is how a recursive function such as `gcd` is proved.
+* A `var` argument, or the receiver of a `var self` method, gets a fresh value after the call, described by
+  the callee's `ensures`; `old(e)` is `e` on entry.
 * A loop is cut at its `invariant` clauses. They must hold on entry and be preserved by one iteration from
   any state that satisfies them; after the loop, only the invariants and the negated condition are known.
-  A loop without invariants is still sound, but nothing is known about the variables it changes.
+  A loop without invariants is still sound, but nothing is known about the variables it changes. A
+  `return` inside a loop must establish the postconditions where it happens (`ensures (return in a loop)`).
 * An `assert` is an obligation, then a fact for the rest of the body.
 * Records and non-generic enums are SMT datatypes: field access, record literals, `with`, variant values and
   `match` with constructor patterns are supported. A parameter's records are assumed valid (field
   refinements and invariants hold); building a record or variant is an obligation (`record invariants`).
-  Counterexamples print as Writ values: `a = Account { balance: 0, limit: 7 }`, `s = Circle(-1)`.
-* Not yet: generic types (`List<T>`, `Option<T>`, `Result<T, E>`), methods, strings.
+  Counterexamples print as Writ values: `a = Account { balance: 0, limit: 7 }`, `s = Circle(-1)`,
+  `items = [2, 5]`.
+* A generic record or enum becomes one datatype per instantiation (`Option<Int>`), a `List` an SMT sequence.
+  The methods of `List`, `Option` and `Result` have their exact meaning (`len`, `at`, `push`, `first`,
+  `is_some`, `unwrap`, ...); `sorted` and `nonempty` are formulas over the list.
+* Interfaces and extern types are opaque: their values can be compared and passed to methods, whose results
+  are uninterpreted functions described by the methods' contracts.
+* Not yet: `String`, `Float`, capabilities, generic functions, closures, `break` and `continue`, and bodies of
+  `var self` methods.
+
+```mermaid
+flowchart LR
+    tc[type checker] -->|type of each expression| sorts
+    sorts{sort} -->|Int, Bool| prim[SMT Int, Bool]
+    sorts -->|record, enum| dt["datatype per instantiation (D_Option_Int)"]
+    sorts -->|List| seq[SMT sequence]
+    sorts -->|interface, extern| opaque[uninterpreted sort]
+    sorts -->|String, Float, capability| unsupported[not verified]
+```
 
 Results are cached in `.writ-cache/verify/`, next to the checked files, keyed by a hash of each obligation's
 SMT-LIB script. The script contains the function, the contracts of its callees and the types it uses, so any

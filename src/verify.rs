@@ -9,12 +9,14 @@
 //! flag and a return value, and a loop is cut at its invariants: they must hold
 //! on entry and be preserved by one iteration from any state that satisfies
 //! them; after the loop, only the invariants and the negated condition are
-//! known. Calls are verified modularly: a call's result is assumed to satisfy
-//! the callee's contract, and the callee's preconditions become obligations.
+//! known. Calls are verified modularly: the callee's preconditions become
+//! obligations, and its postconditions are assumed where they hold. A call
+//! that changes nothing is an uninterpreted function of its arguments.
 //!
 //! Values are `Int`, `Bool` (aliases included), records and enums (generic
 //! ones are declared once per instantiation, `Option<Int>` as `D_Option_Int`)
-//! and lists (SMT sequences). The expression types come from the type checker.
+//! and lists (SMT sequences); interfaces and extern types are uninterpreted
+//! sorts. The expression types come from the type checker.
 //! Supported: `let`, `var`, `var` parameters, assignment (fields included),
 //! `if`, `match`, `while`, `for` over a range or a list, `return` (inside loops
 //! too), `assert`, arithmetic, comparisons, logic, constants, calls, methods
