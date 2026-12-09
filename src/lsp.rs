@@ -1,7 +1,8 @@
 //! A Language Server Protocol server over stdio (M6, `writ lsp`), built on
 //! `writ query`: diagnostics on open and change, hover (type and definition),
 //! go to definition, find references, quick fixes (the diagnostics' fixes,
-//! one by one or all at once) and formatting. Messages are JSON-RPC with
+//! one by one or all at once) and formatting. On open and save, contracts are
+//! verified too: a refuted one is a W0500 warning with its counterexample. Messages are JSON-RPC with
 //! `Content-Length` framing; positions are converted to and from UTF-16 code
 //! units, as LSP counts them.
 //!
@@ -43,6 +44,8 @@ struct Server {
     generation: u64,
     /// The last check: the document, the generation it saw, the result.
     cache: std::cell::RefCell<Option<(String, u64, Checked)>>,
+    /// Refuted contracts of each document, from its last open or save.
+    refuted: HashMap<String, Vec<crate::Diagnostic>>,
 }
 
 impl Server {
@@ -59,7 +62,7 @@ impl Server {
                 self.root = params["rootUri"].as_str().and_then(uri_path);
                 Some(json!({
                     "capabilities": {
-                        "textDocumentSync": 1,
+                        "textDocumentSync": { "openClose": true, "change": 1, "save": true },
                         "hoverProvider": true,
                         "definitionProvider": true,
                         "referencesProvider": true,
@@ -75,6 +78,7 @@ impl Server {
                 let uri = doc["uri"].as_str().unwrap_or_default().to_string();
                 self.docs
                     .insert(uri.clone(), doc["text"].as_str().unwrap_or_default().into());
+                self.verify(&uri);
                 return vec![self.diagnostics(&uri)];
             }
             "textDocument/didChange" => {
@@ -89,11 +93,22 @@ impl Server {
                 {
                     self.docs.insert(uri.clone(), text.to_string());
                 }
+                // Their spans no longer match the text: verified again on save.
+                self.refuted.remove(&uri);
+                return vec![self.diagnostics(&uri)];
+            }
+            "textDocument/didSave" => {
+                let uri = params["textDocument"]["uri"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                self.verify(&uri);
                 return vec![self.diagnostics(&uri)];
             }
             "textDocument/didClose" => {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
                 self.docs.remove(uri);
+                self.refuted.remove(uri);
                 return vec![publish(uri, Vec::new())];
             }
             "textDocument/hover" => Some(self.at(params, |reports, file, offset| {
@@ -167,6 +182,36 @@ impl Server {
     }
 
     fn check_now(&self, uri: &str) -> Option<(Vec<FileReport>, usize)> {
+        let (files, module) = self.sources(uri)?;
+        let reports = program::check(files);
+        let index = reports
+            .iter()
+            .position(|r| r.module == module && !r.is_std)?;
+        Some((reports, index))
+    }
+
+    /// Verifies the program of a document, caching solver results under the
+    /// workspace root (or the document's directory).
+    fn verify(&mut self, uri: &str) {
+        let Some(path) = uri_path(uri) else {
+            return;
+        };
+        let Some((files, _)) = self.sources(uri) else {
+            return;
+        };
+        let base = match &self.root {
+            Some(root) if path.starts_with(root) => root.clone(),
+            _ => path.parent().map(Path::to_path_buf).unwrap_or_default(),
+        };
+        let cache = base.join(".writ-cache").join("verify");
+        let found = program::refuted(files, Some(&cache))
+            .and_then(|mut by_path| by_path.remove(&path.display().to_string()))
+            .unwrap_or_default();
+        self.refuted.insert(uri.to_string(), found);
+    }
+
+    /// The modules to check for a document, and the document's module name.
+    fn sources(&self, uri: &str) -> Option<(Vec<SourceFile>, String)> {
         let path = uri_path(uri)?;
         let text = self.docs.get(uri)?.clone();
         let display = path.display().to_string();
@@ -195,11 +240,7 @@ impl Server {
             path: display,
             src: text,
         });
-        let reports = program::check(files);
-        let index = reports
-            .iter()
-            .position(|r| r.module == module && !r.is_std)?;
-        Some((reports, index))
+        Some((files, module))
     }
 
     fn diagnostics(&self, uri: &str) -> Value {
@@ -208,9 +249,11 @@ impl Server {
         };
         let (reports, file) = (&checked.0, checked.1);
         let r = &reports[file];
+        let refuted = self.refuted.get(uri).into_iter().flatten();
         let found = r
             .diagnostics
             .iter()
+            .chain(refuted)
             .map(|d| lsp_diagnostic(&r.src, d))
             .collect();
         publish(uri, found)

@@ -102,6 +102,7 @@ effect it receives as a parameter: its signature lists every effect it can have.
 | `E0404` | error | A test-only method (`Net.stub`) called outside a `test` block | – |
 | `E0500` | error | A `for` over a list whose invariant mentions the loop variable (an item): loop over positions instead | – |
 | `W0400` | warning | A capability parameter that the function never uses. Not reported for methods of an interface `impl`, which keep the interface's parameters. | – |
+| `W0500` | warning | A contract the SMT solver refuted (`writ check --verify`, and `writ lsp` on open and save), with a counterexample; its runtime check still runs | – |
 
 Tests and `main` receive capabilities as parameters: `test "saves"(db: Db.Write) do` and
 `pub fn main(net: Net, fs: Fs) -> Result<Unit, Error>`. The runtime creates only what they ask for; the

@@ -611,3 +611,31 @@ fn capability_calls_are_verified_but_never_assumed_equal() {
         }
     }
 }
+
+#[test]
+fn refuted_contracts_are_warnings_with_a_counterexample() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_writ"))
+        .args(["check", "tests/fixtures/floats.writ", "--verify", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "a warning does not fail the check"
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let diagnostics = json["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "W0500");
+    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(
+            "`average` ensures `result >= a or result >= b` can fail, for example with a = "
+        ),
+        "{message}"
+    );
+}

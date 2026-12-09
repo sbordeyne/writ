@@ -1,9 +1,10 @@
 //! `writ` command-line front end.
 //!
 //! ```text
-//! writ check  <file|dir|-> [--json] [--deny-warnings]
+//! writ check  <file|dir|-> [--json] [--deny-warnings] [--verify]
 //!                                          report syntax and name-resolution diagnostics;
-//!                                          warnings fail only when denied
+//!                                          warnings fail only when denied; --verify adds a
+//!                                          warning for each contract the solver refutes
 //! writ parse  <file|-> [--json]           print the AST (and, with --json, the resolution)
 //! writ holes  <file|-> [--json]           list typed holes with their expected types
 //! writ caps   <file|-> [--json]           list the capabilities (effects) of each function
@@ -138,7 +139,7 @@ fn main() -> ExitCode {
     let json = flag("--json");
     let deny = flag("--deny-warnings");
     if command == "check" && Path::new(path).is_dir() {
-        return check_dir(path, json, deny);
+        return check_dir(path, json, deny, flag("--verify"));
     }
     if command == "verify" {
         return verify_cmd(root, path, json, flag("--smt"), flag("--no-cache"));
@@ -158,7 +159,7 @@ fn main() -> ExitCode {
         }
     };
     match command.as_str() {
-        "check" => check(&ctx, path, &src, json, deny),
+        "check" => check(&ctx, path, &src, json, deny, flag("--verify")),
         "parse" => parse_cmd(&ctx, path, &src, json, deny),
         "holes" => holes(&ctx, path, &src, json),
         "caps" => caps(&ctx, path, &src, json),
@@ -267,8 +268,19 @@ fn report_json(report: &FileReport, deny: bool) -> serde_json::Value {
     )
 }
 
-fn check(ctx: &Ctx, path: &str, src: &str, json: bool, deny: bool) -> ExitCode {
-    let report = check_file(ctx, path, src);
+fn check(ctx: &Ctx, path: &str, src: &str, json: bool, deny: bool, verify: bool) -> ExitCode {
+    let mut report = check_file(ctx, path, src);
+    if verify {
+        match test_files(ctx.root, path) {
+            Ok(files) if path != "-" => {
+                let cache = cache_root(ctx.root, path)
+                    .join(".writ-cache")
+                    .join("verify");
+                add_refuted(std::slice::from_mut(&mut report), files, &cache);
+            }
+            _ => eprintln!("note: `--verify` needs a file on disk"),
+        }
+    }
     if json {
         println!("{}", report_json(&report, deny));
     } else {
@@ -289,7 +301,7 @@ fn print_report(report: &FileReport, deny: bool) {
     }
 }
 
-fn check_dir(root: &str, json: bool, deny: bool) -> ExitCode {
+fn check_dir(root: &str, json: bool, deny: bool, verify: bool) -> ExitCode {
     let files = match program::load_dir(Path::new(root)) {
         Ok(files) => files,
         Err(e) => {
@@ -297,10 +309,14 @@ fn check_dir(root: &str, json: bool, deny: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let reports: Vec<FileReport> = program::check(files)
+    let mut reports: Vec<FileReport> = program::check(files.clone())
         .into_iter()
         .filter(|r| !r.is_std)
         .collect();
+    if verify {
+        let cache = Path::new(root).join(".writ-cache").join("verify");
+        add_refuted(&mut reports, files, &cache);
+    }
     let failed = reports.iter().any(|r| fails(&r.diagnostics, deny));
     if json {
         let files: Vec<_> = reports.iter().map(|r| report_json(r, deny)).collect();
@@ -314,6 +330,37 @@ fn check_dir(root: &str, json: bool, deny: bool) -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// `--verify`: adds a W0500 warning for each refuted contract, once the
+/// program has no errors.
+fn add_refuted(reports: &mut [FileReport], files: Vec<SourceFile>, cache: &Path) {
+    if reports.iter().any(|r| !r.is_ok()) {
+        return;
+    }
+    let Some(mut found) = program::refuted(files, Some(cache)) else {
+        eprintln!("note: `--verify` needs an SMT solver: install z3, or set WRIT_SMT");
+        return;
+    };
+    for r in reports {
+        if let Some(extra) = found.remove(&r.path) {
+            r.diagnostics.extend(extra);
+            r.diagnostics.sort_by_key(|d| d.span.lo);
+        }
+    }
+}
+
+/// Where `.writ-cache` lives for a path: the source root, the directory, or
+/// the file's directory.
+fn cache_root(root: Option<&str>, path: &str) -> std::path::PathBuf {
+    match root {
+        Some(root) => Path::new(root).to_path_buf(),
+        None if Path::new(path).is_dir() => Path::new(path).to_path_buf(),
+        None => Path::new(path)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
     }
 }
 
@@ -500,15 +547,7 @@ fn verify_cmd(
     };
     let mut failed = false;
     let mut rows = Vec::new();
-    let cache_root = match root {
-        Some(root) => Path::new(root).to_path_buf(),
-        None if Path::new(path).is_dir() => Path::new(path).to_path_buf(),
-        None => Path::new(path)
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default(),
-    };
-    let cache = (!no_cache).then(|| cache_root.join(".writ-cache").join("verify"));
+    let cache = (!no_cache).then(|| cache_root(root, path).join(".writ-cache").join("verify"));
     let (mut hits, mut total) = (0, 0);
     for f in &mut files {
         total += f

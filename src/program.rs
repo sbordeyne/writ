@@ -18,6 +18,7 @@ const STD: &[(&str, &str)] = &[
     ("std.sys", include_str!("../std/sys.writ")),
 ];
 
+#[derive(Clone, Debug)]
 pub struct SourceFile {
     /// Dotted module path, e.g. `bank.accounts`.
     pub module: String,
@@ -86,6 +87,27 @@ pub fn verify(files: Vec<SourceFile>) -> (Vec<FileReport>, Option<Vec<FileObliga
 
 pub use crate::interp::PropertyOptions;
 use std::collections::HashSet;
+
+/// Verifies `files` and returns the refuted obligations as W0500 warnings,
+/// by file path. `None` when there is no solver or the program has errors.
+pub fn refuted(
+    files: Vec<SourceFile>,
+    cache: Option<&Path>,
+) -> Option<std::collections::HashMap<String, Vec<Diagnostic>>> {
+    let solver = crate::verify::solver()?;
+    let (_, files) = verify(files);
+    let mut out = std::collections::HashMap::new();
+    for mut f in files? {
+        crate::verify::solve_cached(&mut f.obligations, &solver, cache);
+        let found: Vec<Diagnostic> = f
+            .obligations
+            .iter()
+            .filter_map(crate::verify::refutation)
+            .collect();
+        out.insert(f.path, found);
+    }
+    Some(out)
+}
 
 /// The results of a `writ test` run.
 pub struct TestRun {

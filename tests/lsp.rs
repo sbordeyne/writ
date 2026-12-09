@@ -155,3 +155,31 @@ fn quick_fixes_and_formatting() {
         "fn f(amount: Int) -> Int\ndo\n    amuont + 1\nend f\n"
     );
 }
+
+#[test]
+fn contracts_are_verified_on_open_and_save() {
+    if writ::verify::solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let path = std::fs::canonicalize("tests/fixtures/floats.writ").unwrap();
+    let uri = format!("file://{}", path.display());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let doc = json!({ "uri": uri });
+    let replies = session(&[
+        json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri, "text": text } } }),
+        json!({ "jsonrpc": "2.0", "method": "textDocument/didChange", "params": { "textDocument": doc, "contentChanges": [{ "text": text }] } }),
+        json!({ "jsonrpc": "2.0", "method": "textDocument/didSave", "params": { "textDocument": doc } }),
+    ]);
+    let codes = |i: usize| -> Vec<String> {
+        replies[i]["params"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["code"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(codes(0), ["W0500"], "refuted on open");
+    assert!(codes(1).is_empty(), "dropped while editing");
+    assert_eq!(codes(2), ["W0500"], "verified again on save");
+}

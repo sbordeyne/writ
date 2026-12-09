@@ -2573,6 +2573,26 @@ fn script(base: &(Vec<String>, Vec<String>), goal: &str) -> String {
     out
 }
 
+/// W0500 for an obligation the solver refuted: it can fail, as the
+/// counterexample shows. A warning, since the check still runs at runtime.
+pub fn refutation(o: &Obligation) -> Option<crate::Diagnostic> {
+    let Status::Failed { counterexample } = &o.status else {
+        return None;
+    };
+    let values: Vec<String> = counterexample
+        .iter()
+        .map(|(n, v)| format!("{n} = {v}"))
+        .collect();
+    let example = match values.is_empty() {
+        true => String::new(),
+        false => format!(", for example with {}", values.join(", ")),
+    };
+    let message = format!("`{}` {} `{}` can fail{example}", o.function, o.kind, o.text);
+    let d = crate::Diagnostic::warning(crate::diagnostic::codes::REFUTED, o.span, message)
+        .with_help("fix the body, or strengthen a `requires` or a loop invariant; until it is proved, the check runs at runtime");
+    Some(d)
+}
+
 /// The SMT solver to run: `$WRIT_SMT`, or `z3` on the `PATH`.
 pub fn solver() -> Option<String> {
     if let Ok(path) = std::env::var("WRIT_SMT") {
