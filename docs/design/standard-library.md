@@ -1,7 +1,7 @@
 # Design: the standard library
 
-Status: **accepted** (Simon answered Q23–Q40 in Iteration 15). Nothing here is implemented yet, except the modules already in
-`std/` (`prelude`, `collections`, `sys`, `db`, `money`). Questions are at the end (Q23–Q40). They continue
+Status: **accepted** (Simon answered Q23–Q40 in Iteration 15). The package-survey additions are a proposal (Q48–Q54). Nothing here is implemented yet, except the modules already in
+`std/` (`prelude`, `collections`, `sys`, `db`, `money`). Questions are at the end (Q23–Q40, then Q48–Q54; Q41–Q47 are in the algorithms document). They continue
 the numbering of `docs/design/codegen.md`.
 
 ## Why this document
@@ -30,19 +30,22 @@ who reads `std.http` once does not re-learn the routing library of every project
    * Every failure is a `Result`.
    * Contracts and refinements are part of each API.
 6. **No third-party packages needed** for anything in this document.
+7. **Everything people install anyway.** The capabilities of the most-downloaded packages on PyPI, crates.io,
+   npm and Go (see [Coverage against popular packages](#coverage-against-popular-packages)), and the
+   common algorithms ([`standard-library-algorithms.md`](standard-library-algorithms.md)).
 
 ## Non-goals
 
 | Not in `std` | Why |
 |---|---|
-| GUI toolkits, games, graphics, audio | Large, fast-moving and platform-specific. Python's `tkinter` is the counter-example. |
-| Numerical arrays, data frames, machine learning | A domain library with its own design; `std.math` and `std.stats` cover scalars and lists. |
-| Cloud provider SDKs, Kafka, Redis, GraphQL, ORMs | Vendor protocols that change often. `std.http`, `std.sql` and `std.proto` are the building blocks. |
+| GUI toolkits, game engines, 3D rendering | Large, fast-moving and platform-specific. Python's `tkinter` is the counter-example. Terminal UIs are in (`std.term`). |
+| Deep learning (GPU tensors, automatic differentiation) | A framework of its own (algorithms Q44). Classic machine learning, arrays and small networks are in (`std.ml`, `std.array`). |
+| Vendor SDKs: cloud provider APIs beyond S3-compatible storage, LLM APIs, payment and messaging services | Vendor APIs that change often. `std.http`, `std.data` and `std.jose` make a client a few lines (Q50). |
+| ORMs | Typed rows, a query builder and migrations cover the need without hiding SQL (Q53). |
 | A web framework beyond router, middleware and templates | Go shows that `net/http` + a router is enough; frameworks belong to packages. |
 | Arbitrary object serialization (Python's `pickle`) | Unsafe, and unneeded with the shared data model (see Data formats). |
 | `async`/`await` | Writ has no function colouring; effects may suspend inside the runtime (see Concurrency). |
-| HTTP/3, FTP, IMAP, Telnet, XML-RPC | Rare or obsolete. |
-| Markdown, image codecs | Candidates for later (P3), not needed for a service. |
+| FTP, IMAP, Telnet, XML-RPC | Rare or obsolete. HTTP/3 is P3. |
 
 ## Principles
 
@@ -110,6 +113,8 @@ flowchart TB
         collections[collections: Map Set SortedMap Deque Heap]
         bytes[bytes + binary]
         time[time: Instant Duration Date DateTime Zone]
+        algo[algorithms: sort, graph, text, numeric, ml... see standard-library-algorithms.md]
+        resilience[resilience + cache]
     end
     subgraph data[Data formats: pure]
         model[data: Data tree, ToData / FromData]
@@ -132,6 +137,10 @@ flowchart TB
         sql[sql: SQLite]
         log[log]
         tasks[tasks: concurrency]
+        term[term: colours, tables, progress, prompts]
+        config[config: .env, env, layered files]
+        obs[metrics + trace]
+        clients[redis, queue, objectstore, oauth]
     end
     model --> json & yaml & toml & ini & csv & xml & proto
     http --> json & encoding
@@ -162,7 +171,7 @@ service, P1 for parity with Python's everyday modules, P2 for the rest of the co
 | `std.hash` | Non-cryptographic hashes: CRC-32, FNV, xxHash | `zlib.crc32` | `hash/*` | no | P1 |
 | `std.time` | Instants, durations, dates, time zones, formatting, calendars | `datetime`, `time`, `zoneinfo`, `calendar` | `time` | `Clock` for "now" | P0 |
 | `std.random` | Secure randomness (`Random`) and seeded generators (`Rng`) | `random`, `secrets` | `math/rand`, `crypto/rand` | `Random` | P0 (exists in part) |
-| `std.uuid` | Generate, parse and format UUIDs (v4, v7) | `uuid` | – | `Random`, `Clock` to generate | P1 |
+| `std.id` | UUID (v4, v7; parse any), ULID, nanoid, xid, Snowflake | `uuid` | – | `Random`, `Clock` to generate | P1 |
 | `std.data` | The shared data model: `Data` tree, `ToData`, `FromData` | – | `encoding` interfaces | no | P0 |
 | `std.json` | JSON (RFC 8259) | `json` | `encoding/json` | no | P0 |
 | `std.yaml` | YAML 1.2 (safe subset), editing that keeps comments | – | – | no | P1 |
@@ -173,13 +182,13 @@ service, P1 for parity with Python's everyday modules, P2 for the rest of the co
 | `std.cbor` | One compact binary format (CBOR, RFC 8949) | – | – | no | P2 (Q36) |
 | `std.proto` | Protocol Buffers wire format and `.proto` code generation | – | `google.golang.org/protobuf` | no | P1 |
 | `std.template` | Text and HTML templates with automatic escaping | `string.Template` | `text/template`, `html/template` | no | P1 |
-| `std.html` | Escaping; a tolerant HTML parser | `html`, `html.parser` | `html` | no | P1 / P2 |
+| `std.html` | Escaping and entities; an HTML5 parser that follows the specification, CSS selectors, an allowlist sanitizer | `html`, `html.parser` | `html` | no | P1 |
 | `std.diff` | Line and sequence diffs, unified format | `difflib` | – | no | P1 |
-| `std.semver` | Semantic version parsing and comparison | – | `x/mod/semver` | no | P2 |
+| `std.semver` | Semantic versions: parse, compare, ranges (`^1.2`, `>=1 <2`); PEP 440 and Cargo dialects | – | `x/mod/semver` | no | P1 |
 | `std.glob` | Glob patterns and filename matching | `glob`, `fnmatch` | `path/filepath.Match` | no (matching) | P1 |
 | `std.path` | Path joining, normalizing, splitting | `os.path`, `pathlib` | `path/filepath` | no | P0 |
 | `std.fs` | Files and directories | `os`, `shutil`, `tempfile`, `pathlib` | `os`, `io/fs` | `Fs`, `Fs.Read` | P0 (exists in part) |
-| `std.compress` | gzip, deflate, zlib, zstd; bz2 and xz to read | `gzip`, `zlib`, `bz2`, `lzma` | `compress/*` | no | P1 / P2 |
+| `std.compress` | gzip, deflate, zlib, zstd, brotli, xz/LZMA, bzip2, LZ4, Snappy; both directions | `gzip`, `zlib`, `bz2`, `lzma` | `compress/*` | no | P0 (gzip, zstd) / P1 |
 | `std.archive` | zip and tar | `zipfile`, `tarfile` | `archive/*` | no (bytes in, bytes out) | P1 |
 | `std.console` | Standard input and output, terminal colours, prompts | `print`, `input`, `getpass` | `fmt`, `os.Stdin` | `Console` | P0 |
 | `std.env` | Arguments, environment variables, exit codes | `sys.argv`, `os.environ` | `os.Args`, `os.Getenv` | `Env` | P0 |
@@ -191,7 +200,7 @@ service, P1 for parity with Python's everyday modules, P2 for the rest of the co
 | `std.url` | URL parsing (WHATWG), building, query strings | `urllib.parse` | `net/url` | no | P0 |
 | `std.mime` | Media types, multipart bodies, form encoding | `mimetypes`, `email.mime` | `mime`, `mime/multipart` | no | P1 |
 | `std.http` | HTTP/1.1 and HTTP/2 client and server, router, middleware, cookies | `urllib.request`, `http.server`, `http.cookies` | `net/http` | `Net`, `Net.Listen` | P0 |
-| `std.websocket` | WebSocket client and server | – | `x/net/websocket` | `Net`, `Net.Listen` | P2 |
+| `std.websocket` | WebSocket client and server; Server-Sent Events | – | `x/net/websocket` | `Net`, `Net.Listen` | P1 |
 | `std.tls` | Certificates, TLS configuration | `ssl` | `crypto/tls`, `crypto/x509` | `Fs.Read` to load | P1 |
 | `std.crypto` | Hashes, HMAC, AEAD, signatures, key exchange, password hashing | `hashlib`, `hmac`, `secrets` | `crypto/*` | `Random` for keys | P1 |
 | `std.grpc` | gRPC server and client over HTTP/2 | – | `google.golang.org/grpc` | `Net`, `Net.Listen` | P2 |
@@ -199,7 +208,27 @@ service, P1 for parity with Python's everyday modules, P2 for the rest of the co
 | `std.db` | Typed key-value tables | `shelve`, `dbm` | – | `Db.Read`, `Db.Write` | exists (D081) |
 | `std.sql` | SQLite, embedded; PostgreSQL client later | `sqlite3` | `database/sql` | `Sql.Read`, `Sql.Write` | P1 (SQLite) / P2 (Postgres) |
 | `std.testing` | Assertions with diffs, golden files, generators, HTTP test client | `unittest`, `doctest` | `testing`, `httptest` | test fakes | P0 |
-| `std.metrics` | Counters, gauges, histograms; Prometheus text format | – | `expvar` | `Metrics` | P2 |
+| `std.metrics` | Counters, gauges, histograms with labels; Prometheus exposition; OTLP export | – | `expvar` | `Metrics` | P1 |
+| `std.trace` | OpenTelemetry tracing: spans, W3C trace context propagation, OTLP export | – | – | `Trace` | P1 |
+| `std.term` | Terminal output: colours with `NO_COLOR` and TTY detection, ANSI-aware width, wrap and strip, tables, boxes, spinners, progress bars, prompts (select, confirm, password), raw mode | `curses` (partly) | `x/term` | `Console` | P1 (full-screen TUI P3) |
+| `std.config` | `.env` files, environment into a typed record, layered configuration (defaults < file < env < flags), JSONC and JSON5, per-OS app directories, reload on change | – | – | `Env`, `Fs.Read` | P1 |
+| `std.schema` | JSON Schema validation and export from records; format checks (email, URL, hostname, IP, UUID) as refinement predicates | – | – | no | P1 |
+| `std.resilience` | Retry with backoff and jitter, rate limiting, circuit breaker, bulkhead ([algorithms](standard-library-algorithms.md#resilience-stdresilience)) | – | – | `Clock` to wait | P0 |
+| `std.cache` | LRU, TTL, LFU caches, `memo`, single-flight ([algorithms](standard-library-algorithms.md#data-structures-stdcollections-stdsketch-stdspatial-stdcache)) | `functools.lru_cache` | – | `Clock` for TTL | P0 |
+| `std.markdown` | CommonMark and GitHub-flavoured Markdown to HTML, with an AST | – | – | no | P1 |
+| `std.jose` | JWT, JWS, JWE, JWK and JWKS; PASETO | – | – | no (`Net` to fetch JWKS) | P1 |
+| `std.oauth` | OAuth 2.0 client flows (authorization code with PKCE, client credentials, device), OIDC discovery and ID tokens | – | `x/oauth2` | `Net` | P2 |
+| `std.i18n` | CLDR plural rules, ICU MessageFormat, locale formatting of numbers, dates and currencies, language tags | `gettext`, `locale` | `x/text/message` | no | P2 |
+| `std.graphql` | GraphQL parser, schema, execution and HTTP server | – | – | no (server: `Net.Listen`) | P2 (Q51) |
+| `std.msgpack` | MessagePack | – | – | no | P2 (Q48) |
+| `std.redis` | Redis client (RESP 3) | – | – | `Net` | P2 (Q49) |
+| `std.queue` | Message queue clients: AMQP 0-9-1, MQTT 5, NATS; Kafka later | – | – | `Net` | P2 / P3 (Q49) |
+| `std.objectstore` | S3-compatible object storage (AWS S3, Google Cloud Storage interop, Cloudflare R2, MinIO), SigV4 signing | – | – | `Net` | P2 (Q50) |
+| `std.xlsx` | Read and write spreadsheets | – | – | no | P2 (Q52) |
+| `std.pdf` | Generate simple documents; extract text | – | – | no | P3 (Q52) |
+| `std.system` | CPU, memory, disk and network statistics; process list | – | `runtime` (partly) | `System` | P2 |
+| `std.ssh` | SSH client: commands, SFTP | – | `x/crypto/ssh` | `Net` | P3 |
+| `std.image`, `std.array`, `std.graph`, `std.ml` and the other algorithm modules | See [`standard-library-algorithms.md`](standard-library-algorithms.md) | `heapq`, `bisect`, `difflib` | `sort`, `container/*` | no | P0–P3 |
 
 ### Coverage against Python and Go
 
@@ -232,6 +261,136 @@ service, P1 for parity with Python's everyday modules, P2 for the rest of the co
 
 Go's `net/http`, `crypto/tls`, `encoding/*`, `html/template`, `log/slog`, `context` and `testing/httptest`
 map to `http`, `tls`, `data` + formats, `template`, `log`, `tasks` and `testing`.
+
+## Coverage against popular packages
+
+The test of "batteries included" is what people install anyway. In Iteration 15 we took the most-used
+packages of four ecosystems, dropped build tooling, polyfills and internals, and checked each remaining
+capability against this design:
+
+* **PyPI:** top 100 by downloads over 30 days (hugovk's top-pypi-packages, December 2026), plus ranks 101 to 300.
+* **crates.io:** top 100 by all-time and by recent downloads, plus ranks 101 to 300.
+* **npm:** top 100 by weekly downloads (from `npm-high-impact`, counts from the npm API), plus about 230
+  libraries that applications import directly.
+* **Go:** top 100 modules by "imported by" on pkg.go.dev (test libraries corrected with GitHub dependents,
+  since pkg.go.dev does not count test imports).
+
+```mermaid
+flowchart LR
+    pkgs[top packages: PyPI, crates.io, npm, Go] --> drop[drop tooling, polyfills, internals]
+    drop --> caps[about 45 capability categories]
+    caps --> have[already in this design]
+    caps --> added[added below: 20 modules or extensions]
+    caps --> out[deliberately out: vendor SDKs, ORMs, deep learning]
+```
+
+### What people install, and where it lives in Writ
+
+| Capability | Most-used packages | Writ | Tier |
+|---|---|---|---|
+| HTTP client: pooling, timeouts, retries, JSON, multipart, proxies from env, cookie jar | requests, httpx, urllib3 · reqwest, hyper · undici, axios, got · resty, retryablehttp | `std.http` client, `std.resilience` | P0 |
+| HTTP server, routing, middleware (CORS, compression, sessions, body parsing, errors with a status) | fastapi, starlette, flask, uvicorn · axum, tower · express, hono, fastify, cors, helmet · gin, echo, chi, gorilla/mux, rs/cors, gorilla/sessions | `std.http` server | P0 |
+| HTTP helpers: cookies, nested query strings, content negotiation, MIME types, status texts | multidict, python-multipart · http, mime · cookie, qs, negotiator, mime-types, statuses | `std.http`, `std.mime`, `std.url` | P0 |
+| WebSocket, Server-Sent Events | websockets · tungstenite · ws, socket.io · gorilla/websocket | `std.websocket` | P1 |
+| gRPC, protobuf | grpcio, protobuf · prost, tonic · @grpc/grpc-js, protobufjs · grpc, protobuf, grpc-gateway | `std.proto`, `std.grpc` | P1 / P2 |
+| GraphQL | graphql · gqlgen, gqlparser | `std.graphql` | P2 |
+| URL, IDNA, public suffix list | idna, yarl · url, idna · whatwg-url, tr46 · x/net/idna, publicsuffix | `std.url` | P0 |
+| TLS, certificates, system trust store | certifi, truststore · rustls, webpki-roots | `std.tls` | P1 |
+| JSON, YAML (with comments), TOML (editing), JSONC/JSON5, JSON path queries | pyyaml, tomlkit, jmespath · serde_json, toml_edit · js-yaml, yaml, json5, strip-json-comments · yaml.v3, BurntSushi/toml, gjson | `std.json`, `std.yaml`, `std.toml`, `std.config`, `Data.query` | P0 / P1 |
+| msgpack, CBOR | msgpack · msgpackr · vmihailenco/msgpack | `std.msgpack`, `std.cbor` | P2 |
+| Typed models, validation, JSON Schema | pydantic, attrs, jsonschema · serde, schemars · zod, ajv, typebox, joi · go-playground/validator | records with refinements, `std.data`, `std.schema` | P0 / P1 |
+| Configuration: `.env`, env to typed record, layering, app directories | python-dotenv, pydantic-settings, platformdirs · dotenv · viper, godotenv, envconfig | `std.config` | P1 |
+| CLI parsing | click, typer · clap · commander, yargs · cobra, pflag, urfave/cli | `std.cli` | P1 |
+| Terminal output: colours, width, tables, spinners, progress bars, prompts | rich, tqdm, colorama · anstyle, unicode-width · chalk, string-width, ora, inquirer, cli-table3 · fatih/color, lipgloss, tablewriter, promptui | `std.term` | P1 |
+| Full-screen terminal UI | prompt-toolkit · ratatui · ink · bubbletea | `std.term` | P3 |
+| Logging: structured, JSON, levels from env, rotation | structlog · log, tracing, env_logger · debug, pino, winston · logrus, zap, zerolog, lumberjack | `std.log` | P0 |
+| Metrics and tracing | prometheus-client, opentelemetry · tracing · prom-client, @opentelemetry/api · client_golang, otel | `std.metrics`, `std.trace` | P1 |
+| Errors with context, combined errors | – · anyhow, thiserror · http-errors · pkg/errors, multierror | `Result.context(...)`, error enums, `Error.all(list)` in the prelude | P0 |
+| Dates: time zones, ISO 8601, lenient parsing, month arithmetic, `"2h"` durations, relative time, cron | dateutil, pytz, tzdata · chrono, time · date-fns, dayjs, luxon, ms, cron-parser · robfig/cron, go-humanize | `std.time` (`Duration.parse`, `Date.parse_lenient`, `Cron`, `Rrule`), `Text.relative_time` | P0 / P1 |
+| IDs | uuid · uuid · uuid, nanoid · google/uuid, rs/xid, ulid | `std.id` | P1 |
+| Versions | packaging · semver · semver · Masterminds/semver, go-version | `std.semver` | P1 |
+| Globs, gitignore, file walking | pathspec · glob, walkdir · minimatch, picomatch, ignore, fast-glob · doublestar | `std.glob` (braces, negation, `**`, gitignore rules), `fs.walk` | P0 |
+| File system helpers: temp files, atomic write, copy tree, find upward, locks, watching | filelock, watchfiles · tempfile · fs-extra, find-up, chokidar · fsnotify | `std.fs` (`temp`, `write_atomic`, `copy_tree`, `find_up`, `lock`, `watch`) | P0 / P2 (watch) |
+| Subprocesses, `which`, shell quoting, open a URL | – · shlex · execa, cross-spawn, which, open | `std.process` (`which`, `Shell.split`, `Shell.quote`, `open`) | P1 |
+| Concurrency: task groups, limits, semaphores, single-flight, channels | anyio · tokio, futures, rayon · p-limit, p-map, p-queue · x/sync (errgroup, semaphore, singleflight) | `std.tasks` | P1 |
+| Retries, backoff, rate limits, circuit breakers | tenacity, backoff · tower · p-retry, bottleneck · cenkalti/backoff, x/time/rate, gobreaker | `std.resilience` | P0 |
+| Caches with TTL and size limits, debounce, throttle, once | cachetools · hashlink · lru-cache, onetime · golang-lru, go-cache, ristretto | `std.cache`, `std.tasks` | P0 |
+| Collections and functional helpers | more-itertools, sortedcontainers · itertools, indexmap · lodash, immer, deepmerge · samber/lo, go-cmp | `List` methods, `std.collections`; deep equality is `==` and values are immutable, so clone and immer are not needed | P0 |
+| Text: case conversion, slugify, pluralize, humanize, regex escape, display width | – · heck · camelcase, slugify, string-width · strcase, go-humanize, go-runewidth | `std.text` | P0 |
+| Fuzzy matching, string similarity | rapidfuzz · strsim | `std.text.distance`, `std.text.fuzzy` | P0 / P1 |
+| Charsets: detection and legacy encodings | charset-normalizer, chardet · encoding_rs · iconv-lite · x/text | `std.encoding.Charset` | P1 |
+| Unicode: normalization, graphemes, width | – · unicode-segmentation, unicode-normalization · emoji-regex · x/text | `std.unicode` | P0 |
+| Crypto: AEAD, signatures, password hashing, JWT, OAuth | cryptography, pyjwt, bcrypt, authlib · sha2, ring, rustls · jose, jsonwebtoken, bcryptjs, node-forge · x/crypto, golang-jwt, x/oauth2 | `std.crypto`, `std.jose`, `std.oauth` | P1 / P2 |
+| Fast non-cryptographic hashes, checksums | xxhash, google-crc32c · crc32fast, rustc-hash · – · xxhash | `std.hash` | P1 |
+| Compression and archives | zstandard, brotli · flate2, zstd · pako, fflate, tar, archiver, jszip · klauspost/compress, snappy, brotli | `std.compress`, `std.archive` | P0 / P1 |
+| Decimals and big numbers | – · num-bigint · decimal.js, bignumber.js · shopspring/decimal | `Int` (unbounded), `std.decimal` | P0 / P1 |
+| Arrays, scientific computing, data frames | numpy, scipy, pandas, pyarrow · ndarray, polars | `std.array`, `std.linalg`, `std.numeric`, `std.stats`, `std.frame` | P2 / P3 (algorithms Q43) |
+| Images, QR codes | pillow · image · sharp, qrcode · imaging | `std.image` | P2 (algorithms Q45) |
+| Spreadsheets, PDF | openpyxl, xlsxwriter, pypdf, reportlab · exceljs, pdfkit · excelize, gofpdf | `std.xlsx`, `std.pdf` | P2 / P3 (Q52) |
+| Markdown, syntax highlighting | markdown-it-py, pygments · pulldown-cmark · marked, markdown-it · goldmark | `std.markdown`; highlighting P3 | P1 |
+| Templates | jinja2, markupsafe · tera, askama · ejs, handlebars · sprig, templ | `std.template` (inheritance, blocks, filters, auto-escaping) | P1 |
+| HTML: parsing, selectors, sanitizing | beautifulsoup4, lxml · scraper · parse5, cheerio, jsdom, dompurify · goquery, bluemonday | `std.html` | P1 |
+| SQL: drivers, row mapping, query builder, migrations | sqlalchemy, psycopg, asyncpg · sqlx, diesel · pg, mysql2, drizzle-orm, prisma · pq, pgx, mysql, gorm, sqlx, golang-migrate | `std.sql` (SQLite engine, Postgres and MySQL clients, typed rows, `Sql.Query` builder, migrations) | P1 / P2 (Q49, Q53) |
+| Embedded key-value store | – · sled · – · bbolt, goleveldb | `std.db` (D081), on a B+tree file store | P2 |
+| Redis, message queues | redis · redis · ioredis, bullmq, amqplib, kafkajs · go-redis, amqp091, nats.go, kafka-go | `std.redis`, `std.queue` | P2 / P3 (Q49) |
+| Object storage, cloud | boto3, fsspec · aws-sdk · @aws-sdk · aws-sdk-go, minio-go | `std.objectstore` (S3-compatible); other vendor SDKs out | P2 (Q50) |
+| Email: build and send | – · lettre · nodemailer · gomail | `std.mail` | P2 |
+| i18n: plural rules, ICU messages, locale formatting | babel · fluent · i18next, intl-messageformat · go-i18n | `std.i18n` | P2 |
+| DNS, sockets, proxies (HTTP, SOCKS) | dnspython · socket2, mio · https-proxy-agent · miekg/dns, x/net/proxy | `std.net` | P1 / P2 |
+| System statistics | psutil · sysinfo · – · gopsutil | `std.system` | P2 |
+| SSH | paramiko · ssh2 · ssh2 · x/crypto/ssh | `std.ssh` | P3 |
+| Testing: assertions with diffs, snapshots, fake data, HTTP mocks, property tests | pytest, hypothesis · insta, proptest · jest, msw, nock, chai · testify, gomock, go-cmp | `std.testing`, `writ test --properties`, capability fakes (no mocking library needed) | P0 / P2 (fake data) |
+| Event emitters | – · – · eventemitter3 · – | Not needed: functions and `std.tasks` channels | – |
+
+### What the survey changed
+
+* **Raised to P0 or P1:** `std.resilience` and `std.cache` (top 10 on npm, and missing from both Python and
+  Go), `std.term`, `std.config`, `std.schema`, `std.markdown`, `std.websocket`, `std.metrics` and
+  `std.trace`, `std.semver`, `std.html` with selectors and a sanitizer, brotli, LZ4 and the rest of
+  `std.compress`.
+* **New modules:** `std.term`, `std.config`, `std.schema`, `std.resilience`, `std.cache`, `std.markdown`,
+  `std.jose`, `std.oauth`, `std.i18n`, `std.trace`, `std.id`, `std.graphql`, `std.msgpack`, `std.redis`,
+  `std.queue`, `std.objectstore`, `std.xlsx`, `std.pdf`, `std.system`, `std.ssh`, and the algorithm modules.
+* **Out of the non-goals:** arrays, images, Markdown, GraphQL and Redis are now in `std`; vendor SDKs,
+  ORMs and deep learning stay out.
+* **Not needed in Writ** because the language already does it: deep equality and cloning (structural `==`,
+  immutable values), mocking libraries (capabilities have fakes, interfaces can be implemented in a test),
+  `immer` (immutable updates are the default), error-wrapping libraries (`Result` with `context`), event
+  emitters, `once_cell`, polyfills.
+
+### Sketches of the new modules
+
+```writ
+pub fn main(console: Console, env: Env, fs: Fs.Read) -> Result<Unit, Config.Error>
+    intent "Load settings from defaults, config.toml, .env and the environment, in that order."
+do
+    let settings: Settings = Config.load(
+        env: env,
+        fs: fs,
+        sources: [Config.file("config.toml"), Config.dotenv(".env"), Config.env(prefix: "APP_")],
+    )?
+    console.print(Term.green("listening on port ") + settings.port.to_string())
+    Ok(Unit)
+end main
+```
+
+```writ
+pub record Signup
+    intent "A sign-up form, validated by its refinements; `Schema.of` exports it as JSON Schema."
+    email: String where valid_email
+    age: Int where 13..150
+    website: Option<String where valid_url>
+end Signup
+```
+
+`std.term` writes styled text through `Console`, so a test sees the plain text and the styles separately.
+It turns colour off when the output is not a terminal or `NO_COLOR` is set. `Term.progress(total)` returns
+a bar value that `console.update(bar.advance(n))` redraws in place. Prompts (`Term.select`,
+`Term.confirm`, `Term.password`) read through `Console`, and their test fake answers from
+`console.feed(...)`.
+
+`std.trace` and `std.metrics` are capabilities. `std.http` and `std.grpc` record spans and request
+metrics on their own when given them, and propagate W3C trace context headers.
 
 ## Capabilities
 
@@ -1404,13 +1563,14 @@ flowchart LR
 
 | Step | Iterations (estimate) | Tier | Contents | Depends on |
 |---|---|---|---|---|
-| S1 | 16 | P0 | `Console`, `Env` + exit codes, `std.text`, `std.math`, `Bytes`, `std.encoding`, `Int`/`Float` methods; reorganise `std.sys` (Q31) | – |
-| S2 | 17 | P0 | `Data`, automatic `ToData`/`FromData` (compiler support), `std.json`, `std.time` with tzdata, `std.log` | Q23, Q39 |
-| S3 | 18–19 | P0 | `Url`, HTTP/1.1 client and server, router, middleware, cookies, static files, `std.testing` | S2; runtime fibers for real serving (Q27, Q28) |
-| S4 | 20 | P1 | YAML (with comment-keeping edits), TOML, INI, CSV, `std.regex`, `std.unicode`, `std.cli`, `std.path`, `std.glob`, more `Fs` | S2; Q25 for help text |
-| S5 | 21–22 | P1 | `std.crypto` (hashes, HMAC, AEAD, signatures, in Writ), `std.uuid`, `std.compress`, `std.archive`, `std.template`, `std.diff`, `std.process`, `std.tasks`, `std.decimal`, `std.stats`, `std.collections` additions | constant-time primitives in the runtime |
+| S1 | 16 | P0 | `Console`, `Env` + exit codes, `std.text` (case, slugify, humanize), `std.math`, `Bytes`, `std.encoding`, `Int`/`Float` methods; reorganise `std.sys` (Q31); algorithms A1 | – |
+| S2 | 17 | P0 | `Data`, automatic `ToData`/`FromData` (compiler support), `std.json`, `std.time` with tzdata, `std.log`, `std.resilience`, `std.cache`; algorithms A2 | Q23, Q39 |
+| S3 | 18–19 | P0 | `Url` with IDNA, HTTP/1.1 client and server, router, middleware, cookies, static files, `std.testing`, gzip and zstd | S2; runtime fibers for real serving (Q27, Q28) |
+| S4 | 20 | P1 | YAML (with comment-keeping edits), TOML, INI, CSV, JSONC, `std.regex`, `std.unicode`, `std.cli`, `std.term`, `std.config`, `std.schema`, `std.semver`, `std.id`, `std.path`, `std.glob`, more `Fs`; algorithms A3 | S2; Q25 for help text |
+| S5 | 21–22 | P1 | `std.crypto` (hashes, HMAC, AEAD, signatures, in Writ), `std.jose`, `std.compress` (all formats), `std.markdown`, `std.html`, `std.metrics`, `std.trace`, `std.websocket`; algorithms A4; `std.archive`, `std.template`, `std.diff`, `std.process`, `std.tasks`, `std.decimal`, `std.stats`, `std.collections` additions | constant-time primitives in the runtime |
 | S6 | 23–25 | P1/P2 | `std.tls` (in Writ), `std.proto` + `writ proto gen`, HTTP/2, `std.grpc` server and client, health, reflection | S5 crypto |
-| S7 | 26+ | P2 | `std.sql` (SQLite-compatible engine in Writ), `std.xml`, `std.cbor`, `std.mail`, `std.websocket`, TCP/UDP sockets, PostgreSQL wire protocol, `std.metrics`, `std.ratio`, HTML parser | Q29 scoped capabilities or resource types |
+| S7 | 26+ | P2 | `std.sql` (SQLite-compatible engine in Writ, Postgres and MySQL clients, migrations), `std.xml`, `std.cbor`, `std.msgpack`, `std.mail`, TCP/UDP sockets, `std.redis`, `std.queue`, `std.objectstore`, `std.oauth`, `std.i18n`, `std.graphql`, `std.xlsx`, `std.system`, `std.ratio`; algorithms A5 | Q29 scoped capabilities or resource types |
+| S8 | later | P3 | `std.pdf`, `std.ssh`, full-screen TUI, Kafka, HTTP/3, syntax highlighting; algorithms A6 | – |
 
 ## Questions
 
@@ -1434,6 +1594,13 @@ flowchart LR
 | Q38 | HTTP handler shape | **A.** `fn(Http.Request) -> Http.Response`, with `Http.respond(result)` for handlers that return `Result<Http.Response, Http.Problem>`. **B.** Handlers return `Result` directly. | **Answered (Simon):** A. |
 | Q39 | Time zone data | **A.** Embed IANA tzdata in programs that use zones. **B.** Read the system's `/usr/share/zoneinfo`. | **Answered (Simon):** A. |
 | Q40 | Regex engine | **A.** Linear time (RE2: no backreferences, no look-around). **B.** Backtracking (PCRE features). | **Answered (Simon):** A. |
+| Q48 | msgpack besides CBOR (revisits Q36) | **A.** Both, as P2. **B.** CBOR only. | **A**: msgpack has more users (msgpackr, Redis, Fluentd); both map onto `Data`, so the second costs little. |
+| Q49 | Network database and queue clients | **A.** Open, documented protocols in `std`, in Writ: Postgres, MySQL, Redis (RESP 3), AMQP 0-9-1, MQTT 5, NATS (P2); Kafka later (P3). **B.** Packages. | **A**: drivers are the biggest gap in both Python's and Go's `std`, and the protocols are stable. |
+| Q50 | Cloud storage | **A.** An S3-compatible client (`std.objectstore`); other vendor SDKs stay out. **B.** No cloud code at all. | **A**: the S3 API is the de facto standard (S3, R2, MinIO, GCS interoperability), and boto3 is PyPI's #1 package. |
+| Q51 | GraphQL | **A.** `std.graphql` (P2): parser, schema, execution, server. **B.** A package. | **A**: `graphql` has 79M weekly downloads on npm and gqlgen is a top-100 Go module. |
+| Q52 | Office documents | **A.** `std.xlsx` (P2) and `std.pdf` (P3: generate, extract text); Word and PowerPoint out. **B.** None. | **A**: spreadsheets and PDFs are everyday business I/O; Word and PowerPoint formats are much larger for less use. |
+| Q53 | ORM | **A.** No ORM: typed rows into records, a query builder (`Sql.Query`) and migrations. **B.** An ORM. | **A**: SQL stays visible to reviewers; records already give the mapping. |
+| Q54 | Terminal UI | **A.** `std.term` widgets and prompts (P1); full-screen, Elm-style TUI later (P3). **B.** Prompts only. | **A**: bubbletea and ink show demand; the widgets come first. |
 
 ### Points that touch existing decisions
 
