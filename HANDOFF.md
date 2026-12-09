@@ -14,7 +14,7 @@
   * a CLI.
 
   It is about 10,000 lines of Rust. The only dependencies are `serde` and `serde_json`.
-* **State:** after Iteration 13, 176 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 14, 180 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and both examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
@@ -28,7 +28,8 @@
   aspect (signature, contract, capabilities, intent, body). The LSP offers quick fixes and formatting. The
   standard library has `Fs`, `Db.Table` and `Net` APIs with in-memory test fakes. `Float` is verified as
   IEEE 754, and functions taking capabilities are verified. A refuted contract is a W0500 warning with its
-  counterexample (`writ check --verify`, and the LSP on open and save). M8 has a design note
+  counterexample (`writ check --verify`, and the LSP on open and save). A soundness fuzzer checks that no
+  proved obligation ever fails at runtime (`WRIT_FUZZ=<n>` for longer runs). M8 has a design note
   (`docs/design/codegen.md`), awaiting review before Cranelift is added.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
@@ -198,6 +199,9 @@ Ranked by how much they will hurt the next milestones.
 11. **Missing literal forms (intentional for now):** no string interpolation, raw or multi-line strings,
     tuples, map literals, or character type. See Q4 and Q5.
 12. **Integer literals are not range-checked.** The width of `Int` is undecided (Q2).
+13. **`writ verify` proves partial correctness.** A proved function does what its contract says *if it
+    returns*: recursion and loops are not proved to terminate (the runtime stops runaway ones with its step
+    and depth limits). Termination measures (`decreases`) would close this.
 
 ---
 

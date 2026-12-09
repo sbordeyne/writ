@@ -215,7 +215,10 @@ The types come from the type checker. The body is executed symbolically:
   A loop without invariants is still sound, but nothing is known about the variables it changes. A
   `return` inside a loop must establish the postconditions where it happens (`ensures (return in a loop)`).
   The invariants must also hold at each `continue`; a `break` leaves the loop in the state it reached.
-* An `assert` is an obligation, then a fact for the rest of the body.
+* An `assert` is an obligation, then a fact for the rest of the body. Every obligation only assumes the
+  facts established before it: what follows (an `assert`, the facts after a loop) cannot prove it.
+* An integer `/` or `%` must have a nonzero divisor (`nonzero divisor`), as the runtime stops otherwise.
+* A proof is of partial correctness: loops and recursion are not proved to terminate.
 * Records and non-generic enums are SMT datatypes: field access, record literals, `with`, variant values and
   `match` with constructor patterns are supported. A parameter's records are assumed valid (field
   refinements and invariants hold); building a record or variant is an obligation (`record invariants`).
