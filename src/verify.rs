@@ -172,8 +172,11 @@ struct State {
     broke: Option<String>,
 }
 
-/// An obligation found inside the body: (kind, text, span, goal).
-type Goal = (String, String, Span, String);
+/// An obligation found inside the body: (kind, text, span, goal, and how
+/// many of the body's assumptions precede it). A goal may only use the facts
+/// established before it: later ones (after a loop, after an `assert`) are
+/// justified by obligations of their own, and would make it prove itself.
+type Goal = (String, String, Span, String, usize);
 
 /// What the translation of one function collects.
 struct Body<'e, 'a> {
@@ -336,13 +339,13 @@ impl<'e, 'a> Body<'e, 'a> {
         let mut out = Vec::new();
         for (kind, text, span, goal) in translated {
             let (smt, status) = match goal {
-                Ok(goal) => (script(&base, &goal), Status::Pending),
+                Ok(goal) => (script(&base.0, &base.1, &goal), Status::Pending),
                 Err(reason) => (String::new(), Status::Unsupported { reason }),
             };
             out.push(self.obligation(kind, text, span, smt, status));
         }
-        for (kind, text, span, goal) in &self.goals {
-            let smt = script(&base, goal);
+        for (kind, text, span, goal, known) in &self.goals {
+            let smt = script(&base.0, &base.1[..*known], goal);
             out.push(self.obligation(kind, text.clone(), *span, smt, Status::Pending));
         }
         out
@@ -765,7 +768,8 @@ impl<'e, 'a> Body<'e, 'a> {
 
     fn goal(&mut self, kind: &str, text: String, span: Span, fact: &str) {
         let goal = format!("(=> {} {fact})", self.guard());
-        self.goals.push((kind.to_string(), text, span, goal));
+        let known = self.assumptions.len();
+        self.goals.push((kind.to_string(), text, span, goal, known));
     }
 
     // ------------------------------------------------------------ refinements
@@ -1232,7 +1236,7 @@ impl<'e, 'a> Body<'e, 'a> {
         r?;
         let mut post: Vec<Goal> = out
             .into_iter()
-            .map(|(k, text, span, fact)| (k.to_string(), text, span, fact))
+            .map(|(k, text, span, fact)| (k.to_string(), text, span, fact, 0))
             .collect();
         post.extend(inner);
         Ok(post)
@@ -1391,10 +1395,16 @@ impl<'e, 'a> Body<'e, 'a> {
         }
         parts.push(done);
         let returned = and(&parts);
-        for (kind, text, span, fact) in self.post_of(&ret)? {
+        for (kind, text, span, fact, _) in self.post_of(&ret)? {
             let goal = format!("(=> {returned} {fact})");
-            self.goals
-                .push((format!("{kind} (return in a loop)"), text, span, goal));
+            let known = self.assumptions.len();
+            self.goals.push((
+                format!("{kind} (return in a loop)"),
+                text,
+                span,
+                goal,
+                known,
+            ));
         }
         Ok(())
     }
@@ -2563,13 +2573,13 @@ fn and(items: &[String]) -> String {
     }
 }
 
-fn script(base: &(Vec<String>, Vec<String>), goal: &str) -> String {
+fn script(decls: &[String], assumptions: &[String], goal: &str) -> String {
     let mut out = String::from("(set-option :produce-models true)\n(set-logic ALL)\n");
-    for d in &base.0 {
+    for d in decls {
         out.push_str(d);
         out.push('\n');
     }
-    for a in &base.1 {
+    for a in assumptions {
         out.push_str(&format!("(assert {a})\n"));
     }
     out.push_str(&format!(

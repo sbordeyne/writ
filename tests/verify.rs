@@ -662,3 +662,22 @@ fn integer_division_needs_a_nonzero_divisor() {
     assert!(results[0].2.ends_with("b = 0"), "{results:?}");
     assert_eq!(results[1].2, "proved");
 }
+
+#[test]
+fn a_goal_cannot_use_facts_established_after_it() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    // An `assert` is a fact for what follows it, not for itself.
+    let assert = "fn f(x: Int) -> Int\ndo\n    assert x > 0\n    x\nend f\n";
+    assert_eq!(statuses(assert)[0].2, "failed: x = 0");
+    // The invariants hold after the loop only because they hold on entry.
+    let entry = "fn g(b: Int) -> Int\ndo\n    var s = 0\n    for i in 0..3\n        invariant b < 3\n    do\n        s = s + 1\n    end for\n    s\nend g\n";
+    let results = statuses(entry);
+    let on_entry = results
+        .iter()
+        .find(|(_, k, _)| k == "loop invariant on entry")
+        .unwrap();
+    assert!(on_entry.2.starts_with("failed: b = "), "{results:?}");
+}
