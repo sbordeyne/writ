@@ -17,6 +17,7 @@
 //! arithmetic, comparisons, logic, constants and calls.
 
 use crate::ast::*;
+use crate::resolve::DefId;
 use crate::span::Span;
 use crate::types::env::{Env, Item};
 use crate::types::ty;
@@ -38,6 +39,10 @@ pub struct Obligation {
     /// The SMT-LIB script; empty when the function is unsupported.
     pub smt: String,
     pub status: Status,
+    /// Constructors of the datatypes in `smt`, to print counterexamples as
+    /// Writ values: (SMT name, Writ name, field names; `0` for positional).
+    #[serde(skip)]
+    pub(crate) ctors: Vec<(String, String, Vec<String>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -58,19 +63,38 @@ pub enum Status {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 enum Sort {
     Int,
     Bool,
+    /// A record or enum, as an SMT datatype of this name.
+    Data(String),
 }
 
 impl Sort {
-    fn smt(self) -> &'static str {
+    fn smt(&self) -> String {
         match self {
-            Sort::Int => "Int",
-            Sort::Bool => "Bool",
+            Sort::Int => "Int".to_string(),
+            Sort::Bool => "Bool".to_string(),
+            Sort::Data(name) => name.clone(),
         }
     }
+}
+
+/// One constructor of a datatype: a record, or a variant of an enum.
+#[derive(Clone, Debug)]
+struct Ctor {
+    /// The record's or variant's DefId.
+    def: String,
+    name: String,
+    /// (field name, selector, sort); a positional payload is field `0`.
+    fields: Vec<(String, String, Sort)>,
+}
+
+#[derive(Clone, Debug)]
+struct Datatype {
+    name: String,
+    ctors: Vec<Ctor>,
 }
 
 type T<X> = Result<X, String>;
@@ -119,6 +143,12 @@ struct Body<'e, 'a> {
     sorts: HashMap<String, Sort>,
     /// What `result` stands for: the function's result, or a call's result.
     result_sym: String,
+    /// Datatypes declared so far, by the DefId of their record or enum.
+    datatypes: HashMap<String, Datatype>,
+    /// Datatypes being declared, to detect recursive types.
+    declaring: Vec<String>,
+    /// What `self` stands for while a record invariant is translated.
+    self_term: Option<(String, Sort)>,
 }
 
 impl<'e, 'a> Body<'e, 'a> {
@@ -135,6 +165,9 @@ impl<'e, 'a> Body<'e, 'a> {
             state: State::default(),
             sorts: HashMap::new(),
             result_sym: "result".to_string(),
+            datatypes: HashMap::new(),
+            declaring: Vec::new(),
+            self_term: None,
         }
     }
 
@@ -158,6 +191,16 @@ impl<'e, 'a> Body<'e, 'a> {
         smt: String,
         status: Status,
     ) -> Obligation {
+        let ctors = self
+            .datatypes
+            .values()
+            .flat_map(|d| d.ctors.iter())
+            .map(|c| {
+                let name = c.def.rsplit("::").next().unwrap_or(&c.def).to_string();
+                let fields = c.fields.iter().map(|(n, _, _)| n.clone()).collect();
+                (c.name.clone(), name, fields)
+            })
+            .collect();
         Obligation {
             function: self.f.sig.name.name.clone(),
             kind: kind.to_string(),
@@ -165,6 +208,7 @@ impl<'e, 'a> Body<'e, 'a> {
             span,
             smt,
             status,
+            ctors,
         }
     }
 
@@ -250,13 +294,15 @@ impl<'e, 'a> Body<'e, 'a> {
             }
             let sort = self.sort_of(ty)?;
             let sym = format!("v_{}", name.name);
-            self.declare(&sym, sort);
+            self.declare(&sym, sort.clone());
             self.state
                 .vars
                 .insert(format!("local:{}", name.span.lo), sym.clone());
             for c in self.constraints(self.m, ty, &sym)? {
                 self.assumptions.push(c);
             }
+            let facts = self.validity(&sym, &sort, 0)?;
+            self.assumptions.extend(facts);
         }
         for r in &sig.requires {
             let c = self.expr(r)?;
@@ -296,12 +342,214 @@ impl<'e, 'a> Body<'e, 'a> {
         sym
     }
 
-    fn sort_of(&self, t: &Type) -> T<Sort> {
-        match self.env.lower(self.m, t) {
-            ty if ty.is(ty::INT) => Ok(Sort::Int),
-            ty if ty.is(ty::BOOL) => Ok(Sort::Bool),
+    fn sort_of(&mut self, t: &Type) -> T<Sort> {
+        let ty = self.env.lower(self.m, t);
+        self.ty_sort(&ty)
+    }
+
+    fn ty_sort(&mut self, t: &ty::Ty) -> T<Sort> {
+        match t {
+            t if t.is(ty::INT) => Ok(Sort::Int),
+            t if t.is(ty::BOOL) => Ok(Sort::Bool),
+            ty::Ty::Named(def, args) if args.is_empty() => match self.env.items.get(def) {
+                Some(Item::Record { .. } | Item::Enum { .. }) => {
+                    self.datatype(&def.0).map(Sort::Data)
+                }
+                _ => Err(format!("type `{t}`")),
+            },
+            ty::Ty::Named(..) => Err(format!("generic type `{t}`")),
             other => Err(format!("type `{other}`")),
         }
+    }
+
+    /// Declares the datatype of a record or enum (and of its fields first).
+    fn datatype(&mut self, def: &str) -> T<String> {
+        if let Some(d) = self.datatypes.get(def) {
+            return Ok(d.name.clone());
+        }
+        let id = DefId(def.to_string());
+        let short = ty::short_name(&id).replace('.', "_");
+        if self.declaring.iter().any(|d| d == def) {
+            return Err(format!("recursive type `{short}`"));
+        }
+        self.declaring.push(def.to_string());
+        let name = format!("D_{short}");
+        let ctors = self.ctors(&id, &name);
+        self.declaring.pop();
+        let ctors = ctors?;
+        let parts: Vec<String> = ctors
+            .iter()
+            .map(|c| {
+                let fields: Vec<String> = c
+                    .fields
+                    .iter()
+                    .map(|(_, sel, sort)| format!(" ({sel} {})", sort.smt()))
+                    .collect();
+                format!("({}{})", c.name, fields.concat())
+            })
+            .collect();
+        self.decls.push(format!(
+            "(declare-datatypes (({name} 0)) (({})))",
+            parts.join(" ")
+        ));
+        self.datatypes.insert(
+            def.to_string(),
+            Datatype {
+                name: name.clone(),
+                ctors,
+            },
+        );
+        Ok(name)
+    }
+
+    fn ctors(&mut self, id: &DefId, name: &str) -> T<Vec<Ctor>> {
+        match self.env.items.get(id) {
+            Some(Item::Record { module, decl }) => {
+                if !decl.generics.is_empty() {
+                    return Err(format!("generic record `{}`", decl.name.name));
+                }
+                let mut fields = Vec::new();
+                for f in &decl.fields {
+                    let sort = self.ty_sort(&self.env.lower(*module, &f.ty))?;
+                    fields.push((
+                        f.name.name.clone(),
+                        format!("{name}__{}", f.name.name),
+                        sort,
+                    ));
+                }
+                Ok(vec![Ctor {
+                    def: id.0.clone(),
+                    name: format!("{name}__mk"),
+                    fields,
+                }])
+            }
+            Some(Item::Enum { module, decl }) => {
+                if !decl.generics.is_empty() {
+                    return Err(format!("generic enum `{}`", decl.name.name));
+                }
+                let mut out = Vec::new();
+                for v in &decl.variants {
+                    let ctor = format!("{name}__{}", v.name.name);
+                    let mut fields = Vec::new();
+                    match &v.payload {
+                        VariantPayload::Unit => {}
+                        VariantPayload::Positional(t) => {
+                            let sort = self.ty_sort(&self.env.lower(*module, t))?;
+                            fields.push(("0".to_string(), format!("{ctor}__0"), sort));
+                        }
+                        VariantPayload::Fields(fs) => {
+                            for f in fs {
+                                let sort = self.ty_sort(&self.env.lower(*module, &f.ty))?;
+                                fields.push((
+                                    f.name.name.clone(),
+                                    format!("{ctor}__{}", f.name.name),
+                                    sort,
+                                ));
+                            }
+                        }
+                    }
+                    out.push(Ctor {
+                        def: format!("{}::{}", id.0, v.name.name),
+                        name: ctor,
+                        fields,
+                    });
+                }
+                Ok(out)
+            }
+            _ => Err("type".to_string()),
+        }
+    }
+
+    /// The constructor of a record or variant, and its datatype's sort.
+    fn ctor_of(&mut self, def: &str) -> T<(Ctor, Sort)> {
+        let owner = match self.env.items.get(&DefId(def.to_string())) {
+            Some(Item::Variant { enum_id, .. }) => enum_id.0.clone(),
+            Some(Item::Record { .. }) => def.to_string(),
+            _ => return Err("constructor".to_string()),
+        };
+        let name = self.datatype(&owner)?;
+        let ctor = self.datatypes[&owner]
+            .ctors
+            .iter()
+            .find(|c| c.def == def)
+            .cloned()
+            .ok_or("constructor")?;
+        Ok((ctor, Sort::Data(name)))
+    }
+
+    fn datatype_by_sort(&self, sort: &Sort) -> Option<Datatype> {
+        let Sort::Data(name) = sort else {
+            return None;
+        };
+        self.datatypes.values().find(|d| d.name == *name).cloned()
+    }
+
+    /// What every value of `sort` satisfies: field refinements and record
+    /// invariants, for `term` and the records inside it.
+    fn validity(&mut self, term: &str, sort: &Sort, depth: usize) -> T<Vec<String>> {
+        let Some(dt) = self.datatype_by_sort(sort) else {
+            return Ok(Vec::new());
+        };
+        if depth > 3 {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        for ctor in &dt.ctors {
+            let id = DefId(ctor.def.clone());
+            let (module, fields, invariants): (usize, Vec<&'a FieldDecl>, Vec<&'a Expr>) =
+                match self.env.items.get(&id) {
+                    Some(Item::Record { module, decl }) => (
+                        *module,
+                        decl.fields.iter().collect(),
+                        decl.invariants.iter().collect(),
+                    ),
+                    Some(Item::Variant {
+                        module,
+                        decl,
+                        index,
+                        ..
+                    }) => match &decl.variants[*index].payload {
+                        VariantPayload::Fields(fs) => (*module, fs.iter().collect(), Vec::new()),
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+            let mut facts = Vec::new();
+            for f in fields {
+                let Some((_, sel, fsort)) = ctor
+                    .fields
+                    .iter()
+                    .find(|(n, _, _)| *n == f.name.name)
+                    .cloned()
+                else {
+                    continue;
+                };
+                let sub = format!("({sel} {term})");
+                facts.extend(self.constraints(module, &f.ty, &sub)?);
+                facts.extend(self.validity(&sub, &fsort, depth + 1)?);
+            }
+            if !invariants.is_empty() {
+                let saved_self = self.self_term.replace((term.to_string(), sort.clone()));
+                let saved_m = std::mem::replace(&mut self.m, module);
+                let translated: T<Vec<String>> = invariants.iter().map(|i| self.expr(i)).collect();
+                self.m = saved_m;
+                self.self_term = saved_self;
+                facts.extend(translated?);
+            }
+            if facts.is_empty() {
+                continue;
+            }
+            if dt.ctors.len() == 1 {
+                out.extend(facts);
+            } else {
+                out.push(format!(
+                    "(=> ((_ is {}) {term}) {})",
+                    ctor.name,
+                    and(&facts)
+                ));
+            }
+        }
+        Ok(out)
     }
 
     /// The condition under which the current point is reached.
@@ -490,7 +738,7 @@ impl<'e, 'a> Body<'e, 'a> {
             let Some(current) = self.state.vars.get(id).cloned() else {
                 continue;
             };
-            let sort = self.sorts.get(&current).copied().unwrap_or(Sort::Int);
+            let sort = self.sorts.get(&current).cloned().unwrap_or(Sort::Int);
             self.fresh += 1;
             let sym = format!("h_{}", self.fresh);
             self.declare(&sym, sort);
@@ -610,8 +858,9 @@ impl<'e, 'a> Body<'e, 'a> {
 
     // ------------------------------------------------------------ expressions
 
-    /// Sort of a value, from literals, operators, variables and callees.
-    fn sort_of_expr(&self, e: &Expr) -> T<Sort> {
+    /// Sort of a value, from literals, operators, variables, callees,
+    /// constructors and fields.
+    fn sort_of_expr(&mut self, e: &'a Expr) -> T<Sort> {
         Ok(match &e.kind {
             ExprKind::Lit(Lit::Bool(_)) => Sort::Bool,
             ExprKind::Unary {
@@ -623,12 +872,57 @@ impl<'e, 'a> Body<'e, 'a> {
                 Sort::Bool
             }
             ExprKind::Name(_) => {
-                let def = self.env.def_at(self.m, e.span).ok_or("unresolved name")?;
+                let def = self
+                    .env
+                    .def_at(self.m, e.span)
+                    .ok_or("unresolved name")?
+                    .clone();
+                if def.0 == "builtin::result" {
+                    let ret = self.f.sig.ret.as_ref().ok_or("`result`")?;
+                    return self.sort_of(ret);
+                }
+                if let Some(Item::Variant { .. }) = self.env.items.get(&def) {
+                    return Ok(self.ctor_of(&def.0)?.1);
+                }
+                if let Some(Item::Const { module, decl }) = self.env.items.get(&def) {
+                    let t = self.env.lower(*module, &decl.ty);
+                    return self.ty_sort(&t);
+                }
                 let sym = self.state.vars.get(&def.0);
                 sym.and_then(|s| self.sorts.get(s))
-                    .copied()
+                    .cloned()
                     .unwrap_or(Sort::Int)
             }
+            ExprKind::SelfRef => self
+                .self_term
+                .as_ref()
+                .map(|(_, s)| s.clone())
+                .ok_or("`self`")?,
+            ExprKind::Field { base, name } => {
+                if let Some(def) = self.env.def_at(self.m, name.span).cloned() {
+                    return Ok(self.ctor_of(&def.0)?.1);
+                }
+                let base_sort = self.sort_of_expr(base)?;
+                let dt = self.datatype_by_sort(&base_sort).ok_or("field access")?;
+                let field = dt
+                    .ctors
+                    .first()
+                    .and_then(|c| c.fields.iter().find(|(n, _, _)| *n == name.name));
+                field.map(|(_, _, s)| s.clone()).ok_or("field access")?
+            }
+            ExprKind::Record { ctor, .. } => {
+                let span = match &ctor.kind {
+                    ExprKind::Field { name, .. } => name.span,
+                    _ => ctor.span,
+                };
+                let def = self
+                    .env
+                    .def_at(self.m, span)
+                    .cloned()
+                    .ok_or("constructor")?;
+                self.ctor_of(&def.0)?.1
+            }
+            ExprKind::With { base, .. } => self.sort_of_expr(base)?,
             ExprKind::If { branches, .. } => {
                 match branches.first().and_then(|b| b.body.stmts.last()) {
                     Some(Stmt {
@@ -638,15 +932,27 @@ impl<'e, 'a> Body<'e, 'a> {
                     _ => Sort::Int,
                 }
             }
+            ExprKind::Match { arms, .. } => match arms.first().and_then(|a| a.body.stmts.last()) {
+                Some(Stmt {
+                    kind: StmtKind::Expr(v),
+                    ..
+                }) => self.sort_of_expr(v)?,
+                _ => Sort::Int,
+            },
             ExprKind::Call { callee, .. } => {
                 let def = self
                     .env
                     .def_at(self.m, callee.span)
+                    .cloned()
                     .ok_or("call of something that is not a function")?;
-                match self.env.items.get(def) {
+                match self.env.items.get(&def) {
+                    Some(Item::Variant { .. }) => self.ctor_of(&def.0)?.1,
                     Some(Item::Fn { module, sig }) => match &sig.ret {
-                        Some(t) if self.env.lower(*module, t).is(ty::BOOL) => Sort::Bool,
-                        _ => Sort::Int,
+                        Some(t) => {
+                            let t = self.env.lower(*module, t);
+                            self.ty_sort(&t)?
+                        }
+                        None => return Err("call of a function returning `Unit`".to_string()),
                     },
                     _ => Sort::Int,
                 }
@@ -677,16 +983,74 @@ impl<'e, 'a> Body<'e, 'a> {
                 if let Some(term) = self.state.vars.get(&def.0) {
                     return Ok(term.clone());
                 }
-                match self.env.items.get(&def) {
-                    Some(Item::Const { module, decl }) => {
-                        let saved = self.m;
-                        self.m = *module;
-                        let v = self.expr(&decl.value);
-                        self.m = saved;
-                        v
-                    }
-                    _ => Err(format!("`{}`", self.src(e.span))),
+                self.item_term(&def, e.span)
+            }
+            ExprKind::SelfRef => match &self.self_term {
+                Some((term, _)) => Ok(term.clone()),
+                None => Err("`self`".to_string()),
+            },
+            ExprKind::Field { base, name } => {
+                if let Some(def) = self.env.def_at(self.m, name.span).cloned() {
+                    return self.item_term(&def, name.span);
                 }
+                let b = self.expr(base)?;
+                let sort = self.sort_of_expr(base)?;
+                let selector = self
+                    .datatype_by_sort(&sort)
+                    .filter(|d| d.ctors.len() == 1)
+                    .and_then(|d| {
+                        d.ctors[0]
+                            .fields
+                            .iter()
+                            .find(|(n, _, _)| *n == name.name)
+                            .map(|(_, sel, _)| sel.clone())
+                    });
+                match selector {
+                    Some(sel) => Ok(format!("({sel} {b})")),
+                    None => Err("field or method access".to_string()),
+                }
+            }
+            ExprKind::Record { ctor, fields } => {
+                let span = match &ctor.kind {
+                    ExprKind::Field { name, .. } => name.span,
+                    _ => ctor.span,
+                };
+                let def = self
+                    .env
+                    .def_at(self.m, span)
+                    .cloned()
+                    .ok_or("constructor")?;
+                let (c, sort) = self.ctor_of(&def.0)?;
+                let mut values = Vec::new();
+                for (field, _, _) in &c.fields {
+                    let init = fields
+                        .iter()
+                        .find(|f| f.name.name == *field)
+                        .ok_or("missing field")?;
+                    values.push(self.expr(&init.value)?);
+                }
+                let term = apply(&c.name, &values);
+                self.construction_goal(&term, &sort, e.span)?;
+                Ok(term)
+            }
+            ExprKind::With { base, fields } => {
+                let b = self.expr(base)?;
+                let sort = self.sort_of_expr(base)?;
+                let dt = self
+                    .datatype_by_sort(&sort)
+                    .filter(|d| d.ctors.len() == 1)
+                    .ok_or("`with` on a non-record")?;
+                let c = &dt.ctors[0];
+                let mut values = Vec::new();
+                for (field, sel, _) in &c.fields {
+                    match fields.iter().find(|f| f.name.name == *field) {
+                        Some(init) => values.push(self.expr(&init.value)?),
+                        None => values.push(format!("({sel} {b})")),
+                    }
+                }
+                let term = apply(&c.name, &values);
+                self.construction_goal(&term, &sort, e.span)?;
+                Ok(term)
             }
             ExprKind::Unary { op, operand } => {
                 let x = self.expr(operand)?;
@@ -721,7 +1085,6 @@ impl<'e, 'a> Body<'e, 'a> {
             ExprKind::Call { callee, args } => self.call(e, callee, args),
             ExprKind::Lit(_) => Err("non-numeric literal".to_string()),
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms),
-            ExprKind::Field { .. } => Err("field or method access".to_string()),
             ExprKind::Hole(_) => Err("typed hole".to_string()),
             _ => Err(format!("`{}`", self.src(e.span))),
         }
@@ -741,30 +1104,14 @@ impl<'e, 'a> Body<'e, 'a> {
     /// `match` exhaustive).
     fn match_expr(&mut self, scrutinee: &'a Expr, arms: &'a [MatchArm]) -> T<String> {
         let s = self.expr(scrutinee)?;
+        let sort = self.sort_of_expr(scrutinee)?;
         let mut conds = Vec::new();
         for arm in arms {
-            let mut c = match &arm.pattern.kind {
-                PatternKind::Wildcard => "true".to_string(),
-                PatternKind::Binding(_) => {
-                    self.state
-                        .vars
-                        .insert(format!("local:{}", arm.pattern.span.lo), s.clone());
-                    "true".to_string()
-                }
-                PatternKind::Lit { negative, lit } => {
-                    let v = match lit {
-                        Lit::Int(t) => t.replace('_', ""),
-                        Lit::Bool(b) => b.to_string(),
-                        _ => return Err("pattern on a non-numeric literal".to_string()),
-                    };
-                    if *negative {
-                        format!("(= {s} (- {v}))")
-                    } else {
-                        format!("(= {s} {v})")
-                    }
-                }
-                _ => return Err("pattern on a constructor".to_string()),
-            };
+            let (mut c, bindings) = self.pattern(&arm.pattern, &s, &sort)?;
+            for (id, term, sort) in bindings {
+                let sym = self.define("l", sort, &term);
+                self.state.vars.insert(id, sym);
+            }
             if let Some(g) = &arm.guard {
                 c = format!("(and {c} {})", self.expr(g)?);
             }
@@ -772,6 +1119,102 @@ impl<'e, 'a> Body<'e, 'a> {
         }
         let default = conds.pop().map(|(_, body)| body);
         self.merge_branches(conds, default)
+    }
+
+    /// The condition under which `term` matches `p`, and the bindings it makes.
+    #[allow(clippy::type_complexity)]
+    fn pattern(
+        &mut self,
+        p: &'a Pattern,
+        term: &str,
+        sort: &Sort,
+    ) -> T<(String, Vec<(String, String, Sort)>)> {
+        Ok(match &p.kind {
+            PatternKind::Wildcard | PatternKind::Error => ("true".to_string(), Vec::new()),
+            PatternKind::Binding(_) => (
+                "true".to_string(),
+                vec![(
+                    format!("local:{}", p.span.lo),
+                    term.to_string(),
+                    sort.clone(),
+                )],
+            ),
+            PatternKind::Lit { negative, lit } => {
+                let v = match lit {
+                    Lit::Int(t) => t.replace('_', ""),
+                    Lit::Bool(b) => b.to_string(),
+                    _ => return Err("pattern on a non-numeric literal".to_string()),
+                };
+                let v = if *negative { format!("(- {v})") } else { v };
+                (format!("(= {term} {v})"), Vec::new())
+            }
+            PatternKind::Ctor { path, payload } => {
+                let def = path
+                    .last()
+                    .and_then(|i| self.env.def_at(self.m, i.span))
+                    .cloned()
+                    .ok_or("constructor")?;
+                let (c, _) = self.ctor_of(&def.0)?;
+                let is_variant = matches!(self.env.items.get(&def), Some(Item::Variant { .. }));
+                let mut conds = Vec::new();
+                if is_variant {
+                    conds.push(format!("((_ is {}) {term})", c.name));
+                }
+                let mut bindings = Vec::new();
+                let subs: Vec<(&'a Pattern, &str)> = match payload {
+                    CtorPayload::None => Vec::new(),
+                    CtorPayload::Positional(inner) => vec![(inner, "0")],
+                    CtorPayload::Fields { fields, .. } => fields
+                        .iter()
+                        .map(|f| (&f.pattern, f.name.name.as_str()))
+                        .collect(),
+                };
+                for (sub, field) in subs {
+                    let (_, sel, fsort) = c
+                        .fields
+                        .iter()
+                        .find(|(n, _, _)| n == field)
+                        .cloned()
+                        .ok_or("field")?;
+                    let (cond, b) = self.pattern(sub, &format!("({sel} {term})"), &fsort)?;
+                    if cond != "true" {
+                        conds.push(cond);
+                    }
+                    bindings.extend(b);
+                }
+                (and(&conds), bindings)
+            }
+        })
+    }
+
+    /// A name that is an item: a constant's value or a unit variant.
+    fn item_term(&mut self, def: &DefId, span: Span) -> T<String> {
+        match self.env.items.get(def) {
+            Some(Item::Const { module, decl }) => {
+                let saved = std::mem::replace(&mut self.m, *module);
+                let v = self.expr(&decl.value);
+                self.m = saved;
+                v
+            }
+            Some(Item::Variant { .. }) => {
+                let (c, _) = self.ctor_of(&def.0)?;
+                if c.fields.is_empty() {
+                    Ok(c.name)
+                } else {
+                    Err(format!("`{}` used as a value", self.src(span)))
+                }
+            }
+            _ => Err(format!("`{}`", self.src(span))),
+        }
+    }
+
+    /// Building a record or variant must establish its field refinements and invariants.
+    fn construction_goal(&mut self, term: &str, sort: &Sort, span: Span) -> T<()> {
+        let facts = self.validity(term, sort, 0)?;
+        if !facts.is_empty() {
+            self.goal("record invariants", self.src(span), span, &and(&facts));
+        }
+        Ok(())
     }
 
     /// Executes every branch from the same state, under its condition and the
@@ -813,7 +1256,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 merged.vars.insert(id.clone(), terms[0].clone());
                 continue;
             }
-            let sort = self.sorts.get(terms[0]).copied().unwrap_or(Sort::Int);
+            let sort = self.sorts.get(terms[0]).cloned().unwrap_or(Sort::Int);
             let chain = ite_chain(&conds, &terms);
             let sym = self.define("l", sort, &chain);
             merged.vars.insert(id.clone(), sym);
@@ -862,6 +1305,13 @@ impl<'e, 'a> Body<'e, 'a> {
                 _ => Err("`old` takes one argument".to_string()),
             };
         }
+        if let Some(Item::Variant { .. }) = self.env.items.get(&def) {
+            let (c, sort) = self.ctor_of(&def.0)?;
+            let values: T<Vec<String>> = args.iter().map(|a| self.expr(&a.value)).collect();
+            let term = apply(&c.name, &values?);
+            self.construction_goal(&term, &sort, e.span)?;
+            return Ok(term);
+        }
         let Some(Item::Fn { module, sig }) = self.env.items.get(&def) else {
             return Err(format!("call of `{}`", self.src(callee.span)));
         };
@@ -892,14 +1342,10 @@ impl<'e, 'a> Body<'e, 'a> {
             .ret
             .as_ref()
             .ok_or("call of a function returning `Unit`")?;
-        let ret_sort = match self.env.lower(module, ret_ty) {
-            t if t.is(ty::INT) => Sort::Int,
-            t if t.is(ty::BOOL) => Sort::Bool,
-            other => return Err(format!("call returning `{other}`")),
-        };
+        let ret_sort = self.ty_sort(&self.env.lower(module, ret_ty))?;
         self.fresh += 1;
         let r = format!("r_{}", self.fresh);
-        self.declare(&r, ret_sort);
+        self.declare(&r, ret_sort.clone());
 
         // The callee's contract, written in terms of the actual arguments.
         let mut callee_vars = HashMap::new();
@@ -938,6 +1384,8 @@ impl<'e, 'a> Body<'e, 'a> {
                 &and(&pre),
             );
         }
+        let mut post = post;
+        post.extend(self.validity(&r, &ret_sort, 0)?);
         if !post.is_empty() {
             self.assumptions
                 .push(format!("(=> {} {})", self.guard(), and(&post)));
@@ -972,6 +1420,15 @@ impl<'e, 'a> Body<'e, 'a> {
 }
 
 /// `ite(c1, t1, ite(c2, t2, ... default))`, with one more term than conditions.
+/// `(f a b)`, or `f` alone without arguments.
+fn apply(f: &str, args: &[String]) -> String {
+    if args.is_empty() {
+        f.to_string()
+    } else {
+        format!("({f} {})", args.join(" "))
+    }
+}
+
 fn ite_chain(conds: &[String], terms: &[&String]) -> String {
     let mut out = terms[terms.len() - 1].clone();
     for (c, t) in conds.iter().zip(terms).rev() {
@@ -1059,11 +1516,11 @@ pub fn solve(obligations: &mut [Obligation], solver: &str) {
         .iter_mut()
         .filter(|o| o.status == Status::Pending)
     {
-        o.status = run(solver, &o.smt);
+        o.status = run(solver, &o.smt, &o.ctors);
     }
 }
 
-fn run(solver: &str, smt: &str) -> Status {
+fn run(solver: &str, smt: &str, ctors: &[(String, String, Vec<String>)]) -> Status {
     let child = Command::new(solver)
         .args(["-in", "-T:10"])
         .stdin(Stdio::piped())
@@ -1087,7 +1544,7 @@ fn run(solver: &str, smt: &str) -> Status {
     match text.lines().next().map(str::trim) {
         Some("unsat") => Status::Proved,
         Some("sat") => Status::Failed {
-            counterexample: model(&text),
+            counterexample: model(&text, ctors),
         },
         Some("unknown") => Status::Unknown {
             reason: "the solver gave up".to_string(),
@@ -1098,30 +1555,79 @@ fn run(solver: &str, smt: &str) -> Status {
     }
 }
 
+/// An S-expression from the solver's output.
+enum Sexp {
+    Atom(String),
+    List(Vec<Sexp>),
+}
+
+fn parse_sexps(text: &str) -> Vec<Sexp> {
+    let spaced = text.replace('(', " ( ").replace(')', " ) ");
+    let mut stack: Vec<Vec<Sexp>> = vec![Vec::new()];
+    for t in spaced.split_whitespace() {
+        match t {
+            "(" => stack.push(Vec::new()),
+            ")" => {
+                let list = stack.pop().unwrap_or_default();
+                match stack.last_mut() {
+                    Some(parent) => parent.push(Sexp::List(list)),
+                    None => return Vec::new(),
+                }
+            }
+            _ => {
+                if let Some(top) = stack.last_mut() {
+                    top.push(Sexp::Atom(t.to_string()));
+                }
+            }
+        }
+    }
+    stack.pop().unwrap_or_default()
+}
+
+/// A model value as Writ source: `-3`, `Account { balance: 0, limit: 1 }`, `Circle(2)`.
+fn show_value(v: &Sexp, ctors: &[(String, String, Vec<String>)]) -> String {
+    let ctor = |name: &str| ctors.iter().find(|(smt, _, _)| smt == name);
+    match v {
+        Sexp::Atom(a) => ctor(a).map_or_else(|| a.clone(), |(_, writ, _)| writ.clone()),
+        Sexp::List(items) => match items.as_slice() {
+            [Sexp::Atom(minus), x] if minus == "-" => format!("-{}", show_value(x, ctors)),
+            [Sexp::Atom(head), args @ ..] => match ctor(head) {
+                Some((_, writ, fields)) if fields.len() == 1 && fields[0] == "0" => {
+                    format!("{writ}({})", show_value(&args[0], ctors))
+                }
+                Some((_, writ, fields)) => {
+                    let parts: Vec<String> = fields
+                        .iter()
+                        .zip(args)
+                        .map(|(f, a)| format!("{f}: {}", show_value(a, ctors)))
+                        .collect();
+                    format!("{writ} {{ {} }}", parts.join(", "))
+                }
+                None => format!("({head} ...)"),
+            },
+            _ => "?".to_string(),
+        },
+    }
+}
+
 /// Parameter values from a model: `(define-fun v_a () Int (- 3))` gives `a = -3`.
-fn model(text: &str) -> Vec<(String, String)> {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+fn model(text: &str, ctors: &[(String, String, Vec<String>)]) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for part in flat.split("(define-fun ").skip(1) {
-        let Some((name, rest)) = part.split_once(' ') else {
+    for top in parse_sexps(text) {
+        let Sexp::List(defs) = top else {
             continue;
         };
-        let Some(param) = name.strip_prefix("v_") else {
-            continue;
-        };
-        let value = rest
-            .trim_start_matches("() Int ")
-            .trim_start_matches("() Bool ")
-            .split(')')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let value = match value.strip_prefix("(- ") {
-            Some(n) => format!("-{n}"),
-            None => value,
-        };
-        out.push((param.to_string(), value));
+        for def in &defs {
+            let Sexp::List(parts) = def else {
+                continue;
+            };
+            if let [Sexp::Atom(kw), Sexp::Atom(name), _, _, value] = parts.as_slice()
+                && kw == "define-fun"
+                && let Some(param) = name.strip_prefix("v_")
+            {
+                out.push((param.to_string(), show_value(value, ctors)));
+            }
+        }
     }
     out.sort();
     out

@@ -201,6 +201,11 @@ as at runtime), comparisons, logic, constants and calls. The body is executed sy
   any state that satisfies them; after the loop, only the invariants and the negated condition are known.
   A loop without invariants is still sound, but nothing is known about the variables it changes.
 * An `assert` is an obligation, then a fact for the rest of the body.
+* Records and non-generic enums are SMT datatypes: field access, record literals, `with`, variant values and
+  `match` with constructor patterns are supported. A parameter's records are assumed valid (field
+  refinements and invariants hold); building a record or variant is an obligation (`record invariants`).
+  Counterexamples print as Writ values: `a = Account { balance: 0, limit: 7 }`, `s = Circle(-1)`.
+* Not yet: generic types (`List<T>`, `Option<T>`, `Result<T, E>`), methods, strings.
 
 `writ test --verified` proves first, then skips at runtime every check whose obligation was proved (an
 `ensures`, a result refinement, or the preconditions at a call site), and reports how many it skipped.

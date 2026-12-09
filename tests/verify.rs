@@ -60,7 +60,7 @@ fn unsupported_functions_say_why() {
     assert_eq!(
         search.status,
         Status::Unsupported {
-            reason: "type `List<Int>`".to_string()
+            reason: "generic type `List<Int>`".to_string()
         }
     );
     let map = obs.iter().find(|o| o.function == "map").unwrap();
@@ -220,4 +220,40 @@ fn early_returns_branches_and_asserts() {
     let results = solved(src);
     assert_eq!(results.len(), 3, "{results:?}");
     assert!(results.iter().all(|(_, _, s)| s == "proved"), "{results:?}");
+}
+
+#[test]
+fn records_and_enums_are_verified() {
+    let Some(solver) = solver() else {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    };
+    let src = std::fs::read_to_string("tests/fixtures/records.writ").unwrap();
+    let mut obs = obligations(&src);
+    solve(&mut obs, &solver);
+    let status = |function: &str, kind: &str| {
+        let o = obs
+            .iter()
+            .find(|o| o.function == function && o.kind == kind)
+            .expect("obligation");
+        match &o.status {
+            Status::Proved => "proved".to_string(),
+            Status::Failed { counterexample } => {
+                let values: Vec<String> = counterexample
+                    .iter()
+                    .map(|(n, v)| format!("{n} = {v}"))
+                    .collect();
+                values.join(", ")
+            }
+            other => format!("{other:?}"),
+        }
+    };
+    assert_eq!(status("deposit", "ensures"), "proved");
+    assert_eq!(status("deposit", "record invariants"), "proved");
+    assert_eq!(status("open", "record invariants"), "proved");
+    assert_eq!(status("area", "result refinement"), "proved");
+    assert!(
+        status("bad_withdraw", "record invariants").contains("a = Account { balance: 0, limit: ")
+    );
+    assert_eq!(status("bad_area", "result refinement"), "s = Circle(-1)");
 }

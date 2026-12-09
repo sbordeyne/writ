@@ -1,0 +1,51 @@
+record Account
+    balance: Int where >= 0
+    limit: Int where >= 0
+    invariant self.balance <= 1_000_000
+end Account
+
+enum Shape
+    Circle(Int)
+    Square { side: Int where >= 0 }
+    Empty
+end Shape
+
+fn deposit(a: Account, amount: Int where > 0) -> Account
+    requires a.balance + amount <= 1_000_000
+    ensures result.balance == a.balance + amount
+do
+    a with { balance: a.balance + amount }
+end deposit
+
+fn bad_withdraw(a: Account, amount: Int where > 0) -> Account
+do
+    a with { balance: a.balance - amount }
+end bad_withdraw
+
+fn open(limit: Int where >= 0) -> Account
+    ensures result.balance == 0
+do
+    Account { balance: 0, limit }
+end open
+
+fn area(s: Shape) -> Int where >= 0
+do
+    match s
+    case Circle(r) then
+        3 * r * r
+    case Square { side } then
+        side * side
+    case Empty then
+        0
+    end match
+end area
+
+fn bad_area(s: Shape) -> Int where >= 0
+do
+    match s
+    case Circle(r) then
+        r
+    case _ then
+        0
+    end match
+end bad_area
