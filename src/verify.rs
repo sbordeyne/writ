@@ -494,11 +494,21 @@ impl<'e, 'a> Body<'e, 'a> {
     }
 
     /// Values of an interface or extern type can be opaque, except text and
-    /// floats (which have operators) and capabilities (whose methods are
-    /// not functions of their inputs).
+    /// floats, which have operators. Capabilities are opaque too, but a call
+    /// that involves one is not a function of its inputs (see `invoke`).
     fn opaque_allowed(&self, def: &DefId) -> bool {
+        ![ty::STRING, ty::FLOAT].contains(&def.0.as_str())
+    }
+
+    fn is_capability(&self, sort: &Sort) -> bool {
         let capability = DefId(CAPABILITY.to_string());
-        ![ty::STRING, ty::FLOAT].contains(&def.0.as_str()) && !self.env.implements(def, &capability)
+        match sort {
+            Sort::Opaque(name) => self
+                .opaques
+                .get(name)
+                .is_some_and(|def| self.env.implements(&DefId(def.clone()), &capability)),
+            _ => false,
+        }
     }
 
     /// The uninterpreted sort of an interface or extern type.
@@ -2156,16 +2166,18 @@ impl<'e, 'a> Body<'e, 'a> {
             bind_params(&self.env.lower(module, ret), &found, &mut bindings);
         }
         let var_self = sig.params.iter().any(|p| matches!(p, Param::VarSelf(_)));
-        let pure = !var_self && named.iter().all(|(_, _, mutable)| !mutable);
+        let mut inputs: Vec<(String, Sort)> = recv.iter().cloned().collect();
+        for (term, arg) in &actual {
+            inputs.push((term.clone(), self.sort_of_expr(arg)?));
+        }
+        // A call that changes something, or reaches the world through a
+        // capability, can give a different result each time (D089).
+        let pure = !var_self
+            && named.iter().all(|(_, _, mutable)| !mutable)
+            && !inputs.iter().any(|(_, s)| self.is_capability(s));
         let r = match &exact {
             Some(term) => term.clone(),
-            None if pure => {
-                let mut inputs: Vec<(String, Sort)> = recv.iter().cloned().collect();
-                for (term, arg) in &actual {
-                    inputs.push((term.clone(), self.sort_of_expr(arg)?));
-                }
-                self.function(name, &inputs, &ret_sort)
-            }
+            None if pure => self.function(name, &inputs, &ret_sort),
             None => {
                 self.fresh += 1;
                 let r = format!("r_{}", self.fresh);
@@ -2754,6 +2766,12 @@ fn show_value(v: &Sexp, ctors: &[(String, String, Vec<String>)]) -> String {
     let ctor = |name: &str| ctors.iter().find(|(smt, _, _)| smt == name);
     match v {
         Sexp::Atom(a) if a.starts_with('"') => writ_string(a),
+        // A value of an uninterpreted sort: `I_Random!val!0` is `<Random #0>`.
+        Sexp::Atom(a) if a.contains("!val!") => {
+            let (sort, n) = a.split_once("!val!").unwrap_or((a, "0"));
+            let name = sort.split_once('_').map_or(sort, |(_, rest)| rest);
+            format!("<{name} #{n}>")
+        }
         Sexp::Atom(a) => ctor(a).map_or_else(|| a.clone(), |(_, writ, _)| writ.clone()),
         Sexp::List(items) if model_float(items).is_some() => model_float(items).unwrap_or_default(),
         Sexp::List(items) => match items.as_slice() {

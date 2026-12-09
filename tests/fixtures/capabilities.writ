@@ -1,0 +1,21 @@
+use std.sys.Random
+
+fn roll(random: Random) -> Int where 1..7
+do
+    random.int(low: 1, high: 7)
+end roll
+
+fn same_twice(random: Random) -> Bool
+    ensures result
+do
+    random.int(low: 0, high: 10) == random.int(low: 0, high: 10)
+end same_twice
+
+fn two_dice(random: Random) -> Int where 2..13
+do
+    roll(random) + roll(random)
+end two_dice
+
+test "dice"(random: Random) do
+    assert two_dice(random) >= 2
+end test

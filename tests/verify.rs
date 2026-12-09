@@ -592,3 +592,22 @@ fn floats_follow_ieee_754() {
         "{smt}"
     );
 }
+
+#[test]
+fn capability_calls_are_verified_but_never_assumed_equal() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = std::fs::read_to_string("tests/fixtures/capabilities.writ").unwrap();
+    for (function, kind, status) in statuses(&src) {
+        if function == "same_twice" && kind == "ensures" {
+            assert_eq!(
+                status, "failed: random = <Random #0>",
+                "two draws can differ"
+            );
+        } else {
+            assert_eq!(status, "proved", "{function} {kind}");
+        }
+    }
+}

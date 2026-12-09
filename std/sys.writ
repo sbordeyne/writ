@@ -57,6 +57,7 @@ end impl
 impl Random
     pub extern fn int(self, low: Int, high: Int) -> Int
         requires low < high
+        ensures result >= low and result < high
         intent "A random integer in low..high. Test fakes are seeded, so a test run is reproducible."
 end impl
 
