@@ -114,3 +114,43 @@ fn diff_exits_one_on_changes() {
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(!json["changes"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn markdown_for_pull_requests() {
+    let found = changes(BASE, &BASE.replace("hi < 100", "hi < 50"));
+    let md = writ::review::markdown(&found);
+    assert!(
+        md.starts_with("### Writ review: 1 declaration changed"),
+        "{md}"
+    );
+    assert!(md.contains("| ✏️ | `main::clamp` | contract |"), "{md}");
+    assert!(
+        md.contains("```diff\n- contract   requires hi < 100\n+ contract   requires hi < 50\n```"),
+        "{md}"
+    );
+    assert_eq!(
+        writ::review::markdown(&[]),
+        "**Writ review:** no semantic change.\n"
+    );
+}
+
+#[test]
+fn diff_against_a_git_revision() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_writ"))
+        .args(["diff", "--rev", "HEAD", "examples", "--json"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("not a git repository") || stderr.contains("cannot run git") {
+        eprintln!("skipped: not in a git checkout");
+        return;
+    }
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    // The examples are committed: the working tree may only differ by edits in progress.
+    assert!(json["changes"].is_array(), "{stderr}");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_writ"))
+        .args(["diff", "--rev", "no-such-rev", "examples"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}

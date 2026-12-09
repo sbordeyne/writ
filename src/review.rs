@@ -488,3 +488,106 @@ fn strip(t: &Type) -> Type {
     };
     Type { kind, span: t.span }
 }
+
+/// The contracts, capabilities and intent of a declaration, one per line.
+fn review_lines(d: &Declaration) -> Vec<String> {
+    let mut out = vec![format!("signature  {}", d.signature.replace('\n', " "))];
+    out.extend(d.contracts.iter().map(|x| format!("contract   {x}")));
+    out.extend(d.capabilities.iter().map(|x| format!("capability {x}")));
+    out.extend(d.intent.iter().map(|x| format!("intent     {x}")));
+    out
+}
+
+/// A change's header (`~ fn bank::withdraw: contract, body`) and its lines:
+/// removed ones prefixed `- `, added ones `+ `, the contents of an added or
+/// removed declaration with two spaces.
+fn change_lines(c: &Change) -> (String, Vec<String>) {
+    let decl = c.after.as_ref().or(c.before.as_ref());
+    let kind = decl.map_or("", |d| d.kind);
+    let sign = match c.status {
+        "added" => "+",
+        "removed" => "-",
+        _ => "~",
+    };
+    let aspects = match c.aspects.is_empty() {
+        true => String::new(),
+        false => format!(": {}", c.aspects.join(", ")),
+    };
+    let header = format!("{sign} {kind} {}{aspects}", c.key);
+    let lines = match (&c.before, &c.after) {
+        (Some(b), Some(a)) => {
+            let (old, new) = (review_lines(b), review_lines(a));
+            let removed = old
+                .iter()
+                .filter(|l| !new.contains(l))
+                .map(|l| format!("- {l}"));
+            let added = new
+                .iter()
+                .filter(|l| !old.contains(l))
+                .map(|l| format!("+ {l}"));
+            removed.chain(added).collect()
+        }
+        (Some(d), None) | (None, Some(d)) => review_lines(d)
+            .into_iter()
+            .skip(1)
+            .map(|l| format!("  {l}"))
+            .collect(),
+        (None, None) => Vec::new(),
+    };
+    (header, lines)
+}
+
+/// The changes for a terminal.
+pub fn text(changes: &[Change]) -> String {
+    if changes.is_empty() {
+        return "no semantic change\n".to_string();
+    }
+    let mut out = String::new();
+    for c in changes {
+        let (header, lines) = change_lines(c);
+        out.push_str(&header);
+        out.push('\n');
+        for l in lines {
+            out.push_str(&format!("    {l}\n"));
+        }
+    }
+    out
+}
+
+/// The changes as a Markdown comment for a pull request: a summary table,
+/// then the contracts, capabilities and intents that changed.
+pub fn markdown(changes: &[Change]) -> String {
+    if changes.is_empty() {
+        return "**Writ review:** no semantic change.\n".to_string();
+    }
+    let mut out = format!(
+        "### Writ review: {} declaration{} changed\n\n| | Declaration | What changed |\n|---|---|---|\n",
+        changes.len(),
+        if changes.len() == 1 { "" } else { "s" }
+    );
+    for c in changes {
+        let what = match c.status {
+            "changed" => c.aspects.join(", "),
+            other => other.to_string(),
+        };
+        let sign = match c.status {
+            "added" => "➕",
+            "removed" => "➖",
+            _ => "✏️",
+        };
+        out.push_str(&format!("| {sign} | `{}` | {what} |\n", c.key));
+    }
+    for c in changes {
+        let (_, lines) = change_lines(c);
+        if lines.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("\n**`{}`**\n\n```diff\n", c.key));
+        for l in lines {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        out.push_str("```\n");
+    }
+    out
+}

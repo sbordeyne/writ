@@ -19,7 +19,8 @@
 //!                                          (type, name, definition), the uses or callers of a
 //!                                          definition, the `match`es over an enum
 //! writ hash   <file|dir> [--json]          the content hash of every declaration
-//! writ diff   <old> <new> [--json]         what changed between two versions, declaration by
+//! writ diff   <old> <new> | --rev REV <path> [--json|--markdown]
+//!                                          what changed between two versions, declaration by
 //!                                          declaration: signature, contract, capabilities,
 //!                                          intent, visibility or body; exits 1 if anything did
 //! writ lsp                                 serve the Language Server Protocol on stdio
@@ -43,7 +44,7 @@ use writ::{
     Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
 };
 
-const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|query|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]\n       writ diff <old> <new> [--json]   |   writ hash <file|dir> [--json]
+const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|query|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]\n       writ diff <old> <new> | --rev <rev> <path> [--json|--markdown]   |   writ hash <file|dir> [--json]
        writ query <file|dir> <at|refs|callers|matches> [--at LINE:COL] [--name NAME] [--root <dir>] [--json]";
 
 fn main() -> ExitCode {
@@ -68,7 +69,8 @@ fn main() -> ExitCode {
     }
     let flag = |name: &str| rest.iter().any(|a| a == name);
     let mut root: Option<&str> = None;
-    let (mut at, mut name): (Option<&str>, Option<&str>) = (None, None);
+    let (mut at, mut name, mut rev): (Option<&str>, Option<&str>, Option<&str>) =
+        (None, None, None);
     let (mut cases, mut seed) = (100usize, 0x5eed_u64);
     let mut files: Vec<&String> = Vec::new();
     let mut args = rest.iter();
@@ -79,15 +81,15 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             root = Some(dir);
-        } else if arg == "--at" || arg == "--name" {
+        } else if arg == "--at" || arg == "--name" || arg == "--rev" {
             let Some(value) = args.next() else {
                 eprintln!("`{arg}` needs a value\n{USAGE}");
                 return ExitCode::from(2);
             };
-            if arg == "--at" {
-                at = Some(value);
-            } else {
-                name = Some(value);
+            match arg.as_str() {
+                "--at" => at = Some(value),
+                "--name" => name = Some(value),
+                _ => rev = Some(value),
             }
         } else if arg == "--cases" || arg == "--seed" {
             let Some(n) = args.next().and_then(|n| n.parse::<u64>().ok()) else {
@@ -104,11 +106,15 @@ fn main() -> ExitCode {
         }
     }
     if command == "diff" {
-        let [old, new] = files.as_slice() else {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
+        let versions = match (rev, files.as_slice()) {
+            (None, [old, new]) => Versions::Paths(old, new),
+            (Some(rev), [path]) => Versions::Rev(rev, path),
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
         };
-        return diff_cmd(old, new, flag("--json"));
+        return diff_cmd(versions, flag("--json"), flag("--markdown"));
     }
     if command == "hash" {
         let [path] = files.as_slice() else {
@@ -929,8 +935,19 @@ fn hash_cmd(path: &str, json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn diff_cmd(old: &str, new: &str, json: bool) -> ExitCode {
-    let (before, after) = match (review_reports(old), review_reports(new)) {
+/// Where `writ diff` reads each version: two paths, or a path and the same
+/// path at a git revision.
+enum Versions<'a> {
+    Paths(&'a str, &'a str),
+    Rev(&'a str, &'a str),
+}
+
+fn diff_cmd(versions: Versions, json: bool, markdown: bool) -> ExitCode {
+    let (old, new) = match versions {
+        Versions::Paths(old, new) => (review_reports(old), review_reports(new)),
+        Versions::Rev(rev, path) => (rev_reports(rev, path), review_reports(path)),
+    };
+    let (before, after) = match (old, new) {
         (Ok(b), Ok(a)) => (b, a),
         (Err(e), _) | (_, Err(e)) => {
             eprintln!("error: {e}");
@@ -940,13 +957,10 @@ fn diff_cmd(old: &str, new: &str, json: bool) -> ExitCode {
     let changes = writ::review::diff(&before, &after);
     if json {
         println!("{}", json!({ "changes": changes }));
+    } else if markdown {
+        print!("{}", writ::review::markdown(&changes));
     } else {
-        for c in &changes {
-            print_change(c);
-        }
-        if changes.is_empty() {
-            println!("no semantic change");
-        }
+        print!("{}", writ::review::text(&changes));
     }
     if changes.is_empty() {
         ExitCode::SUCCESS
@@ -955,48 +969,51 @@ fn diff_cmd(old: &str, new: &str, json: bool) -> ExitCode {
     }
 }
 
-/// One change, for a human reviewer: what changed, and the contracts,
-/// capabilities and intent before and after.
-fn print_change(c: &writ::review::Change) {
-    use writ::review::Declaration;
-    let decl = c
-        .after
-        .as_ref()
-        .or(c.before.as_ref())
-        .expect("a declaration");
-    let sign = match c.status {
-        "added" => "+",
-        "removed" => "-",
-        _ => "~",
-    };
-    let aspects = if c.aspects.is_empty() {
-        String::new()
-    } else {
-        format!(": {}", c.aspects.join(", "))
-    };
-    println!("{sign} {} {}{aspects}", decl.kind, c.key);
-    let lines = |d: &Declaration| -> Vec<String> {
-        let mut out = vec![format!("signature  {}", d.signature.replace('\n', " "))];
-        out.extend(d.contracts.iter().map(|x| format!("contract   {x}")));
-        out.extend(d.capabilities.iter().map(|x| format!("capability {x}")));
-        out.extend(d.intent.iter().map(|x| format!("intent     {x}")));
-        out
-    };
-    match (&c.before, &c.after) {
-        (Some(b), Some(a)) => {
-            let (old, new) = (lines(b), lines(a));
-            for l in old.iter().filter(|l| !new.contains(l)) {
-                println!("    - {l}");
-            }
-            for l in new.iter().filter(|l| !old.contains(l)) {
-                println!("    + {l}");
-            }
+/// The program at `path` as it was at the git revision `rev`.
+fn rev_reports(rev: &str, path: &str) -> Result<Vec<FileReport>, String> {
+    let git = |args: &[&str]| -> Result<String, String> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .output()
+            .map_err(|e| format!("cannot run git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
-        (Some(d), None) | (None, Some(d)) => {
-            for l in lines(d).iter().skip(1) {
-                println!("    {l}");
-            }
-        }
-        (None, None) => {}
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let dir = Path::new(path).is_dir();
+    let listed = git(&["ls-tree", "-r", "--name-only", rev, "--", path])?;
+    let mut files = Vec::new();
+    for name in listed.lines().filter(|n| n.ends_with(".writ")) {
+        let module = if dir {
+            let relative = Path::new(name)
+                .strip_prefix(path)
+                .unwrap_or(Path::new(name));
+            let stem = relative.with_extension("");
+            stem.components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(".")
+        } else {
+            program::module_name_of_file(Path::new(name))
+        };
+        let src = git(&["show", &format!("{rev}:./{name}")])?;
+        files.push(SourceFile {
+            module,
+            path: format!("{rev}:{name}"),
+            src,
+        });
+    }
+    let reports: Vec<FileReport> = program::check(files)
+        .into_iter()
+        .filter(|r| !r.is_std)
+        .collect();
+    match reports.iter().find(|r| r.resolution.is_none()) {
+        Some(r) => Err(format!("{} has syntax errors", r.path)),
+        None => Ok(reports),
     }
 }
