@@ -44,6 +44,8 @@ writ test   file.writ|dir [--allow-net] # run the tests; contracts are checked a
 writ test   dir --properties            # also call every pub fn with generated valid inputs
 writ verify file.writ [--smt]           # prove contracts with z3 (--smt prints the SMT-LIB); results are cached
 writ test   dir --verified              # prove first, then skip the runtime checks of proved contracts
+writ query  file at --at 45:20 --json   # type, name and definition at a position
+writ query  dir refs|callers|matches --name Ledger.find   # uses, calls, or `match`es over an enum
 writ tokens file.writ [--json]          # token stream
 writ fmt    file.writ [--check|--write] # canonical form
 writ fix    file.writ [--write]         # apply every machine-applicable fix

@@ -52,6 +52,22 @@ impl<'a> LineIndex<'a> {
         LineIndex { src, line_starts }
     }
 
+    /// The byte offset of a 1-based line and column, if it is inside the text.
+    pub fn offset(&self, pos: Position) -> Option<usize> {
+        let start = *self.line_starts.get(pos.line.checked_sub(1)?)?;
+        let end = self
+            .line_starts
+            .get(pos.line)
+            .map_or(self.src.len(), |next| next - 1);
+        let line = self.src.get(start..end)?;
+        let skip = pos.col.checked_sub(1)?;
+        match line.char_indices().nth(skip) {
+            Some((i, _)) => Some(start + i),
+            None if skip == line.chars().count() => Some(end),
+            None => None,
+        }
+    }
+
     pub fn position(&self, offset: usize) -> Position {
         let offset = offset.min(self.src.len());
         let line = match self.line_starts.binary_search(&offset) {

@@ -5,7 +5,7 @@
 use crate::ast::Module;
 use crate::diagnostic::Diagnostic;
 use crate::parser::{MAX_DIAGNOSTICS, parse};
-use crate::resolve::{ModuleInput, Resolution, resolve};
+use crate::resolve::{ModuleInput, Reference, Resolution, resolve};
 use crate::types::{FnCaps, Hole, TypeInput, typecheck};
 use std::path::Path;
 
@@ -40,6 +40,10 @@ pub struct FileReport {
     pub holes: Vec<Hole>,
     /// Capability parameters of each function: every effect it can have.
     pub caps: Vec<FnCaps>,
+    /// The type of each checked expression, sorted by span. Empty for the standard library.
+    pub types: Vec<(crate::span::Span, String)>,
+    /// Method and field names after a `.`, resolved by the type checker.
+    pub method_refs: Vec<Reference>,
     pub is_std: bool,
 }
 
@@ -226,6 +230,18 @@ fn analyze(
         })
         .collect();
     let mut typed = typecheck(&type_inputs);
+    let type_names: Vec<Vec<(crate::span::Span, String)>> = typed
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let mut names: Vec<_> = match i < user_count {
+                true => t.types.iter().map(|(s, ty)| (*s, ty.to_string())).collect(),
+                false => Vec::new(),
+            };
+            names.sort_by_key(|(s, _)| (s.lo, s.hi));
+            names
+        })
+        .collect();
     let env = crate::types::env::Env::build(&type_inputs).with_types(&mut typed);
     let user_ok = (0..user_count).all(|i| {
         let errors = |d: &[crate::diagnostic::Diagnostic]| crate::diagnostic::fails(d, false);
@@ -311,8 +327,9 @@ fn analyze(
         .zip(parsed)
         .zip(outputs)
         .zip(typed)
+        .zip(type_names)
         .enumerate()
-        .map(|(i, (((file, parsed), output), typed))| {
+        .map(|(i, ((((file, parsed), output), typed), types))| {
             let mut diagnostics = parsed.diagnostics;
             diagnostics.extend(output.diagnostics);
             diagnostics.extend(typed.diagnostics);
@@ -332,6 +349,16 @@ fn analyze(
                 resolution: output.resolution,
                 holes: typed.holes,
                 caps: typed.caps,
+                types,
+                method_refs: typed
+                    .method_refs
+                    .into_iter()
+                    .map(|(span, target)| Reference {
+                        span,
+                        name: target.0.rsplit("::").next().unwrap_or("").to_string(),
+                        target,
+                    })
+                    .collect(),
                 is_std: i >= user_count,
             }
         })

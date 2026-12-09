@@ -14,6 +14,10 @@
 //!                                          run the tests, checking contracts at runtime;
 //!                                          --properties also calls every `pub fn` with
 //!                                          generated valid inputs
+//! writ query  <file|dir> <at|refs|callers|matches> [--at LINE:COL] [--name NAME] [--json]
+//!                                          answer questions for agents: what is at a position
+//!                                          (type, name, definition), the uses or callers of a
+//!                                          definition, the `match`es over an enum
 //! writ tokens <file|-> [--json]           print the token stream
 //! writ fmt    <file|-> [--check|--write]  print the canonical form
 //! writ fix    <file|-> [--write]          apply every machine-applicable fix
@@ -34,7 +38,7 @@ use writ::{
     Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
 };
 
-const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]";
+const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|query|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]\n       writ query <file|dir> <at|refs|callers|matches> [--at LINE:COL] [--name NAME] [--root <dir>] [--json]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -48,6 +52,7 @@ fn main() -> ExitCode {
     }
     let flag = |name: &str| rest.iter().any(|a| a == name);
     let mut root: Option<&str> = None;
+    let (mut at, mut name): (Option<&str>, Option<&str>) = (None, None);
     let (mut cases, mut seed) = (100usize, 0x5eed_u64);
     let mut files: Vec<&String> = Vec::new();
     let mut args = rest.iter();
@@ -58,6 +63,16 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             root = Some(dir);
+        } else if arg == "--at" || arg == "--name" {
+            let Some(value) = args.next() else {
+                eprintln!("`{arg}` needs a value\n{USAGE}");
+                return ExitCode::from(2);
+            };
+            if arg == "--at" {
+                at = Some(value);
+            } else {
+                name = Some(value);
+            }
         } else if arg == "--cases" || arg == "--seed" {
             let Some(n) = args.next().and_then(|n| n.parse::<u64>().ok()) else {
                 eprintln!("`{arg}` needs a number\n{USAGE}");
@@ -71,6 +86,13 @@ fn main() -> ExitCode {
         } else if !arg.starts_with("--") {
             files.push(arg);
         }
+    }
+    if command == "query" {
+        let [path, kind] = files.as_slice() else {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        };
+        return query_cmd(root, path, kind, at, name, flag("--json"));
     }
     let [path] = files.as_slice() else {
         eprintln!("{USAGE}");
@@ -665,4 +687,166 @@ fn fix(ctx: &Ctx, path: &str, src: &str, write: bool, deny: bool) -> ExitCode {
         eprintln!("{summary} left after applying fixes");
     }
     exit_for(&remaining, deny)
+}
+
+/// The reports `writ query` searches, and the index of the queried file when
+/// `path` is a file: a directory is a source root; a file is checked within
+/// `--root` when given, otherwise on its own.
+fn query_reports(
+    root: Option<&str>,
+    path: &str,
+) -> Result<(Vec<FileReport>, Option<usize>), String> {
+    let read_root = |dir: &str| {
+        program::load_dir(Path::new(dir)).map_err(|e| format!("cannot read {dir}: {e}"))
+    };
+    if Path::new(path).is_dir() {
+        return Ok((program::check(read_root(path)?), None));
+    }
+    if let Some(root) = root {
+        let reports = program::check(read_root(root)?);
+        let wanted = Path::new(path)
+            .canonicalize()
+            .map_err(|e| format!("cannot read {path}: {e}"))?;
+        let file = reports
+            .iter()
+            .position(|r| !r.is_std && Path::new(&r.path).canonicalize().is_ok_and(|p| p == wanted))
+            .ok_or(format!("{path} is not under the source root {root}"))?;
+        return Ok((reports, Some(file)));
+    }
+    let src = read_source(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let file = SourceFile {
+        module: program::module_name_of_file(Path::new(path)),
+        path: path.to_string(),
+        src,
+    };
+    Ok((program::check(vec![file]), Some(0)))
+}
+
+/// `LINE:COL` in the queried file, as a byte offset.
+fn query_offset(reports: &[FileReport], file: Option<usize>, at: &str) -> Result<usize, String> {
+    let file = file.ok_or("`--at` needs a file, not a directory")?;
+    let (line, col) = at
+        .split_once(':')
+        .and_then(|(l, c)| Some((l.parse().ok()?, c.parse().ok()?)))
+        .ok_or(format!("`--at` takes LINE:COL, not `{at}`"))?;
+    LineIndex::new(&reports[file].src)
+        .offset(writ::span::Position { line, col })
+        .ok_or(format!("{at} is outside the file"))
+}
+
+fn show_location(l: &writ::query::Location) -> String {
+    format!("{}:{}:{}", l.file, l.line, l.col)
+}
+
+fn query_cmd(
+    root: Option<&str>,
+    path: &str,
+    kind: &str,
+    at: Option<&str>,
+    name: Option<&str>,
+    json: bool,
+) -> ExitCode {
+    use writ::query;
+    let run = || -> Result<serde_json::Value, String> {
+        let (reports, file) = query_reports(root, path)?;
+        if let Some(r) = reports.iter().find(|r| !r.is_std && !r.is_ok()) {
+            print_diagnostics(&r.path, &r.src, &r.diagnostics, r.truncated);
+        }
+        let offset = at.map(|a| query_offset(&reports, file, a)).transpose()?;
+        if kind == "at" {
+            let (Some(offset), Some(file)) = (offset, file) else {
+                return Err("`writ query <file> at` needs `--at LINE:COL`".to_string());
+            };
+            let found = query::at(&reports, file, offset);
+            if !json {
+                if let (Some(e), Some(t)) = (&found.expression, &found.ty) {
+                    println!("type: {t}  (of `{e}`)");
+                }
+                if let (Some(n), Some(t)) = (&found.name, &found.target) {
+                    println!("name: {n} -> {t}");
+                }
+                if let Some(d) = &found.definition {
+                    println!("defined at {}", show_location(d));
+                }
+            }
+            return Ok(serde_json::to_value(found).expect("serializes"));
+        }
+        let targets = match (name, offset, file) {
+            (Some(n), _, _) => query::find(&reports, n),
+            (None, Some(offset), Some(file)) => query::at(&reports, file, offset)
+                .target
+                .into_iter()
+                .collect(),
+            _ => {
+                return Err(format!(
+                    "`writ query {kind}` needs `--name NAME` or `--at LINE:COL`"
+                ));
+            }
+        };
+        if targets.is_empty() {
+            return Err(format!(
+                "no definition named `{}`",
+                name.or(at).unwrap_or("?")
+            ));
+        }
+        let mut out = Vec::new();
+        for target in &targets {
+            let definition = query::definition(&reports, file.unwrap_or(0), target);
+            let found = match kind {
+                "refs" => serde_json::to_value(query::uses(&reports, target)),
+                "callers" => serde_json::to_value(query::callers(&reports, target)),
+                "matches" => serde_json::to_value(query::matches(&reports, target)),
+                _ => {
+                    return Err(format!(
+                        "unknown query `{kind}`: use at, refs, callers or matches"
+                    ));
+                }
+            }
+            .expect("serializes");
+            if !json {
+                let place = definition.as_ref().map(show_location).unwrap_or_default();
+                println!("{target}  {place}");
+                for item in found.as_array().into_iter().flatten() {
+                    let loc: query::Location =
+                        serde_json::from_value(item["at"].clone()).expect("a location");
+                    let within = item["within"]
+                        .as_str()
+                        .map(|w| format!("  in {w}"))
+                        .unwrap_or_default();
+                    let variants = match item.get("variants") {
+                        Some(v) => {
+                            let names: Vec<&str> = v
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|x| x.as_str())
+                                .collect();
+                            let rest = if item["catch_all"] == true {
+                                " + catch-all"
+                            } else {
+                                ""
+                            };
+                            format!("  [{}{rest}]", names.join(", "))
+                        }
+                        None => String::new(),
+                    };
+                    println!("    {}{within}{variants}", show_location(&loc));
+                }
+            }
+            out.push(json!({ "target": target, "definition": definition, "results": found }));
+        }
+        Ok(json!({ "query": kind, "targets": out }))
+    };
+    match run() {
+        Ok(value) => {
+            if json {
+                println!("{value}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(2)
+        }
+    }
 }

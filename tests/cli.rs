@@ -236,3 +236,71 @@ fn test_command_runs_properties() {
     );
     assert!(stdout.contains("property `map` ... skipped: cannot generate a `fn(T) -> U`"));
 }
+
+/// Runs `writ query <path> <args>` and parses its JSON output.
+fn query(path: &str, args: &[&str]) -> serde_json::Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_writ"))
+        .args(["query", path])
+        .args(args)
+        .arg("--json")
+        .output()
+        .expect("writ runs");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    serde_json::from_slice(&out.stdout).expect("JSON output")
+}
+
+#[test]
+fn query_answers_what_is_at_a_position() {
+    let found = query("examples/bank.writ", &["at", "--at", "45:20"]);
+    assert_eq!(found["type"], "Bool");
+    assert_eq!(found["expression"], "account.frozen");
+    assert_eq!(found["target"], "bank::Account::frozen");
+    assert_eq!(found["definition"]["line"], 16);
+    let local = query("examples/bank.writ", &["at", "--at", "53:20"]);
+    assert_eq!(local["name"], "account");
+    assert_eq!(local["type"], "Account");
+    assert_eq!(local["definition"]["line"], 44);
+}
+
+#[test]
+fn query_finds_uses_callers_and_match_sites() {
+    let refs = query("examples/bank.writ", &["refs", "--name", "Ledger.find"]);
+    let target = &refs["targets"][0];
+    assert_eq!(target["target"], "bank::Ledger::find");
+    let within: Vec<&str> = target["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["within"].as_str().unwrap())
+        .collect();
+    assert_eq!(within, ["Ledger", "withdraw", "withdraw", "withdraw"]);
+
+    let callers = query("examples", &["callers", "--name", "withdraw"]);
+    let results = &callers["targets"][0]["results"];
+    assert_eq!(results.as_array().unwrap().len(), 1);
+    assert_eq!(results[0]["within"], "test \"withdraw refuses overdrafts\"");
+
+    let matches = query(
+        "examples/bank.writ",
+        &["matches", "--name", "WithdrawError"],
+    );
+    let site = &matches["targets"][0]["results"][0];
+    assert_eq!(site["within"], "describe");
+    assert_eq!(site["catch_all"], false);
+    assert_eq!(site["variants"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn query_reports_bad_requests() {
+    let out = Command::new(env!("CARGO_BIN_EXE_writ"))
+        .args(["query", "examples/bank.writ", "refs", "--name", "Nope"])
+        .output()
+        .expect("writ runs");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("no definition named `Nope`"));
+    let out = Command::new(env!("CARGO_BIN_EXE_writ"))
+        .args(["query", "examples", "at", "--at", "1:1"])
+        .output()
+        .expect("writ runs");
+    assert!(stderr(&out).contains("`--at` needs a file"));
+}

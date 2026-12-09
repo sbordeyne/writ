@@ -568,3 +568,99 @@ pub struct FieldPattern {
     pub name: Ident,
     pub pattern: Pattern,
 }
+
+impl Block {
+    /// Calls `f` on every expression of the block, outermost first.
+    pub fn walk<'a>(&'a self, f: &mut impl FnMut(&'a Expr)) {
+        for s in &self.stmts {
+            match &s.kind {
+                StmtKind::Let { value, .. } | StmtKind::Assert(value) | StmtKind::Expr(value) => {
+                    value.walk(f)
+                }
+                StmtKind::Assign { target, value } => {
+                    target.walk(f);
+                    value.walk(f);
+                }
+                StmtKind::Return(value) => value.iter().for_each(|v| v.walk(f)),
+                StmtKind::While {
+                    cond,
+                    invariants,
+                    body,
+                } => {
+                    cond.walk(f);
+                    invariants.iter().for_each(|i| i.walk(f));
+                    body.walk(f);
+                }
+                StmtKind::For {
+                    iter,
+                    invariants,
+                    body,
+                    ..
+                } => {
+                    iter.walk(f);
+                    invariants.iter().for_each(|i| i.walk(f));
+                    body.walk(f);
+                }
+                StmtKind::Break | StmtKind::Continue | StmtKind::Note(_) => {}
+            }
+        }
+    }
+}
+
+impl Expr {
+    /// Calls `f` on this expression and every expression inside it, outermost first.
+    pub fn walk<'a>(&'a self, f: &mut impl FnMut(&'a Expr)) {
+        f(self);
+        match &self.kind {
+            ExprKind::List(items) => items.iter().for_each(|i| i.walk(f)),
+            ExprKind::Unary { operand, .. } | ExprKind::Try(operand) => operand.walk(f),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                lhs.walk(f);
+                rhs.walk(f);
+            }
+            ExprKind::Call { callee, args } => {
+                callee.walk(f);
+                args.iter().for_each(|a| a.value.walk(f));
+            }
+            ExprKind::Field { base, .. } => base.walk(f),
+            ExprKind::Record { ctor, fields } => {
+                ctor.walk(f);
+                fields.iter().for_each(|fi| fi.value.walk(f));
+            }
+            ExprKind::With { base, fields } => {
+                base.walk(f);
+                fields.iter().for_each(|fi| fi.value.walk(f));
+            }
+            ExprKind::If {
+                branches,
+                else_block,
+            } => {
+                for b in branches {
+                    b.cond.walk(f);
+                    b.body.walk(f);
+                }
+                else_block.iter().for_each(|b| b.walk(f));
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                scrutinee.walk(f);
+                for arm in arms {
+                    arm.guard.iter().for_each(|g| g.walk(f));
+                    arm.body.walk(f);
+                }
+            }
+            ExprKind::Lambda { body, .. } => body.walk(f),
+            ExprKind::Interpolated(parts) => {
+                for part in parts {
+                    if let StrPart::Expr(e) = part {
+                        e.walk(f);
+                    }
+                }
+            }
+            ExprKind::Lit(_)
+            | ExprKind::Name(_)
+            | ExprKind::SelfRef
+            | ExprKind::Hole(_)
+            | ExprKind::Error => {}
+        }
+    }
+}

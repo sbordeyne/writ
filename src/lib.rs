@@ -15,6 +15,7 @@ pub mod lexer;
 pub mod naming;
 pub mod parser;
 pub mod program;
+pub mod query;
 pub mod resolve;
 pub mod span;
 pub mod suggest;

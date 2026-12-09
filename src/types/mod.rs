@@ -51,6 +51,8 @@ pub struct TypeOutput {
     pub caps: Vec<FnCaps>,
     /// The type of every checked expression, by span; for the verifier.
     pub types: HashMap<Span, Ty>,
+    /// Method and field names after a `.`, and what each one names (`bank::Ledger::find`).
+    pub method_refs: Vec<(Span, crate::resolve::DefId)>,
 }
 
 /// Type checks every module marked `check`; one output per input, in order.

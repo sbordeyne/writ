@@ -1053,6 +1053,8 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             self.error(codes::NO_METHOD, name.span, message);
             return Ty::Error;
         }
+        let target = DefId(format!("{}::{}", def.0, name.name));
+        self.out.method_refs.push((name.span, target));
         let (map, _) = self.instantiate(method, span);
         let params = self.sig_params(method.module, method.sig, &map);
         self.args(&params, args, span, &name.name);
@@ -1103,6 +1105,10 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             });
             return Ty::Error;
         };
+        if let Ty::Named(def, _) = &recv {
+            let target = DefId(format!("{}::{}", def.0, name.name));
+            self.out.method_refs.push((name.span, target));
+        }
         let (map, owner) = self.instantiate(method, span);
         if !bound_receiver {
             self.coerce(&recv, &owner, base.span);
@@ -1372,6 +1378,8 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             return Ty::Error;
         };
         if let Some(t) = self.field_ty(&recv, &name.name) {
+            let target = DefId(format!("{}::{}", def.0, name.name));
+            self.out.method_refs.push((name.span, target));
             return t;
         }
         let is_method = self
