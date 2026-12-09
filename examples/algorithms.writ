@@ -45,7 +45,9 @@ pub fn binary_search(items: List<Int> where sorted, target: Int) -> Option<Int w
 do
     var lo = 0
     var hi = items.len()
-    while lo < hi do
+    while lo < hi
+        invariant lo >= 0 and lo <= hi and hi <= items.len()
+    do
         note "lo + (hi - lo) / 2 cannot overflow, unlike (lo + hi) / 2"
         let mid = lo + (hi - lo) / 2
         let value = items.at(mid)

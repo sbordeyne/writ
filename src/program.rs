@@ -114,10 +114,13 @@ fn proven_obligations(
     for &m in modules {
         let mut obligations = crate::verify::obligations(env, m);
         crate::verify::solve(&mut obligations, &solver);
-        for o in obligations
+        // A check is skipped only when every obligation at its span is proved.
+        let open: HashSet<crate::span::Span> = obligations
             .iter()
-            .filter(|o| o.status == crate::verify::Status::Proved)
-        {
+            .filter(|o| o.status != crate::verify::Status::Proved)
+            .map(|o| o.span)
+            .collect();
+        for o in obligations.iter().filter(|o| !open.contains(&o.span)) {
             out.insert((m, o.span));
         }
     }

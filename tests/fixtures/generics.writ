@@ -1,0 +1,84 @@
+pub record Counter
+    intent "A bounded counter."
+    value: Int where >= 0
+    limit: Int
+    invariant self.value <= self.limit
+end Counter
+
+impl Counter
+    pub fn room(self) -> Int where >= 0
+        ensures result == self.limit - self.value
+        intent "How much the counter can still grow."
+    do
+        self.limit - self.value
+    end room
+end impl
+
+pub fn bump(var c: Counter, by: Int where >= 0)
+    requires by <= c.room()
+    ensures c.value == old(c.value) + by
+    ensures c.limit == old(c.limit)
+    intent "Grow the counter."
+do
+    c.value = c.value + by
+end bump
+
+pub fn bad_bump(var c: Counter, by: Int where >= 0)
+    ensures c.value == old(c.value) + by
+    intent "Grow the counter, forgetting the limit."
+do
+    c.value = c.value + by
+end bad_bump
+
+pub fn twice(c: Counter) -> Int
+    requires c.room() >= 2
+    ensures result == c.value + 2
+    intent "Bump a copy twice."
+do
+    var d: Counter = c
+    bump(c: d, by: 1)
+    bump(c: d, by: 1)
+    d.value
+end twice
+
+pub fn total(items: List<Int where >= 0>) -> Int where >= 0
+    intent "Sum of non-negative numbers."
+do
+    var sum = 0
+    for item in items
+        invariant sum >= 0
+    do
+        sum = sum + item
+    end for
+    sum
+end total
+
+pub fn first_or_zero(items: List<Int>) -> Int
+    ensures items.len() == 0 => result == 0
+    intent "The first item, or 0."
+do
+    match items.first()
+    case Some(x) then
+        x
+    case None then
+        0
+    end match
+end first_or_zero
+
+pub fn appended(items: List<Int>) -> List<Int>
+    ensures result.len() == items.len() + 1
+    ensures result.at(items.len()) == 7
+    intent "Add a seven."
+do
+    items.push(7)
+end appended
+
+test "counters and lists" do
+    var c: Counter = Counter { value: 1, limit: 5 }
+    bump(c: c, by: 2)
+    assert c.value == 3
+    assert twice(c) == 5
+    assert total([1, 2, 3]) == 6
+    assert first_or_zero([]) == 0
+    assert appended([1]).len() == 2
+end test

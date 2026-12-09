@@ -56,11 +56,11 @@ fn obligations_are_collected() {
 fn unsupported_functions_say_why() {
     let src = std::fs::read_to_string("examples/algorithms.writ").unwrap();
     let obs = obligations(&src);
-    let search = obs.iter().find(|o| o.function == "binary_search").unwrap();
+    let port = obs.iter().find(|o| o.function == "parse_port").unwrap();
     assert_eq!(
-        search.status,
+        port.status,
         Status::Unsupported {
-            reason: "generic type `List<Int>`".to_string()
+            reason: "type `String`".to_string()
         }
     );
     let map = obs.iter().find(|o| o.function == "map").unwrap();
@@ -70,7 +70,7 @@ fn unsupported_functions_say_why() {
             reason: "generic function".to_string()
         }
     );
-    for name in ["gcd", "fibonacci", "collatz_steps"] {
+    for name in ["gcd", "fibonacci", "collatz_steps", "binary_search"] {
         assert!(
             obs.iter()
                 .filter(|o| o.function == name)
@@ -289,5 +289,132 @@ fn results_are_cached_by_obligation() {
         hits,
         first.len() - 2,
         "only abs's two obligations are solved again"
+    );
+}
+
+/// The status of each obligation of `src`, as "proved" or the counterexample.
+fn statuses(src: &str) -> Vec<(String, String, String)> {
+    let Some(solver) = solver() else {
+        return Vec::new();
+    };
+    let mut obs = obligations(src);
+    solve(&mut obs, &solver);
+    obs.into_iter()
+        .map(|o| {
+            let status = match o.status {
+                Status::Proved => "proved".to_string(),
+                Status::Failed { counterexample } => {
+                    let values: Vec<String> = counterexample
+                        .iter()
+                        .map(|(n, v)| format!("{n} = {v}"))
+                        .collect();
+                    format!("failed: {}", values.join(", "))
+                }
+                other => format!("{other:?}"),
+            };
+            (o.function, o.kind, status)
+        })
+        .collect()
+}
+
+#[test]
+fn binary_search_is_proved_and_its_mutants_are_not() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = std::fs::read_to_string("examples/algorithms.writ").unwrap();
+    let search: Vec<_> = statuses(&src)
+        .into_iter()
+        .filter(|(f, _, _)| f == "binary_search")
+        .collect();
+    assert_eq!(search.len(), 11, "{search:?}");
+    assert!(search.iter().all(|(_, _, s)| s == "proved"), "{search:?}");
+
+    let unbounded = src.replace(" and hi <= items.len()", "");
+    let results = statuses(&unbounded);
+    let at = results
+        .iter()
+        .find(|(f, k, _)| f == "binary_search" && k == "precondition of at")
+        .unwrap();
+    assert!(at.2.starts_with("failed: items = ["), "{at:?}");
+
+    let wrong = src.replace("return Some(mid)", "return Some(lo)");
+    let results = statuses(&wrong);
+    assert!(
+        results.iter().any(|(f, k, s)| f == "binary_search"
+            && k == "ensures (return in a loop)"
+            && s.starts_with("failed")),
+        "{results:?}"
+    );
+}
+
+#[test]
+fn var_parameters_methods_and_lists_are_verified() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = std::fs::read_to_string("tests/fixtures/generics.writ").unwrap();
+    let results = statuses(&src);
+    assert_eq!(results.len(), 17, "{results:?}");
+    for (function, kind, status) in &results {
+        if function == "bad_bump" && kind == "record invariants" {
+            assert!(
+                status.starts_with("failed: by = ") && status.contains("c = Counter { value: "),
+                "{status}"
+            );
+        } else {
+            assert_eq!(status, "proved", "{function} {kind}");
+        }
+    }
+    let smt = obligations(&src);
+    let first = smt.iter().find(|o| o.function == "first_or_zero").unwrap();
+    assert!(
+        first.smt.contains("(declare-datatypes ((D_Option_Int 0))"),
+        "{}",
+        first.smt
+    );
+}
+
+#[test]
+fn the_bank_withdrawal_is_proved_through_its_interface() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = std::fs::read_to_string("examples/bank.writ").unwrap();
+    let withdraw: Vec<_> = statuses(&src)
+        .into_iter()
+        .filter(|(f, _, _)| f == "withdraw")
+        .collect();
+    assert!(withdraw.len() >= 2, "{withdraw:?}");
+    assert!(
+        withdraw.iter().all(|(_, _, s)| s == "proved"),
+        "{withdraw:?}"
+    );
+    let smt = obligations(&src);
+    let ensures = smt
+        .iter()
+        .find(|o| o.function == "withdraw" && o.kind == "ensures")
+        .unwrap();
+    assert!(
+        ensures.smt.contains("(declare-sort I_Ledger 0)"),
+        "{}",
+        ensures.smt
+    );
+    assert!(
+        ensures
+            .smt
+            .contains("(declare-fun |main::Ledger.find(I_Ledger,Int)|")
+    );
+
+    let off_by_one = src.replace("Ok(updated.balance)", "Ok(updated.balance + 1)");
+    let results = statuses(&off_by_one);
+    assert!(
+        results
+            .iter()
+            .any(|(f, k, s)| f == "withdraw" && k == "ensures" && s.starts_with("failed")),
+        "{results:?}"
     );
 }
