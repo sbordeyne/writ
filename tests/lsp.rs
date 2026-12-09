@@ -113,3 +113,45 @@ fn positions_count_utf16_code_units() {
         json!({ "line": 2, "character": 12 })
     );
 }
+
+#[test]
+fn quick_fixes_and_formatting() {
+    let uri = "file:///tmp/fixes.writ";
+    let text = "fn f(amount: Int) -> Int\ndo\n    amuont+1\nend f\n";
+    let doc = json!({ "uri": uri });
+    let replies = session(&[
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri, "text": text } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {
+            "textDocument": doc,
+            "range": { "start": { "line": 2, "character": 4 }, "end": { "line": 2, "character": 4 } },
+            "context": { "diagnostics": [] },
+        } }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "textDocument/formatting", "params": { "textDocument": doc, "options": {} } }),
+    ]);
+    let caps = &reply(&replies, 1)["capabilities"];
+    assert_eq!(caps["documentFormattingProvider"], true);
+    let actions = reply(&replies, 2).as_array().unwrap();
+    let quick = actions
+        .iter()
+        .find(|a| a["kind"] == "quickfix")
+        .expect("a quick fix");
+    let edit = &quick["edit"]["changes"][uri][0];
+    assert_eq!(edit["newText"], "amount");
+    assert_eq!(edit["range"]["start"], json!({ "line": 2, "character": 4 }));
+    let all = actions
+        .iter()
+        .find(|a| a["kind"] == "source.fixAll")
+        .expect("fix all");
+    assert!(
+        all["edit"]["changes"][uri][0]["newText"]
+            .as_str()
+            .unwrap()
+            .contains("amount+1")
+    );
+    let formatted = &reply(&replies, 3)[0];
+    assert_eq!(
+        formatted["newText"],
+        "fn f(amount: Int) -> Int\ndo\n    amuont + 1\nend f\n"
+    );
+}

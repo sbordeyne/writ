@@ -1,6 +1,7 @@
 //! A Language Server Protocol server over stdio (M6, `writ lsp`), built on
 //! `writ query`: diagnostics on open and change, hover (type and definition),
-//! go to definition, and find references. Messages are JSON-RPC with
+//! go to definition, find references, quick fixes (the diagnostics' fixes,
+//! one by one or all at once) and formatting. Messages are JSON-RPC with
 //! `Content-Length` framing; positions are converted to and from UTF-16 code
 //! units, as LSP counts them.
 //!
@@ -62,6 +63,8 @@ impl Server {
                         "hoverProvider": true,
                         "definitionProvider": true,
                         "referencesProvider": true,
+                        "codeActionProvider": { "codeActionKinds": ["quickfix", "source.fixAll"] },
+                        "documentFormattingProvider": true,
                     },
                     "serverInfo": { "name": "writ" },
                 }))
@@ -130,6 +133,8 @@ impl Server {
                 }
                 Value::Array(found)
             })),
+            "textDocument/codeAction" => Some(self.code_actions(params)),
+            "textDocument/formatting" => Some(self.formatting(params)),
             _ if id.is_some() => {
                 return vec![json!({
                     "jsonrpc": "2.0",
@@ -206,21 +211,72 @@ impl Server {
         let found = r
             .diagnostics
             .iter()
-            .map(|d| {
-                let mut message = d.message.clone();
-                if let Some(help) = &d.help {
-                    message.push_str(&format!("\nhelp: {help}"));
-                }
-                json!({
-                    "range": range(&r.src, d.span.lo, d.span.hi),
-                    "severity": if d.severity == Severity::Error { 1 } else { 2 },
-                    "code": d.code,
-                    "source": "writ",
-                    "message": message,
-                })
-            })
+            .map(|d| lsp_diagnostic(&r.src, d))
             .collect();
         publish(uri, found)
+    }
+
+    /// The fixes of the diagnostics in the requested range, and one action
+    /// that applies every fix of the document (`writ fix`).
+    fn code_actions(&self, params: &Value) -> Value {
+        let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+        let Some(checked) = self.check(uri) else {
+            return json!([]);
+        };
+        let r = &checked.0[checked.1];
+        let at = |p: &Value| {
+            let line = p["line"].as_u64().unwrap_or(0) as usize;
+            let character = p["character"].as_u64().unwrap_or(0) as usize;
+            offset(&r.src, line, character).unwrap_or(0)
+        };
+        let (lo, hi) = (at(&params["range"]["start"]), at(&params["range"]["end"]));
+        let mut actions = Vec::new();
+        for d in &r.diagnostics {
+            let Some(fix) = &d.fix else {
+                continue;
+            };
+            if d.span.lo > hi || d.span.hi < lo {
+                continue;
+            }
+            let edits: Vec<Value> = fix
+                .edits
+                .iter()
+                .map(|e| json!({ "range": range(&r.src, e.span.lo, e.span.hi), "newText": e.replacement }))
+                .collect();
+            actions.push(json!({
+                "title": fix.message,
+                "kind": "quickfix",
+                "diagnostics": [lsp_diagnostic(&r.src, d)],
+                "edit": { "changes": { uri: edits } },
+            }));
+        }
+        let fixed = crate::diagnostic::apply_fixes_counted(&r.src, &r.diagnostics);
+        if fixed.applied > 0 {
+            actions.push(json!({
+                "title": format!("Apply all {} fixes", fixed.applied),
+                "kind": "source.fixAll",
+                "edit": { "changes": { uri: [whole(&r.src, fixed.text)] } },
+            }));
+        }
+        Value::Array(actions)
+    }
+
+    /// The canonical form of the document, as `writ fmt` prints it; nothing
+    /// when it has syntax errors.
+    fn formatting(&self, params: &Value) -> Value {
+        let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+        let Some(text) = self.docs.get(uri) else {
+            return Value::Null;
+        };
+        let parsed = crate::parse(text);
+        if !parsed.is_ok() {
+            return Value::Null;
+        }
+        let formatted = crate::format_module(&parsed.module);
+        match formatted == *text {
+            true => json!([]),
+            false => json!([whole(text, formatted)]),
+        }
     }
 
     /// Runs `f` on the program and the byte offset of the request's position.
@@ -240,6 +296,25 @@ impl Server {
             None => Value::Null,
         }
     }
+}
+
+fn lsp_diagnostic(src: &str, d: &crate::Diagnostic) -> Value {
+    let mut message = d.message.clone();
+    if let Some(help) = &d.help {
+        message.push_str(&format!("\nhelp: {help}"));
+    }
+    json!({
+        "range": range(src, d.span.lo, d.span.hi),
+        "severity": if d.severity == Severity::Error { 1 } else { 2 },
+        "code": d.code,
+        "source": "writ",
+        "message": message,
+    })
+}
+
+/// An edit replacing the whole of `src` with `text`.
+fn whole(src: &str, text: String) -> Value {
+    json!({ "range": range(src, 0, src.len()), "newText": text })
 }
 
 fn publish(uri: &str, diagnostics: Vec<Value>) -> Value {
