@@ -222,7 +222,8 @@ fn analyze(
             check: !crate::diagnostic::fails(&out.diagnostics, false),
         })
         .collect();
-    let typed = typecheck(&type_inputs);
+    let mut typed = typecheck(&type_inputs);
+    let env = crate::types::env::Env::build(&type_inputs).with_types(&mut typed);
     let user_ok = (0..user_count).all(|i| {
         let errors = |d: &[crate::diagnostic::Diagnostic]| crate::diagnostic::fails(d, false);
         !errors(&parsed[i].diagnostics)
@@ -231,7 +232,6 @@ fn analyze(
     });
     let results = match tests {
         Some(options) if user_ok => {
-            let env = crate::types::env::Env::build(&type_inputs);
             let modules: Vec<usize> = (0..user_count).collect();
             // Deep recursion in a test must hit the interpreter's depth limit, not the stack.
             let proven = if options.verified {
@@ -294,7 +294,6 @@ fn analyze(
         _ => None,
     };
     let obligations = (verify && user_ok).then(|| {
-        let env = crate::types::env::Env::build(&type_inputs);
         (0..user_count)
             .map(|i| FileObligations {
                 path: all[i].path.clone(),

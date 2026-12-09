@@ -125,6 +125,8 @@ struct Fcx<'e, 'a, 'o> {
     inferred_lets: Vec<(String, Span, Ty)>,
     /// Generic bounds to check once inference is done: (type, interface, call site).
     obligations: Vec<(Ty, DefId, Span)>,
+    /// The type of each expression checked so far, zonked into the output at the end.
+    types: Vec<(Span, Ty)>,
     out: &'o mut TypeOutput,
 }
 
@@ -146,6 +148,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             holes: Vec::new(),
             obligations: Vec::new(),
             inferred_lets: Vec::new(),
+            types: Vec::new(),
             out,
         }
     }
@@ -224,6 +227,10 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
     }
 
     fn finish(mut self) {
+        for (span, t) in std::mem::take(&mut self.types) {
+            let t = self.infer.zonk(&t);
+            self.out.types.entry(span).or_insert(t);
+        }
         for (name, span, t) in std::mem::take(&mut self.inferred_lets) {
             let t = self.infer.zonk(&t);
             if t.has_var() {
@@ -626,6 +633,11 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
     // ------------------------------------------------------------ expressions
 
     fn check(&mut self, e: &Expr, expected: &Ty) {
+        self.check_kind(e, expected);
+        self.types.push((e.span, expected.clone()));
+    }
+
+    fn check_kind(&mut self, e: &Expr, expected: &Ty) {
         match &e.kind {
             ExprKind::Lambda { params, ret, body } => {
                 let t = self.lambda(params, ret.as_ref(), body, Some(expected), e.span);
@@ -673,6 +685,12 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
     }
 
     fn infer(&mut self, e: &Expr) -> Ty {
+        let t = self.infer_kind(e);
+        self.types.push((e.span, t.clone()));
+        t
+    }
+
+    fn infer_kind(&mut self, e: &Expr) -> Ty {
         match &e.kind {
             ExprKind::Lit(Lit::Int(_)) => Ty::prim(ty::INT),
             ExprKind::Lit(Lit::Float(_)) => Ty::prim(ty::FLOAT),

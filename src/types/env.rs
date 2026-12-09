@@ -52,6 +52,8 @@ pub(crate) struct ModuleEnv<'a> {
     pub refs: HashMap<Span, DefId>,
     /// Kind of each local binding (`let`, `var`, `param`...), by its id.
     pub local_kinds: HashMap<String, &'static str>,
+    /// The type of each expression, once the module is type checked.
+    pub types: HashMap<Span, Ty>,
 }
 
 pub(crate) struct ImplInfo<'a> {
@@ -109,6 +111,7 @@ impl<'a> Env<'a> {
                 src: m.src,
                 refs,
                 local_kinds,
+                types: HashMap::new(),
             });
         }
         for (i, m) in inputs.iter().enumerate() {
@@ -123,6 +126,14 @@ impl<'a> Env<'a> {
             }
         }
         env
+    }
+
+    /// Attaches the expression types found by the type checker, one output per module.
+    pub(crate) fn with_types(mut self, typed: &mut [super::TypeOutput]) -> Self {
+        for (m, out) in self.modules.iter_mut().zip(typed) {
+            m.types = std::mem::take(&mut out.types);
+        }
+        self
     }
 
     fn collect_impls(&mut self, module: usize, ast: &'a Module) {

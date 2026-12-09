@@ -20,6 +20,7 @@ use crate::diagnostic::Diagnostic;
 use crate::resolve::Resolution;
 use crate::span::Span;
 use serde::Serialize;
+use std::collections::HashMap;
 
 pub struct TypeInput<'a> {
     pub name: &'a str,
@@ -48,6 +49,8 @@ pub struct TypeOutput {
     pub holes: Vec<Hole>,
     /// Capability parameters of each function and method.
     pub caps: Vec<FnCaps>,
+    /// The type of every checked expression, by span; for the verifier.
+    pub types: HashMap<Span, Ty>,
 }
 
 /// Type checks every module marked `check`; one output per input, in order.
