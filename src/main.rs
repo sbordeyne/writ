@@ -18,6 +18,7 @@
 //!                                          answer questions for agents: what is at a position
 //!                                          (type, name, definition), the uses or callers of a
 //!                                          definition, the `match`es over an enum
+//! writ lsp                                 serve the Language Server Protocol on stdio
 //! writ tokens <file|-> [--json]           print the token stream
 //! writ fmt    <file|-> [--check|--write]  print the canonical form
 //! writ fix    <file|-> [--write]          apply every machine-applicable fix
@@ -46,6 +47,16 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    if command == "lsp" {
+        let stdin = std::io::stdin();
+        return match writ::lsp::serve(stdin.lock(), std::io::stdout()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if matches!(command.as_str(), "help" | "--help" | "-h") {
         println!("{USAGE}");
         return ExitCode::SUCCESS;

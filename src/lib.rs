@@ -12,6 +12,7 @@ pub mod diagnostic;
 pub mod fmt;
 pub(crate) mod interp;
 pub mod lexer;
+pub mod lsp;
 pub mod naming;
 pub mod parser;
 pub mod program;
