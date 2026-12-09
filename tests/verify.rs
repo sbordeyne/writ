@@ -482,3 +482,31 @@ fn var_self_methods_are_verified() {
         }
     }
 }
+
+#[test]
+fn break_and_continue_are_verified() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = std::fs::read_to_string("tests/fixtures/jumps.writ").unwrap();
+    let results = statuses(&src);
+    assert_eq!(results.len(), 19, "{results:?}");
+    for (function, kind, status) in &results {
+        if function == "bad_continue" && kind == "loop invariant preserved" {
+            assert!(status.starts_with("failed: items = ["), "{status}");
+        } else {
+            assert_eq!(status, "proved", "{function} {kind}");
+        }
+    }
+    let leaky = src.replace(
+        "            break\n        end if\n        i = i + 1\n    end while\n    i\n",
+        "            break\n        end if\n        i = i + 1\n    end while\n    i + 1\n",
+    );
+    assert!(
+        statuses(&leaky)
+            .iter()
+            .any(|(f, k, s)| f == "after_break" && k == "ensures" && s.starts_with("failed")),
+        "the state after the loop is the state at the break"
+    );
+}

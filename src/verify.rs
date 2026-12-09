@@ -155,6 +155,10 @@ struct State {
     done: Option<String>,
     /// The value returned, when `done`.
     ret: Option<String>,
+    /// True once the current loop iteration was left by `break` or `continue`.
+    jump: Option<String>,
+    /// True once the current loop iteration was left by `break`.
+    broke: Option<String>,
 }
 
 /// An obligation found inside the body: (kind, text, span, goal).
@@ -190,6 +194,8 @@ struct Body<'e, 'a> {
     self_ty: Option<ty::Ty>,
     /// The variables as they were on entry, for `old(e)`.
     old_vars: Option<BTreeMap<String, String>>,
+    /// How many loops enclose the current point.
+    loops: usize,
     /// What `self` stood for on entry, for `old(e)`.
     old_self: Option<(String, Sort)>,
     /// Uninterpreted sorts declared so far: SMT name to DefId.
@@ -217,6 +223,7 @@ impl<'e, 'a> Body<'e, 'a> {
             self_term: None,
             self_ty,
             old_vars: None,
+            loops: 0,
             old_self: None,
             opaques: HashMap::new(),
             functions: HashSet::new(),
@@ -693,8 +700,8 @@ impl<'e, 'a> Body<'e, 'a> {
     /// The condition under which the current point is reached.
     fn guard(&self) -> String {
         let mut parts = self.path.clone();
-        if let Some(done) = &self.state.done {
-            parts.push(format!("(not {done})"));
+        for flag in [&self.state.done, &self.state.jump].into_iter().flatten() {
+            parts.push(format!("(not {flag})"));
         }
         and(&parts)
     }
@@ -834,7 +841,39 @@ impl<'e, 'a> Body<'e, 'a> {
         let mut value = None;
         for (i, s) in b.stmts.iter().enumerate() {
             let last = i + 1 == b.stmts.len();
-            value = None;
+            // After a `break` or `continue`, the rest of the iteration changes nothing.
+            let jumped = self
+                .state
+                .jump
+                .clone()
+                .map(|j| (j, self.state.vars.clone()));
+            value = self.stmt(s, last)?;
+            if let Some((j, before)) = jumped {
+                self.keep_if(&j, &before);
+            }
+        }
+        Ok(value)
+    }
+
+    /// Where `cond` holds, the variables keep their values in `before`.
+    fn keep_if(&mut self, cond: &str, before: &BTreeMap<String, String>) {
+        for (id, old) in before {
+            let Some(new) = self.state.vars.get(id).cloned() else {
+                continue;
+            };
+            if new != *old {
+                let sort = self.sorts.get(&new).cloned().unwrap_or(Sort::Int);
+                let kept = self.define("l", sort, &format!("(ite {cond} {old} {new})"));
+                self.state.vars.insert(id.clone(), kept);
+            }
+        }
+    }
+
+    /// Executes one statement; returns its value when it is the last
+    /// expression of its block.
+    fn stmt(&mut self, s: &'a Stmt, last: bool) -> T<Option<String>> {
+        let mut value = None;
+        {
             match &s.kind {
                 StmtKind::Let { name, value: v, .. } => {
                     let term = self.expr(v)?;
@@ -875,7 +914,18 @@ impl<'e, 'a> Body<'e, 'a> {
                 }
                 StmtKind::Note(_) => {}
                 StmtKind::Break | StmtKind::Continue => {
-                    return Err("`break` or `continue`".to_string());
+                    if self.loops == 0 {
+                        return Err("`break` or `continue` outside a loop".to_string());
+                    }
+                    let g = self.guard();
+                    let or = |flag: &Option<String>| match flag {
+                        Some(f) => format!("(or {f} {g})"),
+                        None => g.clone(),
+                    };
+                    if matches!(s.kind, StmtKind::Break) {
+                        self.state.broke = Some(or(&self.state.broke));
+                    }
+                    self.state.jump = Some(or(&self.state.jump));
                 }
                 StmtKind::Expr(e) => {
                     let v = self.expr(e)?;
@@ -992,7 +1042,11 @@ impl<'e, 'a> Body<'e, 'a> {
             self.path.len(),
         );
         bind(self);
+        self.state.jump = None;
+        self.state.broke = None;
+        self.loops += 1;
         let run = self.exec(body);
+        self.loops -= 1;
         let after = std::mem::replace(&mut self.state, state);
         // Sorts, datatypes and functions stay declared: they are recorded as such.
         let kept: Vec<String> = self
@@ -1103,6 +1157,9 @@ impl<'e, 'a> Body<'e, 'a> {
             modified.push(c.clone());
         }
         let entry = self.state.clone();
+        // The loop only runs where an enclosing iteration has not been left.
+        let outer_jump = entry.jump.as_ref().map(|j| format!("(not {j})"));
+        self.path.extend(outer_jump.clone());
 
         // Preservation: one iteration from any state satisfying the invariants.
         self.havoc(&modified);
@@ -1112,11 +1169,30 @@ impl<'e, 'a> Body<'e, 'a> {
         self.path.push(and(&assumed));
         self.path.push(c);
         bind(self);
-        self.exec(body)?;
+        self.state.jump = None;
+        self.state.broke = None;
+        self.loops += 1;
+        let run = self.exec(body);
+        self.loops -= 1;
+        run?;
         let returns = self.state.done != entry.done;
         if returns {
             self.loop_return_goals(&entry)?;
         }
+        // A `break` leaves the loop in the state it reached; a `continue`
+        // ends the iteration, so the invariants must hold there too.
+        let broke = self.state.broke.take();
+        let exit = broke.as_ref().map(|b| {
+            let mut when = self.path.clone();
+            when.extend(self.state.done.iter().map(|d| format!("(not {d})")));
+            when.push(b.clone());
+            let values: Vec<(String, String)> = modified
+                .iter()
+                .filter_map(|id| self.state.vars.get(id).map(|t| (id.clone(), t.clone())))
+                .collect();
+            (and(&when), values)
+        });
+        self.state.jump = broke;
         if let Some(counter) = &counter {
             let current = self.state.vars[counter].clone();
             let next = self.define("l", Sort::Int, &format!("(+ {current} 1)"));
@@ -1128,12 +1204,29 @@ impl<'e, 'a> Body<'e, 'a> {
         }
         self.path.truncate(self.path.len() - 2);
 
-        // After the loop: only the invariants and the negated condition are known.
+        // After the loop: only the invariants and the negated condition are
+        // known, unless a `break` left it, in the state it had then.
         self.state = entry.clone();
         self.havoc(&modified);
         let mut known = self.invariants_now(invariants)?;
         known.extend(implicit(self)?);
         known.push(format!("(not {})", cond(self)?));
+        if let Some((when, values)) = exit {
+            self.fresh += 1;
+            let b = format!("b_{}", self.fresh);
+            self.declare(&b, Sort::Bool);
+            let mut at_break = vec![when];
+            for (id, term) in values {
+                at_break.push(format!("(= {} {term})", self.state.vars[&id]));
+            }
+            let g = self.guard();
+            self.assumptions
+                .push(format!("(=> (and {g} {b}) {})", and(&at_break)));
+            known = vec![format!("(or {b} {})", and(&known))];
+        }
+        if outer_jump.is_some() {
+            self.path.pop();
+        }
         if !returns {
             self.assumptions
                 .push(format!("(=> {} {})", self.guard(), and(&known)));
@@ -1722,6 +1815,18 @@ impl<'e, 'a> Body<'e, 'a> {
                 .collect();
             merged.ret = Some(ite_chain(&conds, &rets.iter().collect::<Vec<_>>()));
         }
+        let flag = |f: fn(&State) -> &Option<String>| -> Option<String> {
+            let parts: Vec<String> = all
+                .iter()
+                .map(|(s, _)| f(s).clone().unwrap_or_else(|| "false".to_string()))
+                .collect();
+            parts
+                .iter()
+                .any(|p| p != "false")
+                .then(|| ite_chain(&conds, &parts.iter().collect::<Vec<_>>()))
+        };
+        merged.jump = flag(|s| &s.jump);
+        merged.broke = flag(|s| &s.broke);
         self.state = merged;
         let values: Option<Vec<String>> = all.iter().map(|(_, v)| v.clone()).collect();
         match values {
