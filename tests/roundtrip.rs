@@ -203,6 +203,23 @@ test \"uses the clock\"(clock: Clock, db: Db.Write) do
     assert true
 end test
 
+record Counter.Snapshot
+    n: Int
+end Snapshot
+
+enum Counter.Error
+    Overflow { at: Int }
+end Error
+
+fn snapshot(c: Counter) -> Result<Counter.Snapshot, Counter.Error>
+do
+    if c.n > 10 then
+        Err(Counter.Error.Overflow { at: c.n })
+    else
+        Ok(Counter.Snapshot { n: c.n })
+    end if
+end snapshot
+
 fn loops(n: Int) -> Int
 do
     var i = 0
@@ -277,6 +294,8 @@ fn parser_survives_random_mutations() {
         state
     };
     let fragments = [
+        "record A.B",
+        "enum A.B",
         "end",
         "end if",
         "if",

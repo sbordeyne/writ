@@ -156,6 +156,8 @@ pub struct ExternType {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RecordDecl {
+    /// `Net` in `record Net.Response`: the type this one is nested in.
+    pub owner: Option<Ident>,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub intent: Option<Intent>,
@@ -171,6 +173,8 @@ pub struct FieldDecl {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EnumDecl {
+    /// `Fs` in `enum Fs.Error`: the type this one is nested in.
+    pub owner: Option<Ident>,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub intent: Option<Intent>,

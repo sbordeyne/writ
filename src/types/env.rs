@@ -183,14 +183,14 @@ impl<'a> Env<'a> {
                 }
                 DeclKind::Record(r) => {
                     self.items.insert(
-                        item_id(name, &[&r.name.name]),
+                        nested_id(name, r.owner.as_ref(), &r.name),
                         Item::Record { module, decl: r },
                     );
                 }
                 DeclKind::Enum(e) => {
-                    let enum_id = item_id(name, &[&e.name.name]);
+                    let enum_id = nested_id(name, e.owner.as_ref(), &e.name);
                     for (index, v) in e.variants.iter().enumerate() {
-                        let id = item_id(name, &[&e.name.name, &v.name.name]);
+                        let id = DefId(format!("{}::{}", enum_id.0, v.name.name));
                         let enum_id = enum_id.clone();
                         self.items.insert(
                             id,

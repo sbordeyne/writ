@@ -7,11 +7,39 @@ pub extern type Db.Read
 pub extern type Db.Write
     intent "Capability to read from and write to the database."
 
-pub extern type Db.Error
+pub enum Db.Error
     intent "Why a database operation failed."
+    Unavailable
+    Conflict
+    Failed { message: String }
+end Error
+
+pub record Db.Table<K, V>
+    intent "A table of values of type V by key of type K, named in the database."
+    name: String
+end Table
 
 impl Capability for Db.Read
 end impl
 
 impl Capability for Db.Write
+end impl
+
+impl Db.Write
+    pub extern fn read_only(self) -> Db.Read
+        intent "The same database, for reading only: give a callee no more than it needs."
+end impl
+
+impl<K, V> Db.Table<K, V>
+    pub extern fn get(self, db: Db.Read, key: K) -> Result<Option<V>, Db.Error>
+        intent "The value stored under key, if any."
+
+    pub extern fn put(self, db: Db.Write, key: K, value: V) -> Result<Unit, Db.Error>
+        intent "Store value under key, replacing any previous one."
+
+    pub extern fn delete(self, db: Db.Write, key: K) -> Result<Unit, Db.Error>
+        intent "Remove the value stored under key, if any."
+
+    pub extern fn scan(self, db: Db.Read) -> Result<List<V>, Db.Error>
+        intent "Every value of the table, in key insertion order."
 end impl

@@ -17,6 +17,13 @@ use std::rc::Rc;
 const NET: &str = "std.sys::Net";
 const CLOCK: &str = "std.sys::Clock";
 const RANDOM: &str = "std.sys::Random";
+const FS: &str = "std.sys::Fs";
+const FS_READ: &str = "std.sys::Fs::Read";
+const FS_ERROR: &str = "std.sys::Fs::Error";
+const NET_ERROR: &str = "std.sys::Net::Error";
+const DB_READ: &str = "std.db::Db::Read";
+const DB_WRITE: &str = "std.db::Db::Write";
+const DB_TABLE: &str = "std.db::Db::Table";
 /// The fake clock's first reading: 2024-01-01T00:00:00Z, in milliseconds.
 const CLOCK_START: i128 = 1_704_067_200_000;
 const RANDOM_SEED: u64 = 0x5eed_c10c;
@@ -83,8 +90,9 @@ enum Value<'a> {
     Closure(Rc<Closure<'a>>),
     FnItem(DefId),
     Ctor(DefId),
-    /// A capability fake: the DefId of its type (`std.sys::Clock`).
-    Cap(Rc<str>),
+    /// A capability fake: the DefId of its type (`std.sys::Clock`), and the
+    /// directory it is limited to (`Fs.within`), empty for the whole fake.
+    Cap(Rc<str>, Rc<str>),
 }
 
 #[derive(Debug)]
@@ -121,7 +129,7 @@ impl PartialEq for Value<'_> {
             ) => a == b && f == g,
             (FnItem(a), FnItem(b)) | (Ctor(a), Ctor(b)) => a == b,
             (Closure(a), Closure(b)) => Rc::ptr_eq(a, b),
-            (Cap(a), Cap(b)) => a == b,
+            (Cap(a, x), Cap(b, y)) => a == b && x == y,
             _ => false,
         }
     }
@@ -158,7 +166,7 @@ impl std::fmt::Display for Value<'_> {
                 }
             }
             Value::Closure(_) | Value::FnItem(_) | Value::Ctor(_) => write!(f, "<function>"),
-            Value::Cap(id) => write!(f, "<{}>", short(id)),
+            Value::Cap(id, _) => write!(f, "<{}>", short(id)),
         }
     }
 }
@@ -212,6 +220,12 @@ pub(crate) struct Interp<'e, 'a> {
     /// State of the capability fakes, reset for every test.
     clock: i128,
     random: Rng,
+    /// The fake file system: the text of each file, by path from its root.
+    files: std::collections::BTreeMap<String, String>,
+    /// The fake database: the entries of each table, in insertion order.
+    tables: HashMap<String, Vec<(Value<'a>, Value<'a>)>>,
+    /// The fake network: the response stubbed for each URL.
+    stubs: Vec<(String, Value<'a>)>,
 }
 
 impl<'e, 'a> Interp<'e, 'a> {
@@ -226,9 +240,21 @@ impl<'e, 'a> Interp<'e, 'a> {
             skipped: 0,
             clock: CLOCK_START,
             random: Rng(RANDOM_SEED),
+            files: Default::default(),
+            tables: HashMap::new(),
+            stubs: Vec::new(),
         };
         interp.index_methods();
         interp
+    }
+
+    /// Fresh capability fakes, as every test and property case starts with.
+    fn reset_fakes(&mut self) {
+        self.clock = CLOCK_START;
+        self.random = Rng(RANDOM_SEED);
+        self.files.clear();
+        self.tables.clear();
+        self.stubs.clear();
     }
 
     /// True (and counted) if the obligation at `span` was proved.
@@ -254,8 +280,7 @@ pub(crate) fn run_tests(
         for decl in &env.modules[m].ast.decls {
             if let DeclKind::Test(t) = &decl.kind {
                 interp.fuel = FUEL;
-                interp.clock = CLOCK_START;
-                interp.random = Rng(RANDOM_SEED);
+                interp.reset_fakes();
                 interp.depth = 0;
                 let result = interp.run_test(m, t, allow_net);
                 out.push(TestOutcome {
@@ -359,7 +384,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             }
             frame.locals.insert(
                 format!("local:{}", name.span.lo),
-                Value::Cap(Rc::from(cap.as_str())),
+                Value::Cap(Rc::from(cap.as_str()), Rc::from("")),
             );
         }
         match self.block(&mut frame, &t.body) {
@@ -1071,7 +1096,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             Value::List(_) => ty::LIST,
             Value::Map(_) => "std.collections::Map",
             Value::Range(..) => ty::RANGE,
-            Value::Cap(id) => id,
+            Value::Cap(id, _) => id,
             Value::Data { owner, .. } => owner,
             _ => return None,
         };
@@ -1648,11 +1673,11 @@ impl<'e, 'a> Interp<'e, 'a> {
             ("std.collections::Map", "empty", None) => Map(Rc::new(Vec::new())),
             // Deterministic fakes (D069): a clock that starts at a fixed instant
             // and advances 1 ms per reading, and a seeded random generator.
-            (CLOCK, "now", Some(Cap(_))) => {
+            (CLOCK, "now", Some(Cap(..))) => {
                 self.clock += 1;
                 Int(self.clock)
             }
-            (RANDOM, "int", Some(Cap(_))) => match (arg(0), arg(1)) {
+            (RANDOM, "int", Some(Cap(..))) => match (arg(0), arg(1)) {
                 (Some(Int(lo)), Some(Int(hi))) if lo < hi => {
                     self.random.0 ^= self.random.0 << 13;
                     self.random.0 ^= self.random.0 >> 7;
@@ -1661,6 +1686,12 @@ impl<'e, 'a> Interp<'e, 'a> {
                 }
                 _ => return fail("`int` needs `low < high`, within 128 bits", caller, span),
             },
+            (FS | FS_READ, _, Some(Cap(kind, scope))) => {
+                return self.fs(name, (&kind, &scope), &arg, caller, span);
+            }
+            (NET, _, Some(Cap(..))) => return self.net(name, &arg),
+            (DB_WRITE, "read_only", Some(Cap(..))) => Cap(Rc::from(DB_READ), Rc::from("")),
+            (DB_TABLE, _, Some(table)) => return self.table(name, &table, &arg),
             ("std.collections::Map", "get", Some(Map(entries))) => {
                 let key = arg(0).unwrap_or_else(unit);
                 match entries.iter().find(|(k, _)| *k == key) {
@@ -1677,6 +1708,190 @@ impl<'e, 'a> Interp<'e, 'a> {
             _ => return missing(),
         };
         Ok(v)
+    }
+}
+
+// ------------------------------------------------------------ capability fakes
+
+/// `path` inside the directory `scope` of the fake file system, or `None`
+/// when it leaves it (`..` above the scope).
+fn fake_path(scope: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = scope.split('/').filter(|p| !p.is_empty()).collect();
+    let floor = parts.len();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if parts.len() > floor => {
+                parts.pop();
+            }
+            ".." => return None,
+            _ => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+fn text<'a>(s: &str) -> Value<'a> {
+    Value::Str(Rc::from(s))
+}
+
+/// A variant with named fields: `Fs.Error.NotFound { path }`.
+fn error<'a>(owner: &str, variant: &str, fields: &[(&str, Value<'a>)]) -> Value<'a> {
+    let fields = fields
+        .iter()
+        .map(|(n, v)| (n.to_string(), v.clone()))
+        .collect();
+    data(&format!("{owner}::{variant}"), owner, fields)
+}
+
+fn ok<'a>(v: Value<'a>) -> Value<'a> {
+    wrap(ty::RESULT, "Ok", Some(v))
+}
+
+fn err<'a>(v: Value<'a>) -> Value<'a> {
+    wrap(ty::RESULT, "Err", Some(v))
+}
+
+impl<'e, 'a> Interp<'e, 'a> {
+    /// The fake file system (D081): files in memory; a capability only sees
+    /// the files under its scope.
+    fn fs(
+        &mut self,
+        name: &str,
+        (kind, scope): (&str, &str),
+        arg: &dyn Fn(usize) -> Option<Value<'a>>,
+        caller: usize,
+        span: Span,
+    ) -> R<'a, Value<'a>> {
+        let Some(Value::Str(given)) = arg(0) else {
+            return match name {
+                "read_only" => Ok(Value::Cap(Rc::from(FS_READ), Rc::from(scope))),
+                _ => fail(format!("`{name}` needs a path"), caller, span),
+            };
+        };
+        let denied = || {
+            err(error(
+                FS_ERROR,
+                "PermissionDenied",
+                &[("path", text(&given))],
+            ))
+        };
+        let Some(path) = fake_path(scope, &given) else {
+            return Ok(denied());
+        };
+        let not_found = || err(error(FS_ERROR, "NotFound", &[("path", text(&given))]));
+        Ok(match name {
+            "within" => Value::Cap(Rc::from(kind), Rc::from(path.as_str())),
+            "read" => match self.files.get(&path) {
+                Some(t) => ok(text(t)),
+                None => not_found(),
+            },
+            "write" => match arg(1) {
+                Some(Value::Str(t)) => {
+                    self.files.insert(path, t.to_string());
+                    ok(unit())
+                }
+                _ => return fail("`write` needs text", caller, span),
+            },
+            "remove" => match self.files.remove(&path) {
+                Some(_) => ok(unit()),
+                None => not_found(),
+            },
+            "list" => {
+                let prefix = if path.is_empty() {
+                    String::new()
+                } else {
+                    format!("{path}/")
+                };
+                let mut names: Vec<String> = self
+                    .files
+                    .keys()
+                    .filter_map(|k| k.strip_prefix(&prefix))
+                    .map(|rest| rest.split('/').next().unwrap_or(rest).to_string())
+                    .collect();
+                names.dedup();
+                if names.is_empty() && !path.is_empty() {
+                    not_found()
+                } else {
+                    ok(Value::List(Rc::new(
+                        names.iter().map(|n| text(n)).collect(),
+                    )))
+                }
+            }
+            _ => {
+                return fail(
+                    format!("`{name}` is not available in the interpreter"),
+                    caller,
+                    span,
+                );
+            }
+        })
+    }
+
+    /// The fake network: `stub` records a response; a request gets the
+    /// response stubbed for its URL, or `Unreachable`.
+    fn net(&mut self, name: &str, arg: &dyn Fn(usize) -> Option<Value<'a>>) -> R<'a, Value<'a>> {
+        let url = match arg(0) {
+            Some(Value::Str(u)) => u.to_string(),
+            _ => String::new(),
+        };
+        if name == "stub" {
+            self.stubs.retain(|(u, _)| *u != url);
+            self.stubs.push((url, arg(1).unwrap_or_else(unit)));
+            return Ok(unit());
+        }
+        Ok(match self.stubs.iter().find(|(u, _)| *u == url) {
+            Some((_, response)) => ok(response.clone()),
+            None => {
+                let message = text(&format!("no response stubbed for {url}"));
+                err(error(NET_ERROR, "Unreachable", &[("message", message)]))
+            }
+        })
+    }
+
+    /// The fake database: each table is a list of entries, in insertion order.
+    fn table(
+        &mut self,
+        name: &str,
+        table: &Value<'a>,
+        arg: &dyn Fn(usize) -> Option<Value<'a>>,
+    ) -> R<'a, Value<'a>> {
+        let Value::Data { fields, .. } = table else {
+            return Ok(unit());
+        };
+        let table_name = match fields.iter().find(|(n, _)| n == "name") {
+            Some((_, Value::Str(n))) => n.to_string(),
+            _ => String::new(),
+        };
+        let entries = self.tables.entry(table_name).or_default();
+        let key = arg(1).unwrap_or_else(unit);
+        Ok(match name {
+            "get" => {
+                let found = entries
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.clone());
+                ok(match found {
+                    Some(v) => wrap(ty::OPTION, "Some", Some(v)),
+                    None => wrap(ty::OPTION, "None", None),
+                })
+            }
+            "put" => {
+                let value = arg(2).unwrap_or_else(unit);
+                match entries.iter_mut().find(|(k, _)| *k == key) {
+                    Some(entry) => entry.1 = value,
+                    None => entries.push((key, value)),
+                }
+                ok(unit())
+            }
+            "delete" => {
+                entries.retain(|(k, _)| *k != key);
+                ok(unit())
+            }
+            _ => ok(Value::List(Rc::new(
+                entries.iter().map(|(_, v)| v.clone()).collect(),
+            ))),
+        })
     }
 }
 
@@ -1959,6 +2174,7 @@ impl<'e, 'a> Interp<'e, 'a> {
     ) -> Option<Failure> {
         self.fuel = FUEL;
         self.depth = 0;
+        self.reset_fakes();
         let callable = Callable {
             module: m,
             sig: &f.sig,
@@ -2138,7 +2354,7 @@ impl<'e, 'a> Interp<'e, 'a> {
                 if def.0 == NET && !allow_net {
                     return None;
                 }
-                Some(Value::Cap(Rc::from(def.0.as_str())))
+                Some(Value::Cap(Rc::from(def.0.as_str()), Rc::from("")))
             }
             _ => None,
         }

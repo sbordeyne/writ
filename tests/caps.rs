@@ -140,3 +140,9 @@ fn caps_show_where_each_capability_goes() {
     assert_eq!(save.capabilities[0].passed_to, vec!["log", "store"]);
     assert_eq!(save.capabilities[1].passed_to, vec!["store"]);
 }
+
+#[test]
+fn stubs_are_only_for_tests_and_capabilities_can_be_returned() {
+    let src = "use std.sys.Fs\nuse std.sys.Net\n\nfn fake(net: Net) -> Unit\ndo\n    net.stub(url: \"u\", response: Net.Response { status: 200, body: \"\" })\nend fake\n\nfn data(fs: Fs) -> Fs\ndo\n    fs.within(\"data\")\nend data\n\ntest \"t\"(net: Net) do\n    net.stub(url: \"u\", response: Net.Response { status: 200, body: \"\" })\nend test\n";
+    assert_eq!(codes(src), vec!["E0404"]);
+}

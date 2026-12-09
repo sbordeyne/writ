@@ -101,26 +101,38 @@ impl Builder<'_> {
             DeclKind::ExternFn(sig) => self.value(&sig.name, ItemKind::ExternFn, public, None),
             DeclKind::Const(c) => self.value(&c.name, ItemKind::Const, public, None),
             DeclKind::TypeAlias(t) => match &t.owner {
-                Some(owner) => self.nested(owner, &t.name, ItemKind::TypeAlias, public),
+                Some(owner) => self.nested(owner, &t.name, ItemKind::TypeAlias, public, None),
                 None => {
                     self.ty(&t.name, ItemKind::TypeAlias, public, None);
                 }
             },
             DeclKind::ExternType(t) => match &t.owner {
-                Some(owner) => self.nested(owner, &t.name, ItemKind::ExternType, public),
+                Some(owner) => self.nested(owner, &t.name, ItemKind::ExternType, public, None),
                 None => {
                     self.ty(&t.name, ItemKind::ExternType, public, None);
                 }
             },
-            DeclKind::Record(r) => {
-                let id = self.items.item_id(&r.name.name);
-                let fields = self.fields(&id, &r.fields, public);
-                if self.ty(&r.name, ItemKind::Record, public, Some(fields.clone())) {
-                    self.insert_value(&r.name, ItemKind::Record, public, Some(fields), false);
+            DeclKind::Record(r) => match &r.owner {
+                Some(owner) => {
+                    let id = sub_id(&self.items.item_id(&owner.name), &r.name.name);
+                    let fields = self.fields(&id, &r.fields, public);
+                    self.nested(owner, &r.name, ItemKind::Record, public, Some(fields));
                 }
-            }
+                None => {
+                    let id = self.items.item_id(&r.name.name);
+                    let fields = self.fields(&id, &r.fields, public);
+                    if self.ty(&r.name, ItemKind::Record, public, Some(fields.clone())) {
+                        self.insert_value(&r.name, ItemKind::Record, public, Some(fields), false);
+                    }
+                }
+            },
             DeclKind::Enum(e) => {
-                self.ty(&e.name, ItemKind::Enum, public, None);
+                match &e.owner {
+                    Some(owner) => self.nested(owner, &e.name, ItemKind::Enum, public, None),
+                    None => {
+                        self.ty(&e.name, ItemKind::Enum, public, None);
+                    }
+                }
                 self.variants(e, public);
             }
             DeclKind::Interface(i) => {
@@ -146,7 +158,14 @@ impl Builder<'_> {
 
     /// `type Owner.Name`: stored in `types` under the key `Owner.Name`, which
     /// no plain identifier can collide with.
-    fn nested(&mut self, owner: &Ident, name: &Ident, kind: ItemKind, public: bool) {
+    fn nested(
+        &mut self,
+        owner: &Ident,
+        name: &Ident,
+        kind: ItemKind,
+        public: bool,
+        fields: Option<Vec<String>>,
+    ) {
         let key = nested_key(&owner.name, &name.name);
         if self.items.types.contains_key(&key) {
             self.duplicate(name);
@@ -160,13 +179,19 @@ impl Builder<'_> {
             module: self.items.name.clone(),
             kind,
             public,
-            fields: None,
+            fields,
         };
         self.items.types.insert(key, item);
     }
 
     fn variants(&mut self, e: &EnumDecl, public: bool) {
-        let owner = self.items.item_id(&e.name.name);
+        let (owner, key) = match &e.owner {
+            Some(o) => (
+                sub_id(&self.items.item_id(&o.name), &e.name.name),
+                nested_key(&o.name, &e.name.name),
+            ),
+            None => (self.items.item_id(&e.name.name), e.name.name.clone()),
+        };
         let mut list = Vec::new();
         for v in &e.variants {
             let id = sub_id(&owner, &v.name.name);
@@ -188,7 +213,7 @@ impl Builder<'_> {
             }
             list.push(item);
         }
-        self.items.variants.insert(e.name.name.clone(), list);
+        self.items.variants.insert(key, list);
     }
 
     fn fields(&mut self, owner: &DefId, fields: &[FieldDecl], public: bool) -> Vec<String> {

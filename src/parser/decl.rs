@@ -382,7 +382,7 @@ impl<'a> Parser<'a> {
 
     fn parse_record(&mut self) -> PResult<RecordDecl> {
         self.bump(); // `record`
-        let name = self.expect_upper("a record name")?;
+        let (owner, name) = self.parse_type_decl_name()?;
         let generics = self.parse_generic_params()?;
         let mut intent = None;
         let mut fields = Vec::new();
@@ -417,6 +417,7 @@ impl<'a> Parser<'a> {
         }
         self.expect_decl_end(&name)?;
         Ok(RecordDecl {
+            owner,
             name,
             generics,
             intent,
@@ -427,7 +428,7 @@ impl<'a> Parser<'a> {
 
     fn parse_enum(&mut self) -> PResult<EnumDecl> {
         self.bump(); // `enum`
-        let name = self.expect_upper("an enum name")?;
+        let (owner, name) = self.parse_type_decl_name()?;
         let generics = self.parse_generic_params()?;
         let mut intent = None;
         let mut variants = Vec::new();
@@ -454,6 +455,7 @@ impl<'a> Parser<'a> {
         }
         self.expect_decl_end(&name)?;
         Ok(EnumDecl {
+            owner,
             name,
             generics,
             intent,

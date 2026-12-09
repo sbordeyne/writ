@@ -103,7 +103,7 @@ impl Printer {
             DeclKind::Record(r) => {
                 self.w(vis);
                 self.w("record ");
-                self.w(&r.name.name);
+                self.type_decl_name(r.owner.as_ref(), &r.name);
                 self.generics(&r.generics);
                 self.nl();
                 self.indent += 1;
@@ -125,7 +125,7 @@ impl Printer {
             DeclKind::Enum(e) => {
                 self.w(vis);
                 self.w("enum ");
-                self.w(&e.name.name);
+                self.type_decl_name(e.owner.as_ref(), &e.name);
                 self.generics(&e.generics);
                 self.nl();
                 self.indent += 1;

@@ -414,7 +414,11 @@ impl<'a> Walker<'a> {
                 self.generics_only(&t.generics, |_| {});
             }
             DeclKind::Record(r) => {
-                let id = self.me.item_id(&r.name.name);
+                self.nested_owner(r.owner.as_ref());
+                let id = match &r.owner {
+                    Some(o) => DefId(format!("{}::{}", self.me.item_id(&o.name).0, r.name.name)),
+                    None => self.me.item_id(&r.name.name),
+                };
                 self.generics_only(&r.generics, |w| {
                     for f in &r.fields {
                         w.ty(&f.ty);
@@ -426,15 +430,20 @@ impl<'a> Walker<'a> {
                     w.self_target = saved;
                 });
             }
-            DeclKind::Enum(e) => self.generics_only(&e.generics, |w| {
-                for v in &e.variants {
-                    match &v.payload {
-                        VariantPayload::Unit => {}
-                        VariantPayload::Positional(ty) => w.ty(ty),
-                        VariantPayload::Fields(fields) => fields.iter().for_each(|f| w.ty(&f.ty)),
+            DeclKind::Enum(e) => {
+                self.nested_owner(e.owner.as_ref());
+                self.generics_only(&e.generics, |w| {
+                    for v in &e.variants {
+                        match &v.payload {
+                            VariantPayload::Unit => {}
+                            VariantPayload::Positional(ty) => w.ty(ty),
+                            VariantPayload::Fields(fields) => {
+                                fields.iter().for_each(|f| w.ty(&f.ty))
+                            }
+                        }
                     }
-                }
-            }),
+                })
+            }
             DeclKind::TypeAlias(t) => {
                 self.nested_owner(t.owner.as_ref());
                 self.generics_only(&t.generics, |w| w.ty(&t.ty));
@@ -808,6 +817,7 @@ impl<'a> Walker<'a> {
             Res::Item(item) if item.kind == ItemKind::Enum && starts_upper(&name.name) => {
                 self.variant(item, name)
             }
+            Res::Item(item) if starts_upper(&name.name) => self.nested_member(item, name),
             _ => Res::Unknown,
         }
     }
@@ -843,6 +853,20 @@ impl<'a> Walker<'a> {
             self.diags.push(d);
         }
         Res::Unknown
+    }
+
+    /// `Net.Response` or `Fs.Error` in an expression: a type nested in `owner`.
+    fn nested_member(&mut self, owner: &'a Item, name: &Ident) -> Res<'a> {
+        let Some(module) = self.all.get(&owner.module) else {
+            return Res::Unknown;
+        };
+        match module.types.get(&nested_key(&owner.name, &name.name)) {
+            Some(found) => {
+                self.reference(name.span, &name.name, &found.id);
+                Res::Item(found)
+            }
+            None => Res::Unknown,
+        }
     }
 
     fn variant(&mut self, enum_item: &'a Item, name: &Ident) -> Res<'a> {

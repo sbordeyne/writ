@@ -510,3 +510,17 @@ fn fstrings_interpolate_expressions() {
         matches!(&parts[4], StrPart::Expr(Expr { kind: ExprKind::Lit(Lit::Str(s)), .. }) if s == "inner")
     );
 }
+
+#[test]
+fn nested_records_and_enums() {
+    let src = "record Net.Response\n    status: Int\nend Response\n\nenum Fs.Error\n    NotFound { path: String }\nend Error\n";
+    let parsed = writ::parse(src);
+    assert!(parsed.is_ok(), "{:?}", parsed.diagnostics);
+    let json = serde_json::to_value(&parsed.module).unwrap();
+    assert_eq!(json["decls"][0]["kind"]["record"]["owner"]["name"], "Net");
+    assert_eq!(
+        json["decls"][0]["kind"]["record"]["name"]["name"],
+        "Response"
+    );
+    assert_eq!(json["decls"][1]["kind"]["enum"]["owner"]["name"], "Fs");
+}

@@ -15,6 +15,9 @@ use crate::span::Span;
 use crate::suggest::closest;
 use std::collections::HashMap;
 
+/// Methods that configure a capability fake, callable only in `test` blocks (E0404).
+const TEST_ONLY_METHODS: &[&str] = &["std.sys::Net::stub"];
+
 pub(crate) fn check_module(env: &Env, m: usize) -> TypeOutput {
     let mut out = TypeOutput::default();
     for decl in &env.modules[m].ast.decls {
@@ -29,7 +32,16 @@ pub(crate) fn check_module(env: &Env, m: usize) -> TypeOutput {
                 fcx.finish();
             }
             DeclKind::Record(r) => {
-                let def = DefId(format!("{}::{}", module_name(env, m, &r.name), r.name.name));
+                let owner = r
+                    .owner
+                    .iter()
+                    .map(|o| format!("{}::", o.name))
+                    .collect::<String>();
+                let def = DefId(format!(
+                    "{}::{owner}{}",
+                    module_name(env, m, &r.name),
+                    r.name.name
+                ));
                 let self_ty = Ty::Named(def.clone(), env.type_params(&def));
                 let mut fcx = Fcx::new(env, m, &mut out);
                 fcx.self_ty = Some(self_ty);
@@ -60,6 +72,7 @@ pub(crate) fn check_module(env: &Env, m: usize) -> TypeOutput {
             }
             DeclKind::Test(t) => {
                 let mut fcx = Fcx::new(env, m, &mut out);
+                fcx.in_test = true;
                 for param in &t.params {
                     if let Param::Named { name, ty, .. } = param {
                         let t = env.lower(m, ty);
@@ -116,6 +129,8 @@ struct Fcx<'e, 'a, 'o> {
     /// Return types: the function's, then one per enclosing lambda.
     rets: Vec<Ty>,
     self_ty: Option<Ty>,
+    /// True inside a `test` block, where test-only methods may be called.
+    in_test: bool,
     /// The method's receiver parameter: its span, and whether it is `var self`.
     receiver: Option<(Span, bool)>,
     /// Locals in scope, innermost frame last: (name, id).
@@ -143,6 +158,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             locals: HashMap::new(),
             rets: Vec::new(),
             self_ty: None,
+            in_test: false,
             receiver: None,
             frames: vec![Vec::new()],
             holes: Vec::new(),
@@ -1107,6 +1123,13 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         };
         if let Ty::Named(def, _) = &recv {
             let target = DefId(format!("{}::{}", def.0, name.name));
+            if TEST_ONLY_METHODS.contains(&target.0.as_str()) && !self.in_test {
+                let message = format!("`{}` is only for tests", name.name);
+                let d = Diagnostic::error(codes::TEST_ONLY, name.span, message).with_help(
+                    "stub responses in a `test` block; code under test calls `get` or `post`",
+                );
+                self.report(d);
+            }
             self.out.method_refs.push((name.span, target));
         }
         let (map, owner) = self.instantiate(method, span);

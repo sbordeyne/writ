@@ -277,3 +277,15 @@ fn clock_and_random_fakes_are_deterministic() {
     );
     assert_eq!(run(src, false), results, "same results every run");
 }
+
+#[test]
+fn file_database_and_network_fakes() {
+    let src = std::fs::read_to_string("tests/fixtures/io.writ").unwrap();
+    let results = run(&src, true);
+    assert_eq!(results.len(), 3);
+    for (name, result) in results {
+        assert_eq!(result, "ok", "test {name}");
+    }
+    let skipped = run(&src, false);
+    assert_eq!(skipped[2], ("network".to_string(), "skipped".to_string()));
+}

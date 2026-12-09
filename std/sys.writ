@@ -7,6 +7,30 @@ pub extern type Clock
 pub extern type Fs
     intent "Capability to read and write files."
 
+pub extern type Fs.Read
+    intent "Capability to read files."
+
+pub enum Fs.Error
+    intent "Why a file operation failed."
+    NotFound { path: String }
+    PermissionDenied { path: String }
+    NotText { path: String }
+    Io { message: String }
+end Error
+
+pub record Net.Response
+    intent "An HTTP response."
+    status: Int where 100..600
+    body: String
+end Response
+
+pub enum Net.Error
+    intent "Why a request failed."
+    Timeout
+    Unreachable { message: String }
+    InvalidUrl { url: String }
+end Error
+
 pub extern type Random
     intent "Capability to draw random numbers."
 
@@ -17,6 +41,9 @@ impl Capability for Clock
 end impl
 
 impl Capability for Fs
+end impl
+
+impl Capability for Fs.Read
 end impl
 
 impl Capability for Random
@@ -31,4 +58,46 @@ impl Random
     pub extern fn int(self, low: Int, high: Int) -> Int
         requires low < high
         intent "A random integer in low..high. Test fakes are seeded, so a test run is reproducible."
+end impl
+
+impl Fs
+    pub extern fn read(self, path: String) -> Result<String, Fs.Error>
+        intent "The whole text of a file."
+
+    pub extern fn write(self, path: String, text: String) -> Result<Unit, Fs.Error>
+        intent "Replace the whole text of a file, creating it and its directories if needed."
+
+    pub extern fn list(self, dir: String) -> Result<List<String>, Fs.Error>
+        intent "The names in a directory, sorted."
+
+    pub extern fn remove(self, path: String) -> Result<Unit, Fs.Error>
+        intent "Delete a file."
+
+    pub extern fn read_only(self) -> Fs.Read
+        intent "The same files, for reading only: give a callee no more than it needs."
+
+    pub extern fn within(self, dir: String) -> Fs
+        intent "Only the files under dir; paths are relative to it and cannot leave it."
+end impl
+
+impl Fs.Read
+    pub extern fn read(self, path: String) -> Result<String, Fs.Error>
+        intent "The whole text of a file."
+
+    pub extern fn list(self, dir: String) -> Result<List<String>, Fs.Error>
+        intent "The names in a directory, sorted."
+
+    pub extern fn within(self, dir: String) -> Fs.Read
+        intent "Only the files under dir; paths are relative to it and cannot leave it."
+end impl
+
+impl Net
+    pub extern fn get(self, url: String, timeout_ms: Int where > 0) -> Result<Net.Response, Net.Error>
+        intent "Send an HTTP GET request and wait at most timeout_ms for the response."
+
+    pub extern fn post(self, url: String, body: String, timeout_ms: Int where > 0) -> Result<Net.Response, Net.Error>
+        intent "Send an HTTP POST request and wait at most timeout_ms for the response."
+
+    pub extern fn stub(self, url: String, response: Net.Response)
+        intent "Tests only: answer requests to url with response. Unstubbed URLs are unreachable."
 end impl

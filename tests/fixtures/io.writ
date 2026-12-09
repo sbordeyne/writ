@@ -1,0 +1,64 @@
+use std.db.Db
+use std.sys.Fs
+use std.sys.Net
+
+record Order
+    id: Int where > 0
+    total: Int where >= 0
+end Order
+
+const orders: Db.Table<Int, Order> = Db.Table { name: "orders" }
+
+fn load_config(fs: Fs.Read) -> String
+do
+    match fs.read("config.txt")
+    case Ok(text) then
+        text
+    case Err(Fs.Error.NotFound { .. }) then
+        "default"
+    case Err(_) then
+        "unreadable"
+    end match
+end load_config
+
+fn save(db: Db.Write, order: Order) -> Result<Unit, Db.Error>
+do
+    orders.put(db: db, key: order.id, value: order)
+end save
+
+fn status(net: Net, url: String) -> Int
+do
+    match net.get(url: url, timeout_ms: 1_000)
+    case Ok(response) then
+        response.status
+    case Err(_) then
+        0
+    end match
+end status
+
+test "files"(fs: Fs) do
+    assert load_config(fs.read_only()) == "default"
+    assert fs.write(path: "config.txt", text: "x = 1").is_ok()
+    assert load_config(fs.read_only()) == "x = 1"
+    let data = fs.within("data")
+    assert data.write(path: "a/b.txt", text: "hi").is_ok()
+    assert fs.read("data/a/b.txt") == Ok("hi")
+    assert data.read("../config.txt") == Err(Fs.Error.PermissionDenied { path: "../config.txt" })
+    assert fs.list("data") == Ok(["a"])
+    assert fs.remove("config.txt").is_ok()
+    assert fs.read("config.txt").is_err()
+end test
+
+test "tables"(db: Db.Write) do
+    assert save(db: db, order: Order { id: 1, total: 10 }).is_ok()
+    assert orders.get(db: db.read_only(), key: 1) == Ok(Some(Order { id: 1, total: 10 }))
+    assert orders.get(db: db.read_only(), key: 2) == Ok(None)
+    assert orders.delete(db: db, key: 1).is_ok()
+    assert orders.scan(db.read_only()) == Ok([])
+end test
+
+test "network"(net: Net) do
+    net.stub(url: "https://example.com", response: Net.Response { status: 200, body: "ok" })
+    assert status(net: net, url: "https://example.com") == 200
+    assert status(net: net, url: "https://other.example") == 0
+end test

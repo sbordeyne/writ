@@ -189,6 +189,8 @@ An `extern type` is opaque: it has no fields or variants that Writ code can see.
 
 A type declared as `Owner.Name` is nested in the type `Owner`, which must be declared in the same module.
 It is written `Owner.Name` everywhere, for example the capability `Db.Write` or the error type `Db.Error`.
+Records, enums, type aliases and extern types can be nested; the `end` label is the nested name alone
+(`record Net.Response` ... `end Response`). A variant of a nested enum is written `Fs.Error.NotFound`.
 
 A function with no `->` returns `Unit`.
 
@@ -201,14 +203,14 @@ every effect.
 ### 3.3 Data types
 
 ```ebnf
-RecordDecl    = "record" UPPER_IDENT [ GenericParams ] NL
+RecordDecl    = "record" TypeDeclName [ GenericParams ] NL
                 { RecordItem NL }
                 "end" UPPER_IDENT ;
 RecordItem    = "intent" STRING
               | "invariant" Expr                                (* may use `self` *)
               | LOWER_IDENT ":" Type ;
 
-EnumDecl      = "enum" UPPER_IDENT [ GenericParams ] NL
+EnumDecl      = "enum" TypeDeclName [ GenericParams ] NL
                 { EnumItem NL }
                 "end" UPPER_IDENT ;
 EnumItem      = "intent" STRING | Variant ;
