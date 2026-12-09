@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod fuzz;
+
 use serde_json::Value;
 use writ::ast::Module;
 use writ::{LineIndex, parse};

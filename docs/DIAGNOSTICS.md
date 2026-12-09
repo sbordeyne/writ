@@ -104,6 +104,16 @@ effect it receives as a parameter: its signature lists every effect it can have.
 | `W0400` | warning | A capability parameter that the function never uses. Not reported for methods of an interface `impl`, which keep the interface's parameters. | – |
 | `W0500` | warning | A contract the SMT solver refuted (`writ check --verify`, and `writ lsp` on open and save), with a counterexample; its runtime check still runs | – |
 
+## Native code (M8)
+
+`writ build` compiles `main`, and `writ test --compiled` compiles tests, through Writ IR and Cranelift. Code the
+backend cannot compile yet is an error for `writ build`; `writ test --compiled` skips the test instead, with
+the same reason.
+
+| Code | Severity | Rule | Fix provided |
+|------|----------|------|--------------|
+| `E0600` | error | `writ build` reached a construct the backend cannot compile yet: strings, lists, records, enums, lambdas, methods, generics, `var` parameters, capabilities. Only `Int` (64 bits for now), `Float` and `Bool` code compiles. | – |
+
 Tests and `main` receive capabilities as parameters: `test "saves"(db: Db.Write) do` and
 `pub fn main(net: Net, fs: Fs) -> Result<Unit, Error>`. The runtime creates only what they ask for; the
 test runner passes deterministic fakes.

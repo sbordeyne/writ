@@ -27,6 +27,7 @@ cargo run -- parse <file> --json
   * `E03xx` types
   * `E04xx` effects
   * `E05xx` contracts
+  * `E06xx` native code (`writ build`)
   * `Wxxxx` warnings
 * The parser never panics or loops on any input. Don't index into `toks` past `Eof`, and don't call
   `unwrap()` on anything that depends on user input.

@@ -1929,7 +1929,7 @@ fn int_literal<'a>(text: &str) -> Option<Value<'a>> {
     }
 }
 
-fn parse_int(text: &str) -> Option<i128> {
+pub(crate) fn parse_int(text: &str) -> Option<i128> {
     let t = text.replace('_', "");
     if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
         i128::from_str_radix(hex, 16).ok()
@@ -1969,7 +1969,7 @@ fn compare(op: BinOp, a: &Value, b: &Value) -> Option<bool> {
 }
 
 /// Every `old(e)` call inside an expression.
-fn find_olds<'a>(env: &Env, m: usize, e: &'a Expr, out: &mut Vec<&'a Expr>) {
+pub(crate) fn find_olds<'a>(env: &Env, m: usize, e: &'a Expr, out: &mut Vec<&'a Expr>) {
     match &e.kind {
         ExprKind::Call { callee, args } => {
             if env

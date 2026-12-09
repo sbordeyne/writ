@@ -185,6 +185,7 @@ fn properties(src: &str, seed: u64) -> Vec<(String, String)> {
     let options = TestOptions {
         verified: false,
         properties: Some(PropertyOptions { cases: 100, seed }),
+        compiled: false,
     };
     let (_, results) = run_tests_with(vec![file], options);
     results

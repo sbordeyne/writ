@@ -1,0 +1,233 @@
+const limit: Int = 1_000
+
+type Percent = Int where 0..101
+
+pub fn gcd(a: Int where >= 0, b: Int where >= 0) -> Int where >= 0
+    ensures a > 0 or b > 0 => result > 0
+    intent "Greatest common divisor, by Euclid's algorithm."
+do
+    if b == 0 then a else gcd(a: b, b: a % b) end if
+end gcd
+
+pub fn collatz_steps(n: Int where > 0) -> Int where >= 0
+    intent "Number of Collatz steps needed to reach 1."
+do
+    var steps = 0
+    var x = n
+    while x != 1
+        invariant steps >= 0
+    do
+        x = match x % 2
+        case 0 then
+            x / 2
+        case _ then
+            3 * x + 1
+        end match
+        steps = steps + 1
+    end while
+    steps
+end collatz_steps
+
+pub fn first_multiple(of: Int where > 0, above: Int) -> Int
+    ensures result > above and result % of == 0
+    intent "The first multiple of `of` above `above`, found by search."
+do
+    var n = above + 1
+    while true do
+        if n % of == 0 then
+            return n
+        end if
+        n = n + 1
+    end while
+    0
+end first_multiple
+
+pub fn sum_odd(n: Int where >= 0) -> Int
+    intent "Sum of the odd numbers below n, skipping with continue."
+do
+    var total = 0
+    for i in 0..n
+        invariant total >= 0
+    do
+        if i % 2 == 0 then
+            continue
+        end if
+        if i > limit then
+            break
+        end if
+        total = total + i
+    end for
+    total
+end sum_odd
+
+pub fn scale(value: Percent, factor: Int where > 0) -> Int
+    requires value * factor < 10_000
+    intent "A percentage times a factor."
+do
+    value * factor
+end scale
+
+pub fn bump(x: Int) -> Int
+    ensures result == old(x) + 1
+    intent "One more than x."
+do
+    x + 1
+end bump
+
+pub fn wrong_bump(x: Int) -> Int
+    ensures result == x + 1
+    intent "Claims one more, returns two more."
+do
+    x + 2
+end wrong_bump
+
+pub fn shaky(x: Int) -> Int where >= 0
+    intent "Negative for negative inputs, despite the result type."
+do
+    x
+end shaky
+
+pub fn is_small(x: Int) -> Bool
+    intent "Below a hundred."
+do
+    x < 100
+end is_small
+
+pub fn small_double(x: Int where is_small) -> Int
+    intent "Twice a small number."
+do
+    x * 2
+end small_double
+
+pub fn grade(score: Int) -> Int
+    intent "A grade from 0 to 3, or -1 for scores outside 0 to 30."
+do
+    match score / 10
+    case 0 then
+        0
+    case 1 then
+        1
+    case 2 if score < 25 then
+        2
+    case 2 then
+        3
+    case _ then
+        0 - 1
+    end match
+end grade
+
+pub fn mean(a: Float, b: Float) -> Float where > 0.0
+    intent "The mean of two numbers, positive only."
+do
+    (a + b) / 2.0
+end mean
+
+pub fn depth(n: Int) -> Int
+    intent "Recurses n times."
+do
+    if n <= 0 then 0 else 1 + depth(n - 1) end if
+end depth
+
+pub fn countdown(n: Int) -> Int
+    intent "Counts down with an invariant that breaks at the end."
+do
+    var k = n
+    while k > 0
+        invariant k > 1
+    do
+        k = k - 1
+    end while
+    k
+end countdown
+
+test "arithmetic and loops" do
+    assert gcd(a: 12, b: 18) == 6
+    assert gcd(a: 0, b: 7) == 7
+    assert collatz_steps(6) == 8
+    assert collatz_steps(27) == 111
+    assert first_multiple(of: 7, above: 50) == 56
+    assert sum_odd(10) == 25
+    assert scale(value: 50, factor: 3) == 150
+    assert bump(41) == 42
+    assert small_double(21) == 42
+    assert grade(5) == 0
+    assert grade(22) == 2
+    assert grade(27) == 3
+    assert -7 / 2 == -3
+    assert -7 % 2 == -1
+    assert depth(500) == 500
+end test
+
+test "logic" do
+    let t = true
+    assert t or 1 / 0 == 1
+    assert not (false and 1 / 0 == 1)
+    assert false => 1 / 0 == 1
+    assert t != false
+    assert 0.1 + 0.2 != 0.3
+    assert 7.5 % 2.0 == 1.5
+end test
+
+test "an argument breaks a refinement" do
+    assert gcd(a: 0 - 4, b: 2) == 2
+end test
+
+test "an alias refinement" do
+    assert scale(value: 101, factor: 1) == 101
+end test
+
+test "a precondition" do
+    assert scale(value: 100, factor: 100) > 0
+end test
+
+test "a postcondition" do
+    assert wrong_bump(1) == 3
+end test
+
+test "a result refinement" do
+    assert shaky(0 - 3) == 0 - 3
+end test
+
+test "a predicate refinement" do
+    assert small_double(500) == 1_000
+end test
+
+test "division by zero" do
+    let zero = 0
+    assert 10 / zero == 0
+end test
+
+test "an ungraded score" do
+    assert grade(95) == 9
+end test
+
+test "a float result" do
+    assert mean(a: 0.1, b: 0.2 - 0.6) > 0.0
+end test
+
+test "a NaN result" do
+    let nan = 0.0 / 0.0
+    assert mean(a: nan, b: 1.0) > 0.0
+end test
+
+test "an invariant after an iteration" do
+    assert countdown(3) == 0
+end test
+
+test "an invariant on entry" do
+    assert countdown(1) == 0
+end test
+
+test "a failed assertion" do
+    let x = 2
+    assert x + x == 5
+end test
+
+test "an annotated let" do
+    let p: Percent = 150
+    assert p > 0
+end test
+
+test "deep recursion" do
+    assert depth(5_000) == 5_000
+end test

@@ -11,10 +11,14 @@
 //! writ verify <file|dir> [--json] [--smt] [--no-cache]
 //!                                          prove contracts with an SMT solver (z3); results are
 //!                                          cached in .writ-cache/ by a hash of each obligation
-//! writ test   <file|dir> [--json] [--verified] [--properties [--cases N] [--seed N]]
+//! writ test   <file|dir> [--json] [--verified] [--compiled] [--properties [--cases N] [--seed N]]
 //!                                          run the tests, checking contracts at runtime;
 //!                                          --properties also calls every `pub fn` with
-//!                                          generated valid inputs
+//!                                          generated valid inputs; --compiled runs them as
+//!                                          native code
+//! writ build  <file|dir> [--compiler cranelift|llvm] [-o OUT] [--verified]
+//!                                          compile `main` into a native executable; with
+//!                                          --verified, proved checks are left out
 //! writ query  <file|dir> <at|refs|callers|matches> [--at LINE:COL] [--name NAME] [--json]
 //!                                          answer questions for agents: what is at a position
 //!                                          (type, name, definition), the uses or callers of a
@@ -45,7 +49,7 @@ use writ::{
     Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
 };
 
-const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|query|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]\n       writ diff <old> <new> | --rev <rev> <path> [--json|--markdown]   |   writ hash <file|dir> [--json]
+const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|query|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]\n       writ build <file|dir> [--compiler cranelift|llvm] [-o <out>] [--verified]\n       writ diff <old> <new> | --rev <rev> <path> [--json|--markdown]   |   writ hash <file|dir> [--json]
        writ query <file|dir> <at|refs|callers|matches> [--at LINE:COL] [--name NAME] [--root <dir>] [--json]";
 
 fn main() -> ExitCode {
@@ -72,6 +76,7 @@ fn main() -> ExitCode {
     let mut root: Option<&str> = None;
     let (mut at, mut name, mut rev): (Option<&str>, Option<&str>, Option<&str>) =
         (None, None, None);
+    let (mut compiler, mut output): (Option<&str>, Option<&str>) = (None, None);
     let (mut cases, mut seed) = (100usize, 0x5eed_u64);
     let mut files: Vec<&String> = Vec::new();
     let mut args = rest.iter();
@@ -82,7 +87,9 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             root = Some(dir);
-        } else if arg == "--at" || arg == "--name" || arg == "--rev" {
+        } else if ["--at", "--name", "--rev", "--compiler", "-o", "--output"]
+            .contains(&arg.as_str())
+        {
             let Some(value) = args.next() else {
                 eprintln!("`{arg}` needs a value\n{USAGE}");
                 return ExitCode::from(2);
@@ -90,7 +97,9 @@ fn main() -> ExitCode {
             match arg.as_str() {
                 "--at" => at = Some(value),
                 "--name" => name = Some(value),
-                _ => rev = Some(value),
+                "--rev" => rev = Some(value),
+                "--compiler" => compiler = Some(value),
+                _ => output = Some(value),
             }
         } else if arg == "--cases" || arg == "--seed" {
             let Some(n) = args.next().and_then(|n| n.parse::<u64>().ok()) else {
@@ -144,10 +153,18 @@ fn main() -> ExitCode {
     if command == "verify" {
         return verify_cmd(root, path, json, flag("--smt"), flag("--no-cache"));
     }
+    if command == "build" {
+        return build_cmd(root, path, compiler, output, flag("--verified"));
+    }
     if command == "test" {
+        if flag("--compiled") && flag("--properties") {
+            eprintln!("`--properties` runs in the interpreter only: drop `--compiled`");
+            return ExitCode::from(2);
+        }
         let options = program::TestOptions {
             verified: flag("--verified"),
             properties: flag("--properties").then_some(program::PropertyOptions { cases, seed }),
+            compiled: flag("--compiled"),
         };
         return test_cmd(root, path, json, options);
     }
@@ -508,6 +525,57 @@ fn test_cmd(root: Option<&str>, path: &str, json: bool, options: program::TestOp
 }
 
 /// Proves each contract with an SMT solver, or prints the SMT-LIB with `--smt`.
+fn build_cmd(
+    root: Option<&str>,
+    path: &str,
+    compiler: Option<&str>,
+    output: Option<&str>,
+    verified: bool,
+) -> ExitCode {
+    let Some(compiler) = writ::codegen::Compiler::parse(compiler.unwrap_or("cranelift")) else {
+        eprintln!("unknown compiler: use `--compiler cranelift` or `--compiler llvm`");
+        return ExitCode::from(2);
+    };
+    let files = match test_files(root, path) {
+        Ok(files) => files,
+        Err(e) => {
+            eprintln!("error: cannot read {path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let stem = Path::new(path.trim_end_matches('/'))
+        .file_stem()
+        .map_or("main".to_string(), |s| s.to_string_lossy().into_owned());
+    let options = program::BuildOptions {
+        compiler,
+        output: output.map_or_else(|| stem.into(), Into::into),
+        verified,
+    };
+    let (reports, outcome) = program::build(files, &options);
+    let mut errors = false;
+    for r in reports.iter().filter(|r| !r.is_std) {
+        print_diagnostics(&r.path, &r.src, &r.diagnostics, r.truncated);
+        errors |= fails(&r.diagnostics, false);
+    }
+    match outcome {
+        Some(program::BuildOutcome::Built) => {
+            println!("built {}", options.output.display());
+            ExitCode::SUCCESS
+        }
+        Some(program::BuildOutcome::Failed(e)) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+        Some(program::BuildOutcome::Unsupported) => ExitCode::FAILURE,
+        None => {
+            if !errors {
+                eprintln!("not built: fix the errors first");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn verify_cmd(
     root: Option<&str>,
     path: &str,

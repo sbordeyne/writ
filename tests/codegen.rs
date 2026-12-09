@@ -1,0 +1,223 @@
+//! Native code generation: a compiled program must behave exactly as
+//! `writ test` runs it, with the same failures at the same places.
+//! `WRIT_FUZZ=<n>` runs n random programs instead of the default.
+
+mod common;
+
+use common::fuzz::{Rng, function, looping};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use writ::program::{SourceFile, TestOptions, TestOutcome, run_tests_with};
+
+fn have_cc() -> bool {
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    let found = Command::new(cc)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !found {
+        eprintln!("skipped: no C compiler to link with");
+    }
+    found
+}
+
+fn file(src: &str) -> SourceFile {
+    SourceFile {
+        module: "main".to_string(),
+        path: "main.writ".to_string(),
+        src: src.to_string(),
+    }
+}
+
+/// Each test's name and outcome, as text that can be compared.
+fn outcomes(src: &str, compiled: bool) -> Vec<(String, String)> {
+    let options = TestOptions {
+        compiled,
+        ..TestOptions::default()
+    };
+    let (reports, run) = run_tests_with(vec![file(src)], options);
+    let Some(run) = run else {
+        let codes: Vec<_> = reports[0].diagnostics.iter().map(|d| d.code).collect();
+        panic!("the program does not check ({codes:?}):\n{src}");
+    };
+    run.into_iter()
+        .map(|r| {
+            let outcome = match r.outcome {
+                TestOutcome::Passed => "passed".to_string(),
+                TestOutcome::Failed { message, span, .. } => {
+                    format!("failed at {}..{}: {message}", span.lo, span.hi)
+                }
+                TestOutcome::Skipped(why) => format!("skipped: {why}"),
+            };
+            (r.name, outcome)
+        })
+        .collect()
+}
+
+#[test]
+fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
+    if !have_cc() {
+        return;
+    }
+    let src = std::fs::read_to_string("tests/fixtures/compiled.writ").expect("the fixture");
+    let interpreted = outcomes(&src, false);
+    let compiled = outcomes(&src, true);
+    assert!(
+        compiled.iter().all(|(_, o)| !o.starts_with("skipped")),
+        "{compiled:#?}"
+    );
+    assert!(compiled.iter().filter(|(_, o)| o == "passed").count() >= 2);
+    assert_eq!(interpreted, compiled);
+}
+
+#[test]
+fn tests_outside_the_compiled_subset_are_skipped_with_the_reason() {
+    if !have_cc() {
+        return;
+    }
+    let src = "pub fn greet(name: String) -> String\n    intent \"A greeting.\"\ndo\n    \"hi \" + name\nend greet\n\ntest \"strings\" do\n    assert greet(\"a\") == \"hi a\"\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
+    let compiled = outcomes(src, true);
+    assert_eq!(compiled[0].0, "strings");
+    assert!(
+        compiled[0].1.starts_with("skipped: not compiled: "),
+        "{compiled:?}"
+    );
+    assert!(compiled[0].1.contains("main.writ:"), "{compiled:?}");
+    assert_eq!(compiled[1], ("numbers".to_string(), "passed".to_string()));
+}
+
+/// Random functions called with random inputs: compiled and interpreted
+/// runs must pass and fail alike. `probe` fails on purpose to print a value,
+/// so results are compared too.
+#[test]
+fn random_programs_run_the_same_compiled() {
+    if !have_cc() {
+        return;
+    }
+    let programs: u64 = std::env::var("WRIT_FUZZ")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(6);
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    for _ in 0..programs {
+        let mut src: Vec<String> = (0..3)
+            .map(|k| match rng.below(2) {
+                0 => function(&mut rng, k),
+                _ => looping(&mut rng, k),
+            })
+            .collect();
+        src.push(
+            "pub fn probe(v: Int) -> Int where == 987_654_321\n    intent \"Shows v in its failure.\"\ndo\n    v\nend probe\n"
+                .to_string(),
+        );
+        for k in 0..3 {
+            let name = if src[k].starts_with("pub fn f") {
+                "f"
+            } else {
+                "g"
+            };
+            for case in 0..4 {
+                let a = rng.below(13) as i64 - 6;
+                let b = rng.below(13) as i64 - 6;
+                src.push(format!(
+                    "test \"{name}{k} case {case}\" do\n    assert probe({name}{k}(a: {a}, b: {b})) == 0\nend test\n"
+                ));
+            }
+        }
+        let src = src.join("\n");
+        let interpreted = outcomes(&src, false);
+        let compiled = outcomes(&src, true);
+        assert_eq!(interpreted, compiled, "\n{src}");
+    }
+}
+
+// ------------------------------------------------------------ writ build
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let dir = std::env::temp_dir().join(format!("writ-codegen-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary directory");
+        Dir(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn writ_build(dir: &Path, src: &str, extra: &[&str]) -> std::process::Output {
+    let path = dir.join("app.writ");
+    std::fs::write(&path, src).expect("the source is written");
+    Command::new(env!("CARGO_BIN_EXE_writ"))
+        .arg("build")
+        .arg(&path)
+        .arg("-o")
+        .arg(dir.join("app"))
+        .args(extra)
+        .output()
+        .expect("writ runs")
+}
+
+const APP: &str = "pub fn half(n: Int where >= 0) -> Int\n    requires n % 2 == 0\n    intent \"Half of an even number.\"\ndo\n    n / 2\nend half\n\npub fn main()\n    intent \"Halves 10, then 7.\"\ndo\n    assert half(10) == 5\n    assert half(7) == 3\nend main\n";
+
+#[test]
+fn build_writes_an_executable_that_stops_on_a_broken_contract() {
+    if !have_cc() {
+        return;
+    }
+    let dir = Dir::new("app");
+    let out = writ_build(&dir.0, APP, &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(dir.0.join("app"))
+        .output()
+        .expect("the program runs");
+    assert_eq!(run.status.code(), Some(101));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("error: `half` requires `n % 2 == 0`, which this call violates"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("app.writ:12:12"), "{stderr}");
+}
+
+#[test]
+fn build_reports_what_it_cannot_compile_as_e0600() {
+    if !have_cc() {
+        return;
+    }
+    let dir = Dir::new("strings");
+    let src = "pub fn main()\n    intent \"Joins two strings.\"\ndo\n    let s = \"a\" + \"b\"\n    assert s == \"ab\"\nend main\n";
+    let out = writ_build(&dir.0, src, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[E0600]: `writ build` cannot compile strings yet"),
+        "{stderr}"
+    );
+    assert!(!dir.0.join("app").exists());
+}
+
+#[test]
+fn build_needs_a_main_and_a_known_compiler() {
+    let dir = Dir::new("nomain");
+    let out = writ_build(
+        &dir.0,
+        "pub fn one() -> Int\n    intent \"One.\"\ndo\n    1\nend one\n",
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no `pub fn main` to build"));
+    let out = writ_build(&dir.0, APP, &["--compiler", "llvm"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("LLVM backend is not implemented yet"));
+    let out = writ_build(&dir.0, APP, &["--compiler", "gcc"]);
+    assert_eq!(out.status.code(), Some(2));
+}

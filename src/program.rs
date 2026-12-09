@@ -68,7 +68,7 @@ pub fn std_sources() -> Vec<SourceFile> {
 /// Parses and resolves `files` together with the standard library. Returns
 /// one report per user file, in order, followed by one per std module.
 pub fn check(files: Vec<SourceFile>) -> Vec<FileReport> {
-    analyze(files, None, false).0
+    analyze(files, None, false, None).0
 }
 
 /// The verification obligations of one file.
@@ -81,7 +81,7 @@ pub struct FileObligations {
 /// Checks `files`, then, if none of them has an error, builds the SMT
 /// obligations of their contracts (not solved yet: see `verify::solve`).
 pub fn verify(files: Vec<SourceFile>) -> (Vec<FileReport>, Option<Vec<FileObligations>>) {
-    let (reports, _, obligations) = analyze(files, None, true);
+    let (reports, _, obligations, _) = analyze(files, None, true, None);
     (reports, obligations)
 }
 
@@ -174,6 +174,27 @@ pub struct TestOptions {
     pub verified: bool,
     /// Also test every public function with generated inputs.
     pub properties: Option<PropertyOptions>,
+    /// Run the tests compiled to native code instead of interpreted.
+    pub compiled: bool,
+}
+
+/// What `writ build` produces.
+#[derive(Clone, Debug)]
+pub struct BuildOptions {
+    pub compiler: crate::codegen::Compiler,
+    /// The executable to write.
+    pub output: std::path::PathBuf,
+    /// Prove contracts first, and leave the proved checks out of the program.
+    pub verified: bool,
+}
+
+/// How `writ build` ended, once the program checked.
+#[derive(Debug, PartialEq)]
+pub enum BuildOutcome {
+    Built,
+    /// Constructs the backend cannot compile yet, reported as E0600.
+    Unsupported,
+    Failed(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,13 +231,7 @@ pub enum TestOutcome {
 /// Checks `files`, then, if none of them has an error, runs their tests.
 /// Returns the reports and, when the tests ran, their results.
 pub fn run_tests(files: Vec<SourceFile>) -> (Vec<FileReport>, Option<TestRun>) {
-    run_tests_with(
-        files,
-        TestOptions {
-            verified: false,
-            properties: None,
-        },
-    )
+    run_tests_with(files, TestOptions::default())
 }
 
 /// Like `run_tests`, with every option.
@@ -224,19 +239,33 @@ pub fn run_tests_with(
     files: Vec<SourceFile>,
     options: TestOptions,
 ) -> (Vec<FileReport>, Option<TestRun>) {
-    let (reports, tests, _) = analyze(files, Some(options), false);
+    let (reports, tests, _, _) = analyze(files, Some(options), false, None);
     (reports, tests)
 }
 
-/// Parses, resolves and type checks; runs the tests when `tests` is given.
+/// Checks `files`, then, if none of them has an error, compiles their
+/// `main` into an executable.
+pub fn build(
+    files: Vec<SourceFile>,
+    options: &BuildOptions,
+) -> (Vec<FileReport>, Option<BuildOutcome>) {
+    let (reports, _, _, outcome) = analyze(files, None, false, Some(options));
+    (reports, outcome)
+}
+
+/// Parses, resolves and type checks; runs the tests when `tests` is given,
+/// builds when `build` is.
+#[allow(clippy::type_complexity)]
 fn analyze(
     files: Vec<SourceFile>,
     tests: Option<TestOptions>,
     verify: bool,
+    build: Option<&BuildOptions>,
 ) -> (
     Vec<FileReport>,
     Option<TestRun>,
     Option<Vec<FileObligations>>,
+    Option<BuildOutcome>,
 ) {
     let user_count = files.len();
     let all: Vec<SourceFile> = files.into_iter().chain(std_sources()).collect();
@@ -292,23 +321,31 @@ fn analyze(
             } else {
                 HashSet::new()
             };
-            let (outcomes, skipped_checks) = std::thread::scope(|scope| {
-                std::thread::Builder::new()
-                    .stack_size(1 << 29)
-                    .spawn_scoped(scope, || {
-                        let mut interp = crate::interp::Interp::new(&env, &proven);
-                        let tests = crate::interp::run_tests(&mut interp, &modules);
-                        let props = options
-                            .properties
-                            .map(|p| crate::interp::run_properties(&mut interp, &modules, p));
-                        let tagged = tests.into_iter().map(|t| (TestKind::Test, t));
-                        let props = props.into_iter().flatten().map(|t| (TestKind::Property, t));
-                        (tagged.chain(props).collect::<Vec<_>>(), interp.skipped)
-                    })
-                    .expect("the test thread starts")
-                    .join()
-                    .expect("the interpreter does not panic")
-            });
+            let paths: Vec<String> = all.iter().map(|f| f.path.clone()).collect();
+            let (outcomes, skipped_checks) = if options.compiled {
+                let outcomes = crate::codegen::run::tests(&env, &modules, &proven, &paths);
+                let tagged = outcomes.into_iter().map(|t| (TestKind::Test, t)).collect();
+                (tagged, std::collections::HashMap::new())
+            } else {
+                std::thread::scope(|scope| {
+                    std::thread::Builder::new()
+                        .stack_size(1 << 29)
+                        .spawn_scoped(scope, || {
+                            let mut interp = crate::interp::Interp::new(&env, &proven);
+                            let tests = crate::interp::run_tests(&mut interp, &modules);
+                            let props = options
+                                .properties
+                                .map(|p| crate::interp::run_properties(&mut interp, &modules, p));
+                            let tagged = tests.into_iter().map(|t| (TestKind::Test, t));
+                            let props =
+                                props.into_iter().flatten().map(|t| (TestKind::Property, t));
+                            (tagged.chain(props).collect::<Vec<_>>(), interp.skipped)
+                        })
+                        .expect("the test thread starts")
+                        .join()
+                        .expect("the interpreter does not panic")
+                })
+            };
             let results = outcomes
                 .into_iter()
                 .map(|(kind, o)| TestResult {
@@ -357,6 +394,33 @@ fn analyze(
         }
         _ => None,
     };
+    let mut extra: Vec<(usize, Diagnostic)> = Vec::new();
+    let built = match build {
+        Some(options) if user_ok => {
+            let modules: Vec<usize> = (0..user_count).collect();
+            let proven = if options.verified {
+                proven_obligations(&env, &modules)
+            } else {
+                HashSet::new()
+            };
+            let paths: Vec<String> = all.iter().map(|f| f.path.clone()).collect();
+            let (outcome, unsupported) =
+                crate::codegen::run::build(&env, &modules, &proven, &paths, options);
+            extra.extend(unsupported.into_iter().map(|u| {
+                let d = Diagnostic::error(
+                    crate::diagnostic::codes::NOT_COMPILED,
+                    u.span,
+                    format!("`writ build` cannot compile {} yet", u.what),
+                )
+                .with_help(
+                    "rewrite this part with Int, Float and Bool values, or run it with `writ test`",
+                );
+                (u.module, d)
+            }));
+            Some(outcome)
+        }
+        _ => None,
+    };
     let obligations = (verify && user_ok).then(|| {
         (0..user_count)
             .map(|i| FileObligations {
@@ -378,6 +442,12 @@ fn analyze(
             let mut diagnostics = parsed.diagnostics;
             diagnostics.extend(output.diagnostics);
             diagnostics.extend(typed.diagnostics);
+            diagnostics.extend(
+                extra
+                    .iter()
+                    .filter(|(m, _)| *m == i)
+                    .map(|(_, d)| d.clone()),
+            );
             diagnostics.sort_by_key(|d| d.span.lo);
             let mut truncated = parsed.truncated;
             if diagnostics.len() > MAX_DIAGNOSTICS {
@@ -408,7 +478,7 @@ fn analyze(
             }
         })
         .collect();
-    (reports, results, obligations)
+    (reports, results, obligations, built)
 }
 
 /// Checks one source text as module `module`, with the standard library.
