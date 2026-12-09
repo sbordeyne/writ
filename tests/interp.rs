@@ -117,6 +117,25 @@ fn contracts_are_checked_at_runtime() {
 }
 
 #[test]
+fn refinements_inside_type_arguments_and_aliases_are_checked() {
+    let lib = "type Small = Int where < 10\n\nfn total(items: List<Int where >= 0>) -> Int\ndo\n    items.fold(start: 0, combine: fn(a, x) do a + x end fn)\nend total\n\nfn first(o: Option<Small>) -> Int\ndo\n    match o\n    case Some(x) then\n        x\n    case None then\n        0\n    end match\nend first\n\nfn small(n: Small) -> Int\ndo\n    n\nend small\n\n";
+    let case = |body: &str| outcome(&format!("{lib}test \"t\" do\n    {body}\nend test\n"));
+    assert_eq!(case("assert total([1, 2]) == 3"), "ok");
+    assert_eq!(
+        case("assert total([1, -2]) == -1"),
+        "`items` must satisfy `>= 0`, but it is -2"
+    );
+    assert_eq!(
+        case("assert first(Some(12)) == 12"),
+        "`o` must satisfy `< 10`, but it is 12"
+    );
+    assert_eq!(
+        case("assert small(10) == 10"),
+        "`n` must satisfy `< 10`, but it is 10"
+    );
+}
+
+#[test]
 fn runaway_tests_are_stopped() {
     let src = "fn deep(n: Int) -> Int\ndo\n    deep(n + 1)\nend deep\n\ntest \"recursion\" do\n    assert deep(0) == 0\nend test\n\ntest \"loop\" do\n    var x = 0\n    while true do\n        x = x + 1\n    end while\nend test\n";
     let results = run(src, false);

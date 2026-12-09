@@ -1343,18 +1343,98 @@ impl<'e, 'a> Interp<'e, 'a> {
         v: &Value<'a>,
         what: &str,
     ) -> R<'a, ()> {
-        if let TypeKind::Refined { base, refinement } = &t.kind {
-            self.refinement_of(f, base, v, what)?;
-            if !self.holds(f, refinement, v)? {
-                let text = self.src(f.module, refinement.span);
-                return fail(
-                    format!("{what} must satisfy `{text}`, but it is {v}"),
-                    f.module,
-                    refinement.span,
-                );
+        match &t.kind {
+            TypeKind::Refined { base, refinement } => {
+                self.refinement_of(f, base, v, what)?;
+                if !self.holds(f, refinement, v)? {
+                    let text = self.src(f.module, refinement.span);
+                    return fail(
+                        format!("{what} must satisfy `{text}`, but it is {v}"),
+                        f.module,
+                        refinement.span,
+                    );
+                }
             }
+            TypeKind::Named { path, args } => {
+                let def = path
+                    .iter()
+                    .rev()
+                    .find_map(|i| self.env.def_at(f.module, i.span))
+                    .cloned();
+                if let Some(Item::Alias { module, decl }) =
+                    def.as_ref().and_then(|d| self.env.items.get(d))
+                {
+                    let saved = std::mem::replace(&mut f.module, *module);
+                    let r = self.refinement_of(f, &decl.ty, v, what);
+                    f.module = saved;
+                    return r;
+                }
+                for (arg, x) in self.argument_values(args, v) {
+                    self.refinement_of(f, arg, &x, what)?;
+                }
+            }
+            _ => {}
         }
         Ok(())
+    }
+
+    /// The parts of `v` typed by the type arguments `args`: the items of a
+    /// list, the keys and values of a map, and the fields of a record or
+    /// variant declared as a bare type parameter.
+    fn argument_values(&self, args: &'a [Type], v: &Value<'a>) -> Vec<(&'a Type, Value<'a>)> {
+        if args.is_empty() {
+            return Vec::new();
+        }
+        match v {
+            Value::List(items) => items.iter().map(|x| (&args[0], x.clone())).collect(),
+            Value::Map(entries) if args.len() == 2 => entries
+                .iter()
+                .flat_map(|(k, x)| [(&args[0], k.clone()), (&args[1], x.clone())])
+                .collect(),
+            Value::Data {
+                ctor,
+                owner,
+                fields,
+            } => {
+                let params = self.env.type_params(&DefId(owner.to_string()));
+                let declared: Vec<(String, usize, &'a Type)> =
+                    match self.env.items.get(&DefId(ctor.to_string())) {
+                        Some(Item::Record { module, decl }) => decl
+                            .fields
+                            .iter()
+                            .map(|f| (f.name.name.clone(), *module, &f.ty))
+                            .collect(),
+                        Some(Item::Variant {
+                            module,
+                            decl,
+                            index,
+                            ..
+                        }) => match &decl.variants[*index].payload {
+                            VariantPayload::Unit => Vec::new(),
+                            VariantPayload::Positional(t) => vec![("0".to_string(), *module, t)],
+                            VariantPayload::Fields(fs) => fs
+                                .iter()
+                                .map(|f| (f.name.name.clone(), *module, &f.ty))
+                                .collect(),
+                        },
+                        _ => Vec::new(),
+                    };
+                let mut out = Vec::new();
+                for (name, module, t) in declared {
+                    let declared_ty = self.env.lower(module, t);
+                    let arg = params
+                        .iter()
+                        .position(|p| *p == declared_ty)
+                        .and_then(|i| args.get(i));
+                    let value = fields.iter().find(|(n, _)| *n == name);
+                    if let (Some(arg), Some((_, x))) = (arg, value) {
+                        out.push((arg, x.clone()));
+                    }
+                }
+                out
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn holds(&mut self, f: &mut Frame<'a>, r: &'a Refinement, v: &Value<'a>) -> R<'a, bool> {
