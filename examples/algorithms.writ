@@ -67,9 +67,13 @@ pub fn map<T, U>(items: List<T>, transform: fn(T) -> U) -> List<U>
     intent "Apply transform to every element, preserving order."
 do
     var out = List.with_capacity(items.len())
-    for item in items do
-        out = out.push(transform(item))
-    end for
+    var i = 0
+    while i < items.len()
+        invariant i >= 0 and i <= items.len() and out.len() == i
+    do
+        out = out.push(transform(items.at(i)))
+        i = i + 1
+    end while
     out
 end map
 

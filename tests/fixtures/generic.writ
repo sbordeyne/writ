@@ -1,0 +1,55 @@
+fn map<T, U>(items: List<T>, transform: fn(T) -> U) -> List<U>
+    ensures result.len() == items.len()
+do
+    var out = List.with_capacity(items.len())
+    var i = 0
+    while i < items.len()
+        invariant i >= 0 and i <= items.len() and out.len() == i
+    do
+        out = out.push(transform(items.at(i)))
+        i = i + 1
+    end while
+    out
+end map
+
+fn first_or<T>(items: List<T>, fallback: T) -> T
+    ensures items.len() == 0 => result == fallback
+do
+    match items.first()
+    case Some(x) then
+        x
+    case None then
+        fallback
+    end match
+end first_or
+
+fn seven_if_empty(xs: List<Int>) -> Int
+    ensures xs.len() == 0 => result == 7
+do
+    first_or(items: xs, fallback: 7)
+end seven_if_empty
+
+fn squares(xs: List<Int>) -> List<Int>
+    ensures result.len() == xs.len()
+do
+    map(items: xs, transform: fn(n) do n * n end fn)
+end squares
+
+fn twice(f: fn(Int) -> Int, x: Int) -> Int
+    ensures result == f(f(x))
+do
+    let y = f(x)
+    f(y)
+end twice
+
+fn plus_two(x: Int) -> Int
+    ensures result == x + 2
+do
+    twice(f: fn(n) do n + 1 end fn, x: x)
+end plus_two
+
+fn bad_squares(xs: List<Int>) -> List<Int>
+    ensures result.len() > xs.len()
+do
+    map(items: xs, transform: fn(n) do n * n end fn)
+end bad_squares

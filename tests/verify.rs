@@ -56,11 +56,17 @@ fn obligations_are_collected() {
 fn unsupported_functions_say_why() {
     let src = std::fs::read_to_string("examples/algorithms.writ").unwrap();
     let obs = obligations(&src);
-    let map = obs.iter().find(|o| o.function == "map").unwrap();
+    assert!(
+        obs.iter().all(|o| o.status == Status::Pending),
+        "every example is supported"
+    );
+    let floats = obligations(
+        "fn half(x: Float) -> Float\n    ensures result < x\ndo\n    x / 2.0\nend half\n",
+    );
     assert_eq!(
-        map.status,
+        floats[0].status,
         Status::Unsupported {
-            reason: "generic function".to_string()
+            reason: "type `Float`".to_string()
         }
     );
     for name in [
@@ -509,4 +515,26 @@ fn break_and_continue_are_verified() {
             .any(|(f, k, s)| f == "after_break" && k == "ensures" && s.starts_with("failed")),
         "the state after the loop is the state at the break"
     );
+}
+
+#[test]
+fn generic_functions_and_function_values_are_verified() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = std::fs::read_to_string("tests/fixtures/generic.writ").unwrap();
+    for (function, kind, status) in statuses(&src) {
+        if function == "bad_squares" {
+            assert_ne!(status, "proved", "{function} {kind}");
+        } else {
+            assert_eq!(status, "proved", "{function} {kind}");
+        }
+    }
+    let smt = obligations(&src);
+    let map = smt.iter().find(|o| o.function == "map").unwrap();
+    assert!(map.smt.contains("(declare-sort P_T 0)"), "{}", map.smt);
+    assert!(map.smt.contains("(Array P_T P_U)"), "{}", map.smt);
+    let plus = smt.iter().find(|o| o.function == "plus_two").unwrap();
+    assert!(plus.smt.contains("(lambda ((x_"), "{}", plus.smt);
 }

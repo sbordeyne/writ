@@ -80,9 +80,11 @@ enum Sort {
     Str,
     /// A `List`.
     Seq(Box<Sort>),
-    /// An interface or extern type: values are only compared and passed to
-    /// methods, as an uninterpreted sort of this name.
+    /// An interface or extern type, or a generic parameter: values are only
+    /// compared and passed to methods, as an uninterpreted sort of this name.
     Opaque(String),
+    /// A function value: an SMT array from its parameters to its result.
+    Fun(Vec<Sort>, Box<Sort>),
 }
 
 impl Sort {
@@ -94,6 +96,10 @@ impl Sort {
             Sort::Str => "String".to_string(),
             Sort::Seq(elem) => format!("(Seq {})", elem.smt()),
             Sort::Opaque(name) => name.clone(),
+            Sort::Fun(params, ret) => {
+                let params: Vec<String> = params.iter().map(Sort::smt).collect();
+                format!("(Array {} {})", params.join(" "), ret.smt())
+            }
         }
     }
 }
@@ -135,7 +141,9 @@ pub(crate) fn obligations(env: &Env, module: usize) -> Vec<Obligation> {
             DeclKind::Impl(imp) => {
                 let self_ty = env.lower(module, &imp.target);
                 for method in imp.methods.iter().filter(|m| !m.external) {
-                    let body = Body::new(env, module, &method.decl, Some(self_ty.clone()));
+                    let mut body = Body::new(env, module, &method.decl, Some(self_ty.clone()));
+                    body.own_params
+                        .extend(env.generic_ids(module, &imp.generics));
                     out.extend(body.obligations());
                 }
             }
@@ -196,6 +204,12 @@ struct Body<'e, 'a> {
     old_vars: Option<BTreeMap<String, String>>,
     /// How many loops enclose the current point.
     loops: usize,
+    /// Generic parameters of the function itself, verified for any type as
+    /// uninterpreted sorts.
+    own_params: HashSet<String>,
+    /// The types a generic callee is instantiated with, while its contract
+    /// is translated.
+    subst: HashMap<String, ty::Ty>,
     /// What `self` stood for on entry, for `old(e)`.
     old_self: Option<(String, Sort)>,
     /// Uninterpreted sorts declared so far: SMT name to DefId.
@@ -224,6 +238,8 @@ impl<'e, 'a> Body<'e, 'a> {
             self_ty,
             old_vars: None,
             loops: 0,
+            own_params: HashSet::new(),
+            subst: HashMap::new(),
             old_self: None,
             opaques: HashMap::new(),
             functions: HashSet::new(),
@@ -333,9 +349,8 @@ impl<'e, 'a> Body<'e, 'a> {
     /// defines `result` by executing the body.
     fn build(&mut self) -> T<()> {
         let sig = &self.f.sig;
-        if !sig.generics.is_empty() {
-            return Err("generic function".to_string());
-        }
+        let generics = self.env.generic_ids(self.m, &sig.generics);
+        self.own_params.extend(generics);
         for p in &sig.params {
             let (name, ty) = match p {
                 Param::Named { name, ty, .. } => (name, ty),
@@ -415,14 +430,30 @@ impl<'e, 'a> Body<'e, 'a> {
     /// The type the type checker found for the expression at `span`, when it
     /// is fully known (not a generic parameter of a callee).
     fn ty_at(&self, span: Span) -> Option<ty::Ty> {
-        self.env.modules[self.m]
-            .types
-            .get(&span)
-            .filter(|t| concrete(t))
-            .cloned()
+        self.raw_ty(span).filter(|t| self.concrete(t))
+    }
+
+    /// The type at `span`, with the current instantiation applied.
+    fn raw_ty(&self, span: Span) -> Option<ty::Ty> {
+        let t = self.env.modules[self.m].types.get(&span)?;
+        Some(t.subst(&self.subst))
+    }
+
+    /// True when every part of `t` is known: generic parameters only of the
+    /// function being verified, no inference variable or error.
+    fn concrete(&self, t: &ty::Ty) -> bool {
+        match t {
+            ty::Ty::Named(_, args) => args.iter().all(|a| self.concrete(a)),
+            ty::Ty::Fn(params, ret) => {
+                params.iter().all(|p| self.concrete(p)) && self.concrete(ret)
+            }
+            ty::Ty::Param(id, _) => self.own_params.contains(id),
+            _ => false,
+        }
     }
 
     fn ty_sort(&mut self, t: &ty::Ty) -> T<Sort> {
+        let t = &t.subst(&self.subst);
         match t {
             t if t.is(ty::INT) => Ok(Sort::Int),
             t if t.is(ty::BOOL) => Ok(Sort::Bool),
@@ -441,7 +472,19 @@ impl<'e, 'a> Body<'e, 'a> {
                 }
                 _ => Err(format!("type `{t}`")),
             },
+            ty::Ty::Param(id, name) if self.own_params.contains(id) => {
+                let sort = format!("P_{name}");
+                if !self.opaques.contains_key(&sort) {
+                    self.decls.push(format!("(declare-sort {sort} 0)"));
+                    self.opaques.insert(sort.clone(), String::new());
+                }
+                Ok(Sort::Opaque(sort))
+            }
             ty::Ty::Param(_, name) => Err(format!("generic type `{name}`")),
+            ty::Ty::Fn(params, ret) if !params.is_empty() => {
+                let params: T<Vec<Sort>> = params.iter().map(|p| self.ty_sort(p)).collect();
+                Ok(Sort::Fun(params?, Box::new(self.ty_sort(ret)?)))
+            }
             other => Err(format!("type `{other}`")),
         }
     }
@@ -936,6 +979,45 @@ impl<'e, 'a> Body<'e, 'a> {
             }
         }
         Ok(value)
+    }
+
+    /// `fn(x) do e end fn`: an SMT lambda, when its body is one expression
+    /// that adds nothing but its value (no call contracts, no bindings).
+    fn lambda(&mut self, e: &'a Expr, params: &'a [LambdaParam], body: &'a Block) -> T<String> {
+        let Some(ty::Ty::Fn(types, _)) = self.ty_at(e.span) else {
+            return Err("function value".to_string());
+        };
+        let [
+            Stmt {
+                kind: StmtKind::Expr(value),
+                ..
+            },
+        ] = body.stmts.as_slice()
+        else {
+            return Err("function value with statements".to_string());
+        };
+        let saved = self.state.vars.clone();
+        let mut bound = Vec::new();
+        for (p, t) in params.iter().zip(&types) {
+            let sort = self.ty_sort(t)?;
+            self.fresh += 1;
+            let x = format!("x_{}", self.fresh);
+            self.state
+                .vars
+                .insert(format!("local:{}", p.name.span.lo), x.clone());
+            self.sorts.insert(x.clone(), sort.clone());
+            bound.push(format!("({x} {})", sort.smt()));
+        }
+        let before = (self.decls.len(), self.assumptions.len(), self.goals.len());
+        let term = self.expr(value);
+        self.state.vars = saved;
+        let local = self.decls[before.0..]
+            .iter()
+            .any(|d| d.starts_with("(define-fun") || d.starts_with("(declare-const"));
+        if local || self.assumptions.len() > before.1 || self.goals.len() > before.2 {
+            return Err("function value whose body calls or binds".to_string());
+        }
+        Ok(format!("(lambda ({}) {})", bound.join(" "), term?))
     }
 
     /// Returns `v` from the function, on the current path and, if given,
@@ -1620,6 +1702,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 })
             }
             ExprKind::Try(inner) => self.try_expr(inner),
+            ExprKind::Lambda { params, body, .. } => self.lambda(e, params, body),
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms),
             ExprKind::Hole(_) => Err("typed hole".to_string()),
             _ => Err(format!("`{}`", self.src(e.span))),
@@ -1872,6 +1955,12 @@ impl<'e, 'a> Body<'e, 'a> {
             self.self_term = saved_self;
             return v;
         }
+        if def.0.starts_with("local:") {
+            // A function value: an array applied to the arguments.
+            let f = self.expr(callee)?;
+            let values: T<Vec<String>> = args.iter().map(|a| self.expr(&a.value)).collect();
+            return Ok(format!("(select {f} {})", values?.join(" ")));
+        }
         if let Some(Item::Variant { .. }) = self.env.items.get(&def) {
             let (c, sort) = self.ctor_at(&def.0, e.span)?;
             let values: T<Vec<String>> = args.iter().map(|a| self.expr(&a.value)).collect();
@@ -1886,9 +1975,6 @@ impl<'e, 'a> Body<'e, 'a> {
         if let ([arg], PRED_SORTED | PRED_NONEMPTY) = (args, def.0.as_str()) {
             let list = self.expr(&arg.value)?;
             return self.predicate(&def.0, &list).ok_or("predicate".to_string());
-        }
-        if !sig.generics.is_empty() {
-            return Err(format!("call of generic function `{}`", sig.name.name));
         }
         self.invoke(e, module, sig, &def.0, args, None, None)
     }
@@ -1927,11 +2013,12 @@ impl<'e, 'a> Body<'e, 'a> {
             .find(|m| m.sig.name.name == name.name)
             .ok_or(format!("call of `{}`", self.src(e.span)))?;
         let (module, sig): (usize, &'a FnSig) = (method.module, method.sig);
-        if sig.params.iter().any(Param::is_self) || !sig.generics.is_empty() {
+        if sig.params.iter().any(Param::is_self) {
             return Err(format!("call of `{}`", self.src(e.span)));
         }
         let fname = format!("{}.{}", owner.0, name.name);
-        self.invoke(e, module, sig, &fname, args, None, Some(owner.0.clone()))
+        let owner = Some((owner.0.clone(), method.owner_ty.clone()));
+        self.invoke(e, module, sig, &fname, args, None, owner)
     }
 
     fn method_call(
@@ -1950,6 +2037,7 @@ impl<'e, 'a> Body<'e, 'a> {
             Sort::Seq(_) => ty::LIST.to_string(),
             Sort::Data(_) => self.datatype_by_sort(&sort).ok_or("method call")?.def,
             Sort::Opaque(name) => self.opaques.get(name).cloned().ok_or("method call")?,
+            Sort::Fun(..) => return Err("method call on a function value".to_string()),
         };
         let methods = self.env.methods(&DefId(owner.clone()));
         let method = methods
@@ -1957,12 +2045,10 @@ impl<'e, 'a> Body<'e, 'a> {
             .find(|m| m.sig.name.name == name.name)
             .ok_or(format!("method `{}`", name.name))?;
         let (module, sig): (usize, &'a FnSig) = (method.module, method.sig);
-        if !sig.generics.is_empty() {
-            return Err(format!("call of generic method `{}`", name.name));
-        }
         let fname = format!("{owner}.{}", name.name);
         let receiver = Some((recv, sort, base));
-        self.invoke(e, module, sig, &fname, args, receiver, Some(owner))
+        let owner = Some((owner, method.owner_ty.clone()));
+        self.invoke(e, module, sig, &fname, args, receiver, owner)
     }
 
     /// A call of `sig`, declared in `module`, verified modularly: the callee's
@@ -1981,7 +2067,7 @@ impl<'e, 'a> Body<'e, 'a> {
         name: &str,
         args: &'a [Arg],
         receiver: Option<(String, Sort, &'a Expr)>,
-        owner: Option<String>,
+        owner: Option<(String, ty::Ty)>,
     ) -> T<String> {
         let named: Vec<(&'a Ident, &'a Type, bool)> = sig
             .params
@@ -2019,9 +2105,24 @@ impl<'e, 'a> Body<'e, 'a> {
         let terms: Vec<String> = actual.iter().map(|(t, _)| t.clone()).collect();
         let recv = receiver.as_ref().map(|(t, s, _)| (t.clone(), s.clone()));
         let exact = match &owner {
-            Some(o) => self.builtin(o, &sig.name.name, recv.as_ref(), &terms, &ret_sort)?,
+            Some((o, _)) => self.builtin(o, &sig.name.name, recv.as_ref(), &terms, &ret_sort)?,
             None => None,
         };
+        // A generic callee's parameters, matched against the types at the call.
+        let mut bindings = HashMap::new();
+        if let (Some((_, owner_ty)), Some((_, _, base))) = (&owner, &receiver)
+            && let Some(actual) = self.raw_ty(base.span)
+        {
+            bind_params(owner_ty, &actual, &mut bindings);
+        }
+        for ((_, ty, _), (_, arg)) in named.iter().zip(&actual) {
+            if let Some(found) = self.raw_ty(arg.span) {
+                bind_params(&self.env.lower(module, ty), &found, &mut bindings);
+            }
+        }
+        if let (Some(ret), Some(found)) = (&sig.ret, self.raw_ty(e.span)) {
+            bind_params(&self.env.lower(module, ret), &found, &mut bindings);
+        }
         let var_self = sig.params.iter().any(|p| matches!(p, Param::VarSelf(_)));
         let pure = !var_self && named.iter().all(|(_, _, mutable)| !mutable);
         let r = match &exact {
@@ -2073,6 +2174,7 @@ impl<'e, 'a> Body<'e, 'a> {
             std::mem::replace(&mut self.m, module),
             std::mem::replace(&mut self.result_sym, r.clone()),
             std::mem::replace(&mut self.self_term, recv),
+            std::mem::replace(&mut self.subst, bindings),
         );
         // The callee's contract is checked where it is declared, not here.
         let goals = self.goals.len();
@@ -2084,6 +2186,7 @@ impl<'e, 'a> Body<'e, 'a> {
         self.m = saved.3;
         self.result_sym = saved.4;
         self.self_term = saved.5;
+        self.subst = saved.6;
         let (pre, post) = contract?;
 
         if !pre.is_empty() {
@@ -2267,10 +2370,20 @@ fn has_refinement(env: &Env, m: usize, t: &Type) -> bool {
 }
 
 /// True when the type has no generic parameter, inference variable or error.
-fn concrete(t: &ty::Ty) -> bool {
-    match t {
-        ty::Ty::Named(_, args) => args.iter().all(concrete),
-        _ => false,
+/// Records what each generic parameter in `declared` stands for in `actual`.
+fn bind_params(declared: &ty::Ty, actual: &ty::Ty, out: &mut HashMap<String, ty::Ty>) {
+    match (declared, actual) {
+        (ty::Ty::Param(id, _), found) => {
+            out.entry(id.clone()).or_insert_with(|| found.clone());
+        }
+        (ty::Ty::Named(d, xs), ty::Ty::Named(e, ys)) if d == e => {
+            xs.iter().zip(ys).for_each(|(x, y)| bind_params(x, y, out));
+        }
+        (ty::Ty::Fn(xs, r), ty::Ty::Fn(ys, q)) => {
+            xs.iter().zip(ys).for_each(|(x, y)| bind_params(x, y, out));
+            bind_params(r, q, out);
+        }
+        _ => {}
     }
 }
 
