@@ -681,3 +681,25 @@ fn a_goal_cannot_use_facts_established_after_it() {
         .unwrap();
     assert!(on_entry.2.starts_with("failed: b = "), "{results:?}");
 }
+
+#[test]
+fn lambdas_with_lets_and_calls() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = std::fs::read_to_string("tests/fixtures/lambdas.writ").unwrap();
+    for (function, kind, status) in statuses(&src) {
+        if function == "halves" {
+            assert!(
+                status.starts_with("failed"),
+                "`half` must accept every argument"
+            );
+        } else {
+            assert_eq!(status, "proved", "{function} {kind}");
+        }
+    }
+    let smt = obligations(&src);
+    let positive = smt.iter().find(|o| o.function == "positive").unwrap();
+    assert!(positive.smt.contains("(forall ((x_"), "{}", positive.smt);
+}

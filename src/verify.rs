@@ -1006,23 +1006,27 @@ impl<'e, 'a> Body<'e, 'a> {
         Ok(value)
     }
 
-    /// `fn(x) do e end fn`: an SMT lambda, when its body is one expression
-    /// that adds nothing but its value (no call contracts, no bindings).
+    /// `fn(x) do let y = e ... end fn`: an SMT lambda. Its `let`s are inlined.
+    /// Facts from calls inside it hold for every argument (`forall`), and so
+    /// must the callees' preconditions, since it may be called with any. A
+    /// call that needs a fresh result (through a capability, or changing a
+    /// `var`) cannot be expressed inside a lambda.
     fn lambda(&mut self, e: &'a Expr, params: &'a [LambdaParam], body: &'a Block) -> T<String> {
         let Some(ty::Ty::Fn(types, _)) = self.ty_at(e.span) else {
             return Err("function value".to_string());
         };
         let [
+            init @ ..,
             Stmt {
                 kind: StmtKind::Expr(value),
                 ..
             },
         ] = body.stmts.as_slice()
         else {
-            return Err("function value with statements".to_string());
+            return Err("function value that does not end with an expression".to_string());
         };
         let saved = self.state.vars.clone();
-        let mut bound = Vec::new();
+        let (mut bound, mut names) = (Vec::new(), Vec::new());
         for (p, t) in params.iter().zip(&types) {
             let sort = self.ty_sort(t)?;
             self.fresh += 1;
@@ -1032,17 +1036,44 @@ impl<'e, 'a> Body<'e, 'a> {
                 .insert(format!("local:{}", p.name.span.lo), x.clone());
             self.sorts.insert(x.clone(), sort.clone());
             bound.push(format!("({x} {})", sort.smt()));
+            names.push(x);
         }
         let before = (self.decls.len(), self.assumptions.len(), self.goals.len());
-        let term = self.expr(value);
+        let term = self.lambda_body(init, value);
         self.state.vars = saved;
-        let local = self.decls[before.0..]
+        let fresh = self.decls[before.0..]
             .iter()
             .any(|d| d.starts_with("(define-fun") || d.starts_with("(declare-const"));
-        if local || self.assumptions.len() > before.1 || self.goals.len() > before.2 {
-            return Err("function value whose body calls or binds".to_string());
+        if fresh {
+            return Err("function value whose body needs a fresh value (a capability call, a `match` binding)".to_string());
+        }
+        let quantified = |fact: &str| match names.iter().any(|x| mentions(fact, x)) {
+            true => format!("(forall ({}) {fact})", bound.join(" ")),
+            false => fact.to_string(),
+        };
+        for a in &mut self.assumptions[before.1..] {
+            *a = quantified(a);
+        }
+        for g in &mut self.goals[before.2..] {
+            g.3 = quantified(&g.3);
         }
         Ok(format!("(lambda ({}) {})", bound.join(" "), term?))
+    }
+
+    fn lambda_body(&mut self, init: &'a [Stmt], value: &'a Expr) -> T<String> {
+        for s in init {
+            match &s.kind {
+                StmtKind::Let { name, value, .. } => {
+                    let term = self.expr(value)?;
+                    self.state
+                        .vars
+                        .insert(format!("local:{}", name.span.lo), term);
+                }
+                StmtKind::Note(_) => {}
+                _ => return Err("function value with statements other than `let`".to_string()),
+            }
+        }
+        self.expr(value)
     }
 
     /// Returns `v` from the function, on the current path and, if given,
@@ -2473,6 +2504,17 @@ fn smt_string(text: &str) -> String {
 /// leading `-` for a negative number.
 fn int_to_string(t: &str) -> String {
     format!("(ite (>= {t} 0) (str.from_int {t}) (str.++ \"-\" (str.from_int (- {t}))))")
+}
+
+/// True if the SMT term `text` mentions the symbol `name` (not just a longer
+/// symbol starting with it).
+fn mentions(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(i, _)| {
+        let after = text[i + name.len()..].chars().next();
+        let before = text[..i].chars().next_back();
+        let symbol = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        !symbol(after) && !symbol(before)
+    })
 }
 
 /// `body` for every index `q` of the sequence `seq`.

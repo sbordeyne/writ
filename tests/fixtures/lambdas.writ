@@ -1,0 +1,36 @@
+fn magnitude(n: Int) -> Int
+    ensures result >= 0
+do
+    if n < 0 then -n else n end if
+end magnitude
+
+fn half(n: Int) -> Int
+    requires n % 2 == 0
+do
+    n / 2
+end half
+
+fn apply(f: fn(Int) -> Int, x: Int) -> Int
+    ensures result == f(x)
+do
+    f(x)
+end apply
+
+fn shifted(x: Int) -> Int
+    ensures result == 2 * x + 3
+do
+    apply(f: fn(n) do
+        let m = n * 2
+        m + 3
+    end fn, x: x)
+end shifted
+
+fn positive(x: Int) -> Int where >= 0
+do
+    apply(f: fn(n) do magnitude(n) end fn, x: x)
+end positive
+
+fn halves(x: Int) -> Int
+do
+    apply(f: fn(n) do half(n) end fn, x: x)
+end halves
