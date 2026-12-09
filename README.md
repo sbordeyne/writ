@@ -112,7 +112,7 @@ arguments in `check(from, to)`.
 | `src/suggest.rs` | Edit distance for "did you mean" fixes. |
 | `src/main.rs` | CLI. |
 | `std/` | Standard library stubs, written in Writ and compiled into the binary. |
-| `tests/` | 138 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
+| `tests/` | 144 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
 
 ## Implementation notes
 
@@ -137,7 +137,7 @@ arguments in `check(from, to)`.
 
 This is the front end only. Next, roughly in this order:
 
-1. More of static verification (M5): records, lists and methods.
+1. More of static verification (M5): generic types (`List`, `Option`, `Result`) and methods.
 3. Contract and refinement verification: SMT for `requires`, `ensures`, `where` and `invariant`, with
    fallback to runtime checks and generated property tests.
 4. Content-addressed definitions (an AST hash per declaration) and the semantic diff for human review.
