@@ -37,6 +37,7 @@ cargo test
 writ check  file.writ [--json] [--deny-warnings]  # diagnostics (exit 1 on errors, or warnings if denied)
 writ check  src/                        # every module under a source root, with cross-module imports
 writ check  src/a/b.writ --root src     # one file, as module a.b of that root (also for fix and parse)
+writ check  src/ --verify               # also warn (W0500) about each contract the solver refutes
 writ parse  file.writ [--json]          # AST as JSON (+ diagnostics and name resolution with --json)
 writ holes  file.writ [--json]          # typed holes, their expected types and the locals that fit
 writ caps   file.writ [--json]          # capabilities (effects) each function receives
@@ -118,7 +119,7 @@ arguments in `check(from, to)`.
 | `src/suggest.rs` | Edit distance for "did you mean" fixes. |
 | `src/main.rs` | CLI. |
 | `std/` | Standard library stubs, written in Writ and compiled into the binary. |
-| `tests/` | 170 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
+| `tests/` | 172 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
 
 ## Implementation notes
 

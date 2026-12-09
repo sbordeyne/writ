@@ -14,7 +14,7 @@
   * a CLI.
 
   It is about 10,000 lines of Rust. The only dependencies are `serde` and `serde_json`.
-* **State:** after Iteration 12, 174 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 13, 176 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and both examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
@@ -27,7 +27,9 @@
   `writ diff` (also against a git revision, and as Markdown for pull requests), which reports changes by
   aspect (signature, contract, capabilities, intent, body). The LSP offers quick fixes and formatting. The
   standard library has `Fs`, `Db.Table` and `Net` APIs with in-memory test fakes. `Float` is verified as
-  IEEE 754, and functions taking capabilities are verified.
+  IEEE 754, and functions taking capabilities are verified. A refuted contract is a W0500 warning with its
+  counterexample (`writ check --verify`, and the LSP on open and save). M8 has a design note
+  (`docs/design/codegen.md`), awaiting review before Cranelift is added.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
   default, record it as *Provisional* in `docs/DECISIONS.md`, and report at the end of the iteration (§7).
@@ -312,6 +314,7 @@ keep going. Simon will confirm or overturn them in batches.
 | Q10 | Should `match` arms on enums from another module need qualification? | No (D027, approximated until types narrow it). |
 | Q11–Q16 | `Fs`, `Db` and `Net` APIs | The recommended answers (D081, `docs/design/io-capabilities.md`). |
 | Q17 | Should tests that take `Net` run by default now that its fake only answers stubs? | Yes: `--allow-net` is gone (D091). |
+| Q18–Q22 | Code generation: `Int` representation, threads, runtime contract failures, generics, adding Cranelift | Open: see `docs/design/codegen.md`. |
 
 ## 7. Working agreement
 
