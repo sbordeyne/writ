@@ -1,4 +1,5 @@
 [tools]
+"github:Z3Prover/z3" = "z3-5.5.0"
 rust = { version = "stable", components = "clippy,rustfmt" }
 
 [tasks.build]
