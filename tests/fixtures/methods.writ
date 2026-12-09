@@ -1,0 +1,31 @@
+record Counter
+    value: Int where >= 0
+    limit: Int
+    invariant self.value <= self.limit
+end Counter
+
+impl Counter
+    fn add(var self, by: Int where >= 0) -> Unit
+        requires by <= self.limit - self.value
+        ensures self.value == old(self.value) + by
+        ensures self.limit == old(self.limit)
+    do
+        self.value = self.value + by
+    end add
+
+    fn fill(var self) -> Unit
+        ensures self.value == self.limit
+    do
+        while self.value < self.limit
+            invariant self.value <= self.limit
+        do
+            self.add(1)
+        end while
+    end fill
+
+    fn bad(var self) -> Unit
+        ensures self.value == old(self.value)
+    do
+        self = self with { value: 0 }
+    end bad
+end impl

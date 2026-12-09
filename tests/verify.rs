@@ -461,3 +461,24 @@ fn strings_and_the_try_operator_are_verified() {
         "{port:?}"
     );
 }
+
+#[test]
+fn var_self_methods_are_verified() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = std::fs::read_to_string("tests/fixtures/methods.writ").unwrap();
+    let results = statuses(&src);
+    assert_eq!(results.len(), 9, "{results:?}");
+    for (function, kind, status) in &results {
+        if function == "bad" && kind == "ensures" {
+            assert!(
+                status.starts_with("failed: self = Counter { value: "),
+                "{status}"
+            );
+        } else {
+            assert_eq!(status, "proved", "{function} {kind}");
+        }
+    }
+}

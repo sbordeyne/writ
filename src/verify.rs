@@ -120,6 +120,8 @@ struct Datatype {
 
 type T<X> = Result<X, String>;
 
+/// The id of `self` among the variables of a method body.
+const SELF: &str = "self";
 const CAPABILITY: &str = "std.prelude::Capability";
 const PRED_SORTED: &str = "std.prelude::sorted";
 const PRED_NONEMPTY: &str = "std.prelude::nonempty";
@@ -181,7 +183,8 @@ struct Body<'e, 'a> {
     datatypes: HashMap<String, Datatype>,
     /// Datatypes being declared, to detect recursive types.
     declaring: Vec<String>,
-    /// What `self` stands for: in a method, a record invariant or a callee's contract.
+    /// What `self` stands for in a record invariant or a callee's contract;
+    /// in a method body, `self` is the variable `SELF` instead.
     self_term: Option<(String, Sort)>,
     /// The type of `self` when the function is a method.
     self_ty: Option<ty::Ty>,
@@ -329,16 +332,18 @@ impl<'e, 'a> Body<'e, 'a> {
         for p in &sig.params {
             let (name, ty) = match p {
                 Param::Named { name, ty, .. } => (name, ty),
-                Param::SelfParam(_) => {
+                Param::SelfParam(_) | Param::VarSelf(_) => {
+                    // The method's own `self` is a variable like any other.
                     let t = self.self_ty.clone().ok_or("`self`")?;
                     let sort = self.ty_sort(&t)?;
                     self.declare("v_self", sort.clone());
                     let facts = self.validity("v_self", &sort, 0)?;
                     self.assumptions.extend(facts);
-                    self.self_term = Some(("v_self".to_string(), sort));
+                    self.state
+                        .vars
+                        .insert(SELF.to_string(), "v_self".to_string());
                     continue;
                 }
-                Param::VarSelf(_) => return Err("`var self` method".to_string()),
             };
             let sort = self.sort_of(ty)?;
             let sym = format!("v_{}", name.name);
@@ -358,7 +363,11 @@ impl<'e, 'a> Body<'e, 'a> {
             self.assumptions.push(c);
         }
         let value = self.exec(&self.f.body)?;
-        let Some(ret) = &sig.ret else {
+        let Some(ret) = sig
+            .ret
+            .as_ref()
+            .filter(|t| !self.env.lower(self.m, t).is(ty::UNIT))
+        else {
             return Ok(());
         };
         let ret_sort = self.sort_of(ret)?;
@@ -962,6 +971,12 @@ impl<'e, 'a> Body<'e, 'a> {
                 self.construction_goal(&rebuilt, &sort, target.span)?;
                 self.assign(base, rebuilt)
             }
+            ExprKind::SelfRef if self.self_term.is_none() => {
+                let sort = self.sort_of_expr(target)?;
+                let sym = self.define("l", sort, &term);
+                self.state.vars.insert(SELF.to_string(), sym);
+                Ok(())
+            }
             _ => Err(format!("assignment to `{}`", self.src(target.span))),
         }
     }
@@ -1159,7 +1174,7 @@ impl<'e, 'a> Body<'e, 'a> {
             .sig
             .params
             .iter()
-            .any(|p| matches!(p, Param::Named { mutable: true, .. }));
+            .any(|p| matches!(p, Param::Named { mutable: true, .. } | Param::VarSelf(_)));
         if has_var {
             return Err("`return` inside a loop with `var` parameters".to_string());
         }
@@ -1280,11 +1295,16 @@ impl<'e, 'a> Body<'e, 'a> {
                     .cloned()
                     .unwrap_or(Sort::Int)
             }
-            ExprKind::SelfRef => self
-                .self_term
-                .as_ref()
-                .map(|(_, s)| s.clone())
-                .ok_or("`self`")?,
+            ExprKind::SelfRef => match &self.self_term {
+                Some((_, sort)) => sort.clone(),
+                None => self
+                    .state
+                    .vars
+                    .get(SELF)
+                    .and_then(|v| self.sorts.get(v))
+                    .cloned()
+                    .ok_or("`self`")?,
+            },
             ExprKind::Field { base, name } => {
                 let base_sort = self.sort_of_expr(base)?;
                 let dt = self.datatype_by_sort(&base_sort).ok_or("field access")?;
@@ -1345,9 +1365,9 @@ impl<'e, 'a> Body<'e, 'a> {
                 }
                 self.item_term(&def, e.span)
             }
-            ExprKind::SelfRef => match &self.self_term {
-                Some((term, _)) => Ok(term.clone()),
-                None => Err("`self`".to_string()),
+            ExprKind::SelfRef => match (&self.self_term, self.state.vars.get(SELF)) {
+                (Some((term, _)), _) | (None, Some(term)) => Ok(term.clone()),
+                (None, None) => Err("`self`".to_string()),
             },
             ExprKind::Field { base, name } => {
                 if let Some(def) = self.env.def_at(self.m, name.span).cloned() {
