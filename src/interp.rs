@@ -471,22 +471,38 @@ impl<'e, 'a> Interp<'e, 'a> {
                 invariants,
                 body,
             } => {
-                self.loop_invariants(f, invariants, "on entry")?;
-                let items: Vec<Value> = match self.expr(f, iter)? {
-                    Value::List(items) => items.iter().cloned().collect(),
-                    Value::Range(lo, hi) => (lo..hi.max(lo)).map(Value::Int).collect(),
+                let (items, start): (Vec<Value>, Option<i128>) = match self.expr(f, iter)? {
+                    Value::List(items) => (items.iter().cloned().collect(), None),
+                    Value::Range(lo, hi) => ((lo..hi.max(lo)).map(Value::Int).collect(), Some(lo)),
                     other => return fail(format!("cannot iterate over {other}"), m, iter.span),
                 };
+                let range = start.is_some();
+                let id = var.as_ref().map(|v| format!("local:{}", v.span.lo));
+                // In an invariant, a range loop's variable is the next position (D086).
+                let next = |f: &mut Frame<'a>, at: Value<'a>| {
+                    if let (Some(id), true) = (&id, range) {
+                        f.locals.insert(id.clone(), at);
+                    }
+                };
+                if let Some(lo) = start {
+                    next(f, Value::Int(lo));
+                }
+                self.loop_invariants(f, invariants, "on entry")?;
                 for item in items {
                     self.tick(m, s.span)?;
-                    if let Some(var) = var {
-                        f.locals.insert(format!("local:{}", var.span.lo), item);
+                    let following = match &item {
+                        Value::Int(i) => Value::Int(i + 1),
+                        other => other.clone(),
+                    };
+                    if let Some(id) = &id {
+                        f.locals.insert(id.clone(), item);
                     }
                     match self.block(f, body) {
                         Ok(_) | Err(Flow::Continue) => {}
                         Err(Flow::Break) => break,
                         Err(other) => return Err(other),
                     }
+                    next(f, following);
                     self.loop_invariants(f, invariants, "after an iteration")?;
                 }
             }

@@ -100,6 +100,7 @@ effect it receives as a parameter: its signature lists every effect it can have.
 | `E0402` | error | A parameter of a `test` or of `main` that is not a capability: the runtime can only supply capabilities | – |
 | `E0403` | error | `main` returns something other than `Unit` or `Result<Unit, E>` | – |
 | `E0404` | error | A test-only method (`Net.stub`) called outside a `test` block | – |
+| `E0500` | error | A `for` over a list whose invariant mentions the loop variable (an item): loop over positions instead | – |
 | `W0400` | warning | A capability parameter that the function never uses. Not reported for methods of an interface `impl`, which keep the interface's parameters. | – |
 
 Tests and `main` receive capabilities as parameters: `test "saves"(db: Db.Write) do` and

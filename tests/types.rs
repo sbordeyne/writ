@@ -555,3 +555,18 @@ fn var_arguments_have_exactly_the_parameter_type() {
     );
     assert!(left.is_empty(), "{left:?}");
 }
+
+#[test]
+fn a_list_loop_invariant_cannot_mention_the_item() {
+    let src = "fn f(xs: List<Int>) -> Int\ndo\n    var t = 0\n    for x in xs\n        invariant x >= 0\n    do\n        t = t + x\n    end for\n    t\nend f\n";
+    let report = writ::check_source("main", src);
+    let codes: Vec<&str> = report.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, ["E0500"]);
+    assert!(
+        report.diagnostics[0]
+            .help
+            .as_ref()
+            .unwrap()
+            .contains("0..items.len()")
+    );
+}

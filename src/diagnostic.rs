@@ -53,6 +53,7 @@ pub mod codes {
     pub const ENTRY_PARAM: &str = "E0402";
     pub const ENTRY_RETURN: &str = "E0403";
     pub const TEST_ONLY: &str = "E0404";
+    pub const LIST_LOOP_ITEM: &str = "E0500";
     pub const UNUSED_IMPORT: &str = "W0200";
     pub const UNUSED_VARIABLE: &str = "W0201";
     pub const UNREACHABLE_ARM: &str = "W0300";

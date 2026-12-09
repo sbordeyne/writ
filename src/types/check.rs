@@ -515,6 +515,11 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             } => {
                 let it = self.infer(iter);
                 let elem = self.element_type(&it, iter.span);
+                if let Some(var) = var.as_ref()
+                    && self.infer.zonk(&it).is(ty::LIST)
+                {
+                    self.item_in_invariants(var, invariants);
+                }
                 self.scoped(|fx| {
                     if let Some(var) = var.as_ref().filter(|v| v.name != "_") {
                         fx.bind(&var.name, var.span, elem);
@@ -530,6 +535,31 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
                 self.infer(e);
             }
             StmtKind::Break | StmtKind::Continue | StmtKind::Note(_) => {}
+        }
+    }
+
+    /// E0500: in a `for` over a list, the loop variable is an item, which has
+    /// no meaning before the first iteration or after the last (D086).
+    fn item_in_invariants(&mut self, var: &Ident, invariants: &[Expr]) {
+        let id = DefId(lid(var.span));
+        let mut uses = Vec::new();
+        for inv in invariants {
+            inv.walk(&mut |e| {
+                if matches!(e.kind, ExprKind::Name(_)) && self.def_at(e.span).as_ref() == Some(&id)
+                {
+                    uses.push(e.span);
+                }
+            });
+        }
+        for span in uses {
+            let message = format!(
+                "`{}` is an item of the list, so the loop's invariants cannot mention it",
+                var.name
+            );
+            let d = Diagnostic::error(codes::LIST_LOOP_ITEM, span, message).with_help(
+                "loop over positions instead, as `for i in 0..items.len()`: there `i` is the next position",
+            );
+            self.report(d);
         }
     }
 

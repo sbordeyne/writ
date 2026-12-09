@@ -278,7 +278,9 @@ Place         = ( LOWER_IDENT | "self" ) { "." LOWER_IDENT } ;
 ```
 
 A loop `invariant` holds before the first iteration and after every iteration; `writ test` checks it at
-runtime and `writ verify` proves it. A `for` invariant cannot mention the loop variable.
+runtime and `writ verify` proves it. In an invariant of a `for` over a range, the loop variable is the next position: `lo` on entry, `i + 1`
+after the iteration with `i`, and `hi` after the loop. In a `for` over a list it is an item, so the
+invariants cannot mention it (E0500).
 
 The value of a block is the value of its last statement if that statement is an expression. This is
 how a function returns without `return`.

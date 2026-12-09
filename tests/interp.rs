@@ -289,3 +289,14 @@ fn file_database_and_network_fakes() {
     let skipped = run(&src, false);
     assert_eq!(skipped[2], ("network".to_string(), "skipped".to_string()));
 }
+
+#[test]
+fn a_range_loop_variable_is_the_next_position_in_invariants() {
+    let src = "fn twice(n: Int where >= 0) -> Int\ndo\n    var total = 0\n    for i in 0..n\n        invariant total == 2 * i\n    do\n        total = total + 2\n    end for\n    total\nend twice\n\nfn wrong(n: Int where >= 0) -> Int\ndo\n    var total = 0\n    for i in 0..n\n        invariant total == i + 1\n    do\n        total = total + 1\n    end for\n    total\nend wrong\n\ntest \"right\" do\n    assert twice(3) == 6\nend test\n\ntest \"wrong\" do\n    assert wrong(3) == 3\nend test\n";
+    let results = run(src, false);
+    assert_eq!(results[0].1, "ok");
+    assert_eq!(
+        results[1].1,
+        "loop invariant `total == i + 1` does not hold on entry"
+    );
+}

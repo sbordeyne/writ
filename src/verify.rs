@@ -1230,6 +1230,8 @@ impl<'e, 'a> Body<'e, 'a> {
         counter: Option<String>,
         bind: &dyn Fn(&mut Self),
     ) -> T<()> {
+        // In an invariant, a range loop's variable is the next position (D086).
+        bind(self);
         for inv in invariants {
             let c = self.expr(inv)?;
             self.goal("loop invariant on entry", self.src(inv.span), inv.span, &c);
@@ -1245,6 +1247,7 @@ impl<'e, 'a> Body<'e, 'a> {
 
         // Preservation: one iteration from any state satisfying the invariants.
         self.havoc(&modified);
+        bind(self);
         let mut assumed = self.invariants_now(invariants)?;
         assumed.extend(implicit(self)?);
         let c = cond(self)?;
@@ -1279,6 +1282,7 @@ impl<'e, 'a> Body<'e, 'a> {
             let current = self.state.vars[counter].clone();
             let next = self.define("l", Sort::Int, &format!("(+ {current} 1)"));
             self.state.vars.insert(counter.clone(), next);
+            bind(self);
         }
         for inv in invariants {
             let c = self.expr(inv)?;
@@ -1290,6 +1294,7 @@ impl<'e, 'a> Body<'e, 'a> {
         // known, unless a `break` left it, in the state it had then.
         self.state = entry.clone();
         self.havoc(&modified);
+        bind(self);
         let mut known = self.invariants_now(invariants)?;
         known.extend(implicit(self)?);
         known.push(format!("(not {})", cond(self)?));

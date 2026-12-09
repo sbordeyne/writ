@@ -549,3 +549,22 @@ fn generic_functions_and_function_values_are_verified() {
     let plus = smt.iter().find(|o| o.function == "plus_two").unwrap();
     assert!(plus.smt.contains("(lambda ((x_"), "{}", plus.smt);
 }
+
+#[test]
+fn range_invariants_name_the_next_position() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = "fn count(n: Int where >= 0) -> Int\n    ensures result == n\ndo\n    var c = 0\n    for i in 0..n\n        invariant c == i\n    do\n        c = c + 1\n    end for\n    c\nend count\n";
+    let results = statuses(src);
+    assert_eq!(results.len(), 3, "{results:?}");
+    assert!(results.iter().all(|(_, _, s)| s == "proved"), "{results:?}");
+    let off = src.replace("invariant c == i", "invariant c == i + 1");
+    assert!(
+        statuses(&off)
+            .iter()
+            .any(|(_, k, s)| k == "loop invariant on entry" && s.starts_with("failed")),
+        "on entry, `i` is the range's start"
+    );
+}
