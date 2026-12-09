@@ -597,17 +597,28 @@ impl<'a> Walker<'a> {
                     self.expr(v);
                 }
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While {
+                cond,
+                invariants,
+                body,
+            } => {
                 self.expr(cond);
+                invariants.iter().for_each(|i| self.expr(i));
                 self.block(body);
             }
-            StmtKind::For { var, iter, body } => {
+            StmtKind::For {
+                var,
+                iter,
+                invariants,
+                body,
+            } => {
                 self.expr(iter);
                 self.push();
                 if let Some(var) = var.as_ref().filter(|v| v.name != "_") {
                     let fix = Some("_".to_string());
                     self.bind_with_fix(&var.name, var.span, LocalKind::For, fix);
                 }
+                invariants.iter().for_each(|i| self.expr(i));
                 self.block(body);
                 self.pop();
             }

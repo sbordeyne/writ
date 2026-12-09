@@ -334,12 +334,16 @@ pub enum StmtKind {
     Continue,
     While {
         cond: Expr,
+        /// `invariant` clauses: hold on entry and after every iteration.
+        invariants: Vec<Expr>,
         body: Block,
     },
     For {
         /// `None` when the loop header failed to parse (already reported).
         var: Option<Ident>,
         iter: Expr,
+        /// `invariant` clauses: hold on entry and after every iteration.
+        invariants: Vec<Expr>,
         body: Block,
     },
     Assert(Expr),

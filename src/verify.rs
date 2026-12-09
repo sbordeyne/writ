@@ -1,12 +1,20 @@
-//! Static verification of contracts (M5, first part). Each obligation (an
-//! `ensures`, a result refinement, or a callee's precondition at a call site)
-//! is translated to SMT-LIB and given to an SMT solver: the negated goal is
-//! unsatisfiable when the obligation holds, and a model is a counterexample.
+//! Static verification of contracts (M5). Each obligation (an `ensures`, a
+//! result refinement, a callee's precondition at a call site, a loop
+//! invariant, an `assert`) is translated to SMT-LIB and given to an SMT
+//! solver: the negated goal is unsatisfiable when the obligation holds, and a
+//! model is a counterexample.
 //!
-//! Supported for now: functions over `Int` and `Bool` (aliases included) whose
-//! body is built from `let`, `if`/`else`, arithmetic, comparisons, logic and
-//! calls. A call is verified modularly: its result is assumed to satisfy the
-//! callee's contract, and the callee's preconditions become obligations.
+//! Bodies are executed symbolically: every `let`, `var` and assignment gives a
+//! new SMT symbol, `if` merges its branches with `ite`, `return` sets a "done"
+//! flag and a return value, and a loop is cut at its invariants: they must hold
+//! on entry and be preserved by one iteration from any state that satisfies
+//! them; after the loop, only the invariants and the negated condition are
+//! known. Calls are verified modularly: a call's result is assumed to satisfy
+//! the callee's contract, and the callee's preconditions become obligations.
+//!
+//! Supported for now: `Int` and `Bool` values (aliases included), `let`,
+//! `var`, assignment, `if`, `while`, `for` over a range, `return`, `assert`,
+//! arithmetic, comparisons, logic, constants and calls.
 
 use crate::ast::*;
 use crate::span::Span;
@@ -21,7 +29,8 @@ use std::process::{Command, Stdio};
 #[derive(Clone, Debug, Serialize)]
 pub struct Obligation {
     pub function: String,
-    /// `ensures`, `result refinement`, or `precondition of <callee>`.
+    /// `ensures`, `result refinement`, `precondition of <callee>`,
+    /// `loop invariant on entry`, `loop invariant preserved`, or `assert`.
     pub kind: String,
     /// The source text of the property.
     pub text: String,
@@ -49,7 +58,7 @@ pub enum Status {
     },
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Sort {
     Int,
     Bool,
@@ -71,58 +80,74 @@ pub(crate) fn obligations(env: &Env, module: usize) -> Vec<Obligation> {
     let mut out = Vec::new();
     for decl in &env.modules[module].ast.decls {
         if let DeclKind::Fn(f) = &decl.kind {
-            out.extend(Fn::new(env, module, f).obligations());
+            out.extend(Body::new(env, module, f).obligations());
         }
     }
     out
 }
 
+/// The symbolic state at a point of the body.
+#[derive(Clone, Default)]
+struct State {
+    /// SMT term of each local binding id (`local:<offset>`).
+    vars: HashMap<String, String>,
+    /// True once the body has returned on the current path; `None` is false.
+    done: Option<String>,
+    /// The value returned, when `done`.
+    ret: Option<String>,
+}
+
+/// An obligation found inside the body: (kind, text, span, goal).
+type Goal = (String, String, Span, String);
+
 /// What the translation of one function collects.
-struct Fn<'e, 'a> {
+struct Body<'e, 'a> {
     env: &'e Env<'a>,
     m: usize,
     f: &'a FnDecl,
-    /// Declarations shared by every obligation: parameters, lets, call results.
+    /// Declarations shared by every obligation.
     decls: Vec<String>,
-    /// Facts assumed by every obligation: parameter refinements, `requires`,
-    /// callee contracts (under their path condition).
+    /// Facts assumed by every obligation, guarded by their path where needed.
     assumptions: Vec<String>,
-    /// Preconditions found at call sites: (callee, text, span, goal under path).
-    call_goals: Vec<(String, String, Span, String)>,
-    /// Current path condition: guards of the enclosing `if` branches.
+    /// Obligations found while executing the body.
+    goals: Vec<Goal>,
+    /// Guards of the enclosing branches and loop iterations.
     path: Vec<String>,
     fresh: usize,
-    /// SMT term for each local binding id (`local:<offset>`).
-    params: Vec<(String, String)>,
+    state: State,
     /// Sort of each declared symbol.
     sorts: HashMap<String, Sort>,
     /// What `result` stands for: the function's result, or a call's result.
     result_sym: String,
 }
 
-impl<'e, 'a> Fn<'e, 'a> {
+impl<'e, 'a> Body<'e, 'a> {
     fn new(env: &'e Env<'a>, m: usize, f: &'a FnDecl) -> Self {
-        Fn {
+        Body {
             env,
             m,
             f,
             decls: Vec::new(),
             assumptions: Vec::new(),
-            call_goals: Vec::new(),
+            goals: Vec::new(),
             path: Vec::new(),
             fresh: 0,
-            params: Vec::new(),
+            state: State::default(),
             sorts: HashMap::new(),
             result_sym: "result".to_string(),
         }
     }
 
-    fn src(&self, span: Span) -> String {
-        self.env.modules[self.m]
+    fn src_in(&self, m: usize, span: Span) -> String {
+        self.env.modules[m]
             .src
             .get(span.lo..span.hi)
             .unwrap_or("?")
             .to_string()
+    }
+
+    fn src(&self, span: Span) -> String {
+        self.src_in(self.m, span)
     }
 
     fn obligation(
@@ -144,34 +169,32 @@ impl<'e, 'a> Fn<'e, 'a> {
     }
 
     /// Every obligation of the function, or one `unsupported` entry per
-    /// property when the function falls outside the supported fragment.
+    /// contract when the function falls outside the supported fragment.
     fn obligations(mut self) -> Vec<Obligation> {
         let sig = &self.f.sig;
-        let mut goals: Vec<(&str, String, Span)> = Vec::new();
+        let mut contracts: Vec<(&str, String, Span)> = Vec::new();
         if let Some(ret) = &sig.ret
             && has_refinement(self.env, self.m, ret)
         {
-            goals.push(("result refinement", self.src(ret.span), ret.span));
+            contracts.push(("result refinement", self.src(ret.span), ret.span));
         }
         for e in &sig.ensures {
-            goals.push(("ensures", self.src(e.span), e.span));
+            contracts.push(("ensures", self.src(e.span), e.span));
         }
-        let base = match self.build() {
-            Ok(()) => (self.decls.clone(), self.assumptions.clone()),
-            Err(reason) => {
-                return goals
-                    .into_iter()
-                    .map(|(kind, text, span)| {
-                        let status = Status::Unsupported {
-                            reason: reason.clone(),
-                        };
-                        self.obligation(kind, text, span, String::new(), status)
-                    })
-                    .collect();
-            }
-        };
+        if let Err(reason) = self.build() {
+            return contracts
+                .into_iter()
+                .map(|(kind, text, span)| {
+                    let status = Status::Unsupported {
+                        reason: reason.clone(),
+                    };
+                    self.obligation(kind, text, span, String::new(), status)
+                })
+                .collect();
+        }
+        let base = (self.decls.clone(), self.assumptions.clone());
         let mut out = Vec::new();
-        for (kind, text, span) in goals {
+        for (kind, text, span) in contracts {
             let goal = if kind == "ensures" {
                 let e = sig
                     .ensures
@@ -184,23 +207,16 @@ impl<'e, 'a> Fn<'e, 'a> {
                 self.with_scratch(|s| s.constraints(s.m, ret, "result").map(|c| and(&c)))
             };
             let (smt, status) = match goal {
-                Ok((goal, extra_decls, extra_assumptions)) => (
-                    script(&base, &extra_decls, &extra_assumptions, &goal),
-                    Status::Pending,
-                ),
+                Ok((goal, decls, assumptions)) => {
+                    (script(&base, &decls, &assumptions, &goal), Status::Pending)
+                }
                 Err(reason) => (String::new(), Status::Unsupported { reason }),
             };
             out.push(self.obligation(kind, text, span, smt, status));
         }
-        for (callee, text, span, goal) in &self.call_goals {
+        for (kind, text, span, goal) in &self.goals {
             let smt = script(&base, &[], &[], goal);
-            out.push(self.obligation(
-                &format!("precondition of {callee}"),
-                text.clone(),
-                *span,
-                smt,
-                Status::Pending,
-            ));
+            out.push(self.obligation(kind, text.clone(), *span, smt, Status::Pending));
         }
         out
     }
@@ -219,7 +235,7 @@ impl<'e, 'a> Fn<'e, 'a> {
     }
 
     /// Declares the parameters, assumes their refinements and `requires`, and
-    /// defines `result` from the body.
+    /// defines `result` by executing the body.
     fn build(&mut self) -> T<()> {
         let sig = &self.f.sig;
         if !sig.generics.is_empty() {
@@ -234,11 +250,10 @@ impl<'e, 'a> Fn<'e, 'a> {
             }
             let sort = self.sort_of(ty)?;
             let sym = format!("v_{}", name.name);
-            self.decls
-                .push(format!("(declare-const {sym} {})", sort.smt()));
-            self.sorts.insert(sym.clone(), sort);
-            self.params
-                .push((format!("local:{}", name.span.lo), sym.clone()));
+            self.declare(&sym, sort);
+            self.state
+                .vars
+                .insert(format!("local:{}", name.span.lo), sym.clone());
             for c in self.constraints(self.m, ty, &sym)? {
                 self.assumptions.push(c);
             }
@@ -251,10 +266,34 @@ impl<'e, 'a> Fn<'e, 'a> {
             Some(t) => self.sort_of(t)?,
             None => return Err("returns `Unit`".to_string()),
         };
-        let body = self.block(&self.f.body)?;
-        self.decls
-            .push(format!("(define-fun result () {} {body})", ret_sort.smt()));
+        let value = self.exec(&self.f.body)?;
+        let result = match (&self.state.done, &self.state.ret, value) {
+            (Some(done), Some(ret), Some(v)) => format!("(ite {done} {ret} {v})"),
+            (_, Some(ret), None) => ret.clone(),
+            (None, _, Some(v)) | (Some(_), None, Some(v)) => v,
+            (_, None, None) => return Err("body does not end with an expression".to_string()),
+        };
+        self.decls.push(format!(
+            "(define-fun result () {} {result})",
+            ret_sort.smt()
+        ));
         Ok(())
+    }
+
+    fn declare(&mut self, sym: &str, sort: Sort) {
+        self.decls
+            .push(format!("(declare-const {sym} {})", sort.smt()));
+        self.sorts.insert(sym.to_string(), sort);
+    }
+
+    /// A new symbol defined as `value`.
+    fn define(&mut self, base: &str, sort: Sort, value: &str) -> String {
+        self.fresh += 1;
+        let sym = format!("{base}_{}", self.fresh);
+        self.decls
+            .push(format!("(define-fun {sym} () {} {value})", sort.smt()));
+        self.sorts.insert(sym.clone(), sort);
+        sym
     }
 
     fn sort_of(&self, t: &Type) -> T<Sort> {
@@ -264,6 +303,22 @@ impl<'e, 'a> Fn<'e, 'a> {
             other => Err(format!("type `{other}`")),
         }
     }
+
+    /// The condition under which the current point is reached.
+    fn guard(&self) -> String {
+        let mut parts = self.path.clone();
+        if let Some(done) = &self.state.done {
+            parts.push(format!("(not {done})"));
+        }
+        and(&parts)
+    }
+
+    fn goal(&mut self, kind: &str, text: String, span: Span, fact: &str) {
+        let goal = format!("(=> {} {fact})", self.guard());
+        self.goals.push((kind.to_string(), text, span, goal));
+    }
+
+    // ------------------------------------------------------------ refinements
 
     /// The refinements on `t` (through aliases), as SMT facts about `subject`.
     fn constraints(&mut self, m: usize, t: &'a Type, subject: &str) -> T<Vec<String>> {
@@ -294,10 +349,9 @@ impl<'e, 'a> Fn<'e, 'a> {
         let saved = self.m;
         self.m = m;
         let out = match &r.kind {
-            RefinementKind::Compare { op, value } => {
-                let v = self.expr(value);
-                v.map(|v| format!("({} {subject} {v})", cmp(*op)))
-            }
+            RefinementKind::Compare { op, value } => self
+                .expr(value)
+                .map(|v| format!("({} {subject} {v})", cmp(*op))),
             RefinementKind::Range { lo, hi } => match (self.expr(lo), self.expr(hi)) {
                 (Ok(lo), Ok(hi)) => Ok(format!("(and (>= {subject} {lo}) (< {subject} {hi}))")),
                 (Err(e), _) | (_, Err(e)) => Err(e),
@@ -323,44 +377,240 @@ impl<'e, 'a> Fn<'e, 'a> {
         out
     }
 
-    // ------------------------------------------------------------ bodies
+    // ------------------------------------------------------------ statements
 
-    fn block(&mut self, b: &'a Block) -> T<String> {
-        let Some((last, init)) = b.stmts.split_last() else {
-            return Err("empty body".to_string());
-        };
-        for s in init {
+    /// Executes a block; returns the value of its last expression, if any.
+    fn exec(&mut self, b: &'a Block) -> T<Option<String>> {
+        let mut value = None;
+        for (i, s) in b.stmts.iter().enumerate() {
+            let last = i + 1 == b.stmts.len();
+            value = None;
             match &s.kind {
-                StmtKind::Let {
-                    mutable: false,
-                    name,
-                    value,
-                    ..
-                } => {
-                    let v = self.expr(value)?;
-                    let sort = self.sort_of_expr(value)?;
-                    let sym = format!("l_{}", name.span.lo);
-                    self.decls
-                        .push(format!("(define-fun {sym} () {} {v})", sort.smt()));
-                    self.sorts.insert(sym.clone(), sort);
-                    self.params.push((format!("local:{}", name.span.lo), sym));
+                StmtKind::Let { name, value: v, .. } => {
+                    let term = self.expr(v)?;
+                    let sort = self.sort_of_expr(v)?;
+                    let sym = self.define("l", sort, &term);
+                    self.state
+                        .vars
+                        .insert(format!("local:{}", name.span.lo), sym);
+                }
+                StmtKind::Assign { target, value: v } => {
+                    let ExprKind::Name(_) = &target.kind else {
+                        return Err("assignment to a field".to_string());
+                    };
+                    let id = self
+                        .env
+                        .def_at(self.m, target.span)
+                        .ok_or("unresolved name")?
+                        .0
+                        .clone();
+                    let term = self.expr(v)?;
+                    let sort = self.sort_of_expr(v)?;
+                    let sym = self.define("l", sort, &term);
+                    self.state.vars.insert(id, sym);
+                }
+                StmtKind::Return(Some(e)) => {
+                    let v = self.expr(e)?;
+                    let g = self.guard();
+                    let previous = self.state.ret.clone().unwrap_or_else(|| v.clone());
+                    self.state.ret = Some(format!("(ite {g} {v} {previous})"));
+                    self.state.done = Some(match &self.state.done {
+                        Some(done) => format!("(or {done} {g})"),
+                        None => g,
+                    });
+                }
+                StmtKind::Return(None) => return Err("`return` without a value".to_string()),
+                StmtKind::While {
+                    cond,
+                    invariants,
+                    body,
+                } => self.while_loop(cond, invariants, body)?,
+                StmtKind::For {
+                    var,
+                    iter,
+                    invariants,
+                    body,
+                } => self.for_loop(var.as_ref(), iter, invariants, body)?,
+                StmtKind::Assert(e) => {
+                    let c = self.expr(e)?;
+                    self.goal("assert", self.src(e.span), e.span, &c);
+                    self.assumptions.push(format!("(=> {} {c})", self.guard()));
                 }
                 StmtKind::Note(_) => {}
-                StmtKind::Let { .. } => return Err("`var`".to_string()),
-                StmtKind::While { .. } | StmtKind::For { .. } => return Err("loop".to_string()),
-                StmtKind::Return(_) => return Err("`return`".to_string()),
-                StmtKind::Assign { .. } => return Err("assignment".to_string()),
-                _ => return Err("statement".to_string()),
+                StmtKind::Break | StmtKind::Continue => {
+                    return Err("`break` or `continue`".to_string());
+                }
+                StmtKind::Expr(e) => {
+                    let v = self.expr(e)?;
+                    if last {
+                        value = Some(v);
+                    }
+                }
             }
         }
-        match &last.kind {
-            StmtKind::Expr(e) => self.expr(e),
-            StmtKind::Return(Some(e)) => self.expr(e),
-            _ => Err("body does not end with an expression".to_string()),
+        Ok(value)
+    }
+
+    /// Ids of the variables a block assigns, directly or in nested blocks.
+    fn assigned(&self, b: &Block, out: &mut Vec<String>) {
+        for s in &b.stmts {
+            match &s.kind {
+                StmtKind::Assign { target, .. } => {
+                    if let Some(def) = self.env.def_at(self.m, target.span)
+                        && !out.contains(&def.0)
+                    {
+                        out.push(def.0.clone());
+                    }
+                }
+                StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
+                    self.assigned(body, out)
+                }
+                StmtKind::Expr(e) | StmtKind::Let { value: e, .. } => self.assigned_in(e, out),
+                _ => {}
+            }
         }
     }
 
-    /// Sort of a `let` value: from the type checker's view of literals and operators.
+    fn assigned_in(&self, e: &Expr, out: &mut Vec<String>) {
+        if let ExprKind::If {
+            branches,
+            else_block,
+        } = &e.kind
+        {
+            branches.iter().for_each(|b| self.assigned(&b.body, out));
+            if let Some(b) = else_block {
+                self.assigned(b, out);
+            }
+        }
+    }
+
+    /// Replaces the listed variables by fresh, unconstrained symbols.
+    fn havoc(&mut self, ids: &[String]) {
+        for id in ids {
+            let Some(current) = self.state.vars.get(id).cloned() else {
+                continue;
+            };
+            let sort = self.sorts.get(&current).copied().unwrap_or(Sort::Int);
+            self.fresh += 1;
+            let sym = format!("h_{}", self.fresh);
+            self.declare(&sym, sort);
+            self.state.vars.insert(id.clone(), sym);
+        }
+    }
+
+    fn invariants_now(&mut self, invariants: &'a [Expr]) -> T<Vec<String>> {
+        invariants.iter().map(|i| self.expr(i)).collect()
+    }
+
+    /// A loop, cut at its invariants. `step` runs after each iteration of the
+    /// body (the counter increment of a `for`).
+    fn loop_at(
+        &mut self,
+        cond: &dyn Fn(&mut Self) -> T<String>,
+        implicit: &dyn Fn(&mut Self) -> T<Vec<String>>,
+        invariants: &'a [Expr],
+        body: &'a Block,
+        counter: Option<String>,
+        bind: &dyn Fn(&mut Self),
+    ) -> T<()> {
+        for inv in invariants {
+            let c = self.expr(inv)?;
+            self.goal("loop invariant on entry", self.src(inv.span), inv.span, &c);
+        }
+        let mut modified = Vec::new();
+        self.assigned(body, &mut modified);
+        if let Some(c) = &counter {
+            modified.push(c.clone());
+        }
+        let entry = self.state.clone();
+
+        // Preservation: one iteration from any state satisfying the invariants.
+        self.havoc(&modified);
+        let mut assumed = self.invariants_now(invariants)?;
+        assumed.extend(implicit(self)?);
+        let c = cond(self)?;
+        self.path.push(and(&assumed));
+        self.path.push(c);
+        bind(self);
+        self.exec(body)?;
+        if self.state.done != entry.done {
+            return Err("`return` inside a loop".to_string());
+        }
+        if let Some(counter) = &counter {
+            let current = self.state.vars[counter].clone();
+            let next = self.define("l", Sort::Int, &format!("(+ {current} 1)"));
+            self.state.vars.insert(counter.clone(), next);
+        }
+        for inv in invariants {
+            let c = self.expr(inv)?;
+            self.goal("loop invariant preserved", self.src(inv.span), inv.span, &c);
+        }
+        self.path.truncate(self.path.len() - 2);
+
+        // After the loop: only the invariants and the negated condition are known.
+        self.state = entry;
+        self.havoc(&modified);
+        let mut known = self.invariants_now(invariants)?;
+        known.extend(implicit(self)?);
+        known.push(format!("(not {})", cond(self)?));
+        self.assumptions
+            .push(format!("(=> {} {})", self.guard(), and(&known)));
+        Ok(())
+    }
+
+    fn while_loop(&mut self, cond: &'a Expr, invariants: &'a [Expr], body: &'a Block) -> T<()> {
+        let cond_fn = move |s: &mut Self| s.expr(cond);
+        let none = |_: &mut Self| -> T<Vec<String>> { Ok(Vec::new()) };
+        self.loop_at(&cond_fn, &none, invariants, body, None, &|_| {})
+    }
+
+    /// `for x in lo..hi` is a counter loop from `lo` to `hi`, with the implicit
+    /// invariant `lo <= counter <= hi` (or `counter == lo` for an empty range).
+    fn for_loop(
+        &mut self,
+        var: Option<&'a Ident>,
+        iter: &'a Expr,
+        invariants: &'a [Expr],
+        body: &'a Block,
+    ) -> T<()> {
+        let ExprKind::Binary {
+            op: BinOp::Range,
+            lhs,
+            rhs,
+        } = &iter.kind
+        else {
+            return Err("`for` over something other than a range".to_string());
+        };
+        let (lo, hi) = (self.expr(lhs)?, self.expr(rhs)?);
+        let counter = format!("counter:{}", iter.span.lo);
+        let start = self.define("l", Sort::Int, &lo);
+        self.state.vars.insert(counter.clone(), start);
+        let (c1, c2, c3) = (counter.clone(), counter.clone(), counter.clone());
+        let (lo2, hi1, hi2) = (lo.clone(), hi.clone(), hi.clone());
+        let cond =
+            move |s: &mut Self| -> T<String> { Ok(format!("(< {} {hi1})", s.state.vars[&c1])) };
+        let implicit = move |s: &mut Self| -> T<Vec<String>> {
+            let c = &s.state.vars[&c2];
+            Ok(vec![
+                format!("(>= {c} {lo2})"),
+                format!("(or (<= {c} {hi2}) (= {c} {lo2}))"),
+            ])
+        };
+        let var_id = var
+            .filter(|v| v.name != "_")
+            .map(|v| format!("local:{}", v.span.lo));
+        let bind = move |s: &mut Self| {
+            if let Some(id) = &var_id {
+                let c = s.state.vars[&c3].clone();
+                s.state.vars.insert(id.clone(), c);
+            }
+        };
+        self.loop_at(&cond, &implicit, invariants, body, Some(counter), &bind)
+    }
+
+    // ------------------------------------------------------------ expressions
+
+    /// Sort of a value, from literals, operators, variables and callees.
     fn sort_of_expr(&self, e: &Expr) -> T<Sort> {
         Ok(match &e.kind {
             ExprKind::Lit(Lit::Bool(_)) => Sort::Bool,
@@ -374,14 +624,19 @@ impl<'e, 'a> Fn<'e, 'a> {
             }
             ExprKind::Name(_) => {
                 let def = self.env.def_at(self.m, e.span).ok_or("unresolved name")?;
-                let sym = self
-                    .params
-                    .iter()
-                    .find(|(id, _)| *id == def.0)
-                    .map(|(_, s)| s.as_str());
+                let sym = self.state.vars.get(&def.0);
                 sym.and_then(|s| self.sorts.get(s))
                     .copied()
                     .unwrap_or(Sort::Int)
+            }
+            ExprKind::If { branches, .. } => {
+                match branches.first().and_then(|b| b.body.stmts.last()) {
+                    Some(Stmt {
+                        kind: StmtKind::Expr(v),
+                        ..
+                    }) => self.sort_of_expr(v)?,
+                    _ => Sort::Int,
+                }
             }
             ExprKind::Call { callee, .. } => {
                 let def = self
@@ -393,7 +648,7 @@ impl<'e, 'a> Fn<'e, 'a> {
                         Some(t) if self.env.lower(*module, t).is(ty::BOOL) => Sort::Bool,
                         _ => Sort::Int,
                     },
-                    _ => return Err("call of something that is not a function".to_string()),
+                    _ => Sort::Int,
                 }
             }
             _ => Sort::Int,
@@ -419,8 +674,8 @@ impl<'e, 'a> Fn<'e, 'a> {
                 if def.0 == "builtin::result" {
                     return Ok(self.result_sym.clone());
                 }
-                if let Some((_, sym)) = self.params.iter().find(|(id, _)| *id == def.0) {
-                    return Ok(sym.clone());
+                if let Some(term) = self.state.vars.get(&def.0) {
+                    return Ok(term.clone());
                 }
                 match self.env.items.get(&def) {
                     Some(Item::Const { module, decl }) => {
@@ -461,42 +716,131 @@ impl<'e, 'a> Fn<'e, 'a> {
             }
             ExprKind::If {
                 branches,
-                else_block: Some(else_block),
-            } => {
-                let mut conds = Vec::new();
-                let mut values = Vec::new();
-                for b in branches {
-                    let c = self.expr(&b.cond)?;
-                    let negated: Vec<String> = conds.iter().map(|c| format!("(not {c})")).collect();
-                    self.path.extend(negated.iter().cloned());
-                    self.path.push(c.clone());
-                    let v = self.block(&b.body);
-                    self.path.truncate(self.path.len() - negated.len() - 1);
-                    values.push(v?);
-                    conds.push(c);
-                }
-                let negated: Vec<String> = conds.iter().map(|c| format!("(not {c})")).collect();
-                self.path.extend(negated.iter().cloned());
-                let otherwise = self.block(else_block);
-                self.path.truncate(self.path.len() - negated.len());
-                let mut out = otherwise?;
-                for (c, v) in conds.iter().zip(values).rev() {
-                    out = format!("(ite {c} {v} {out})");
-                }
-                Ok(out)
-            }
+                else_block,
+            } => self.if_expr(branches, else_block.as_ref()),
             ExprKind::Call { callee, args } => self.call(e, callee, args),
             ExprKind::Lit(_) => Err("non-numeric literal".to_string()),
-            ExprKind::If { .. } => Err("`if` without `else`".to_string()),
-            ExprKind::Match { .. } => Err("`match`".to_string()),
+            ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms),
             ExprKind::Field { .. } => Err("field or method access".to_string()),
             ExprKind::Hole(_) => Err("typed hole".to_string()),
             _ => Err(format!("`{}`", self.src(e.span))),
         }
     }
 
+    fn if_expr(&mut self, branches: &'a [IfBranch], else_block: Option<&'a Block>) -> T<String> {
+        let mut arms = Vec::new();
+        for b in branches {
+            let c = self.expr(&b.cond)?;
+            arms.push((c, &b.body));
+        }
+        self.merge_branches(arms, else_block)
+    }
+
+    /// `match` on `Int`, `Bool` or literals: literal, `_` and binding patterns,
+    /// with guards. The last arm is the default (the type checker made the
+    /// `match` exhaustive).
+    fn match_expr(&mut self, scrutinee: &'a Expr, arms: &'a [MatchArm]) -> T<String> {
+        let s = self.expr(scrutinee)?;
+        let mut conds = Vec::new();
+        for arm in arms {
+            let mut c = match &arm.pattern.kind {
+                PatternKind::Wildcard => "true".to_string(),
+                PatternKind::Binding(_) => {
+                    self.state
+                        .vars
+                        .insert(format!("local:{}", arm.pattern.span.lo), s.clone());
+                    "true".to_string()
+                }
+                PatternKind::Lit { negative, lit } => {
+                    let v = match lit {
+                        Lit::Int(t) => t.replace('_', ""),
+                        Lit::Bool(b) => b.to_string(),
+                        _ => return Err("pattern on a non-numeric literal".to_string()),
+                    };
+                    if *negative {
+                        format!("(= {s} (- {v}))")
+                    } else {
+                        format!("(= {s} {v})")
+                    }
+                }
+                _ => return Err("pattern on a constructor".to_string()),
+            };
+            if let Some(g) = &arm.guard {
+                c = format!("(and {c} {})", self.expr(g)?);
+            }
+            conds.push((c, &arm.body));
+        }
+        let default = conds.pop().map(|(_, body)| body);
+        self.merge_branches(conds, default)
+    }
+
+    /// Executes every branch from the same state, under its condition and the
+    /// negation of the previous ones, then merges the variables, the return
+    /// state and the value with `ite`. Without `otherwise`, the last case keeps
+    /// the state unchanged and has no value.
+    fn merge_branches(
+        &mut self,
+        arms: Vec<(String, &'a Block)>,
+        otherwise: Option<&'a Block>,
+    ) -> T<String> {
+        let base = self.state.clone();
+        let conds: Vec<String> = arms.iter().map(|(c, _)| c.clone()).collect();
+        let mut outcomes: Vec<(State, Option<String>)> = Vec::new();
+        for (i, (c, body)) in arms.iter().enumerate() {
+            let pushed = i + 1;
+            self.path
+                .extend(conds[..i].iter().map(|c| format!("(not {c})")));
+            self.path.push(c.clone());
+            self.state = base.clone();
+            let value = self.exec(body);
+            self.path.truncate(self.path.len() - pushed);
+            outcomes.push((std::mem::take(&mut self.state), value?));
+        }
+        self.path.extend(conds.iter().map(|c| format!("(not {c})")));
+        self.state = base.clone();
+        let value = match otherwise {
+            Some(b) => self.exec(b),
+            None => Ok(None),
+        };
+        self.path.truncate(self.path.len() - conds.len());
+        let last = (std::mem::take(&mut self.state), value?);
+        let all: Vec<&(State, Option<String>)> = outcomes.iter().chain([&last]).collect();
+
+        let mut merged = base.clone();
+        for id in base.vars.keys() {
+            let terms: Vec<&String> = all.iter().map(|(s, _)| &s.vars[id]).collect();
+            if terms.iter().all(|t| *t == terms[0]) {
+                merged.vars.insert(id.clone(), terms[0].clone());
+                continue;
+            }
+            let sort = self.sorts.get(terms[0]).copied().unwrap_or(Sort::Int);
+            let chain = ite_chain(&conds, &terms);
+            let sym = self.define("l", sort, &chain);
+            merged.vars.insert(id.clone(), sym);
+        }
+        let dones: Vec<String> = all
+            .iter()
+            .map(|(s, _)| s.done.clone().unwrap_or_else(|| "false".to_string()))
+            .collect();
+        if dones.iter().any(|d| d != "false") {
+            merged.done = Some(ite_chain(&conds, &dones.iter().collect::<Vec<_>>()));
+            let rets: Vec<String> = all
+                .iter()
+                .map(|(s, _)| s.ret.clone().unwrap_or_else(|| "0".to_string()))
+                .collect();
+            merged.ret = Some(ite_chain(&conds, &rets.iter().collect::<Vec<_>>()));
+        }
+        self.state = merged;
+        let values: Option<Vec<String>> = all.iter().map(|(_, v)| v.clone()).collect();
+        match values {
+            Some(values) => Ok(ite_chain(&conds, &values.iter().collect::<Vec<_>>())),
+            // A branch used as a statement has no value; any placeholder will do.
+            None => Ok("0".to_string()),
+        }
+    }
+
     /// A call: a fresh result, assumed to satisfy the callee's contract; the
-    /// callee's preconditions become obligations under the current path.
+    /// callee's preconditions become obligations under the current guard.
     fn call(&mut self, e: &'a Expr, callee: &'a Expr, args: &'a [Arg]) -> T<String> {
         let def = self
             .env
@@ -544,8 +888,6 @@ impl<'e, 'a> Fn<'e, 'a> {
             };
             actual.insert(name, self.expr(&a.value)?);
         }
-        self.fresh += 1;
-        let r = format!("r_{}", self.fresh);
         let ret_ty = sig
             .ret
             .as_ref()
@@ -555,28 +897,28 @@ impl<'e, 'a> Fn<'e, 'a> {
             t if t.is(ty::BOOL) => Sort::Bool,
             other => return Err(format!("call returning `{other}`")),
         };
-        self.decls
-            .push(format!("(declare-const {r} {})", ret_sort.smt()));
+        self.fresh += 1;
+        let r = format!("r_{}", self.fresh);
+        self.declare(&r, ret_sort);
 
         // The callee's contract, written in terms of the actual arguments.
-        let saved_params = std::mem::take(&mut self.params);
-        let saved_m = self.m;
-        self.m = module;
+        let mut callee_vars = HashMap::new();
         for (name, _) in &named {
             let value = actual
                 .get(&name.name)
                 .cloned()
                 .ok_or(format!("missing argument `{}`", name.name))?;
-            self.params.push((format!("local:{}", name.span.lo), value));
+            callee_vars.insert(format!("local:{}", name.span.lo), value);
         }
+        let saved_vars = std::mem::replace(&mut self.state.vars, callee_vars);
+        let saved_m = std::mem::replace(&mut self.m, module);
         let saved_result = std::mem::replace(&mut self.result_sym, r.clone());
         let contract = self.callee_contract(module, sig, &named, &actual, ret_ty, &r);
         self.m = saved_m;
-        self.params = saved_params;
+        self.state.vars = saved_vars;
         self.result_sym = saved_result;
         let (pre, post) = contract?;
 
-        let path = and(&self.path);
         if !pre.is_empty() {
             let text = sig
                 .requires
@@ -589,15 +931,16 @@ impl<'e, 'a> Fn<'e, 'a> {
             } else {
                 text
             };
-            self.call_goals.push((
-                sig.name.name.clone(),
+            self.goal(
+                &format!("precondition of {}", sig.name.name),
                 text,
                 e.span,
-                format!("(=> {path} {})", and(&pre)),
-            ));
+                &and(&pre),
+            );
         }
         if !post.is_empty() {
-            self.assumptions.push(format!("(=> {path} {})", and(&post)));
+            self.assumptions
+                .push(format!("(=> {} {})", self.guard(), and(&post)));
         }
         Ok(r)
     }
@@ -626,14 +969,15 @@ impl<'e, 'a> Fn<'e, 'a> {
         }
         Ok((pre, post))
     }
+}
 
-    fn src_in(&self, m: usize, span: Span) -> String {
-        self.env.modules[m]
-            .src
-            .get(span.lo..span.hi)
-            .unwrap_or("?")
-            .to_string()
+/// `ite(c1, t1, ite(c2, t2, ... default))`, with one more term than conditions.
+fn ite_chain(conds: &[String], terms: &[&String]) -> String {
+    let mut out = terms[terms.len() - 1].clone();
+    for (c, t) in conds.iter().zip(terms).rev() {
+        out = format!("(ite {c} {t} {out})");
     }
+    out
 }
 
 fn has_refinement(env: &Env, m: usize, t: &Type) -> bool {

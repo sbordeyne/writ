@@ -56,13 +56,6 @@ fn obligations_are_collected() {
 fn unsupported_functions_say_why() {
     let src = std::fs::read_to_string("examples/algorithms.writ").unwrap();
     let obs = obligations(&src);
-    let fib = obs.iter().find(|o| o.function == "fibonacci").unwrap();
-    assert_eq!(
-        fib.status,
-        Status::Unsupported {
-            reason: "`var`".to_string()
-        }
-    );
     let search = obs.iter().find(|o| o.function == "binary_search").unwrap();
     assert_eq!(
         search.status,
@@ -70,10 +63,21 @@ fn unsupported_functions_say_why() {
             reason: "type `List<Int>`".to_string()
         }
     );
-    assert!(
-        obs.iter()
-            .any(|o| o.function == "gcd" && o.status == Status::Pending)
+    let map = obs.iter().find(|o| o.function == "map").unwrap();
+    assert_eq!(
+        map.status,
+        Status::Unsupported {
+            reason: "generic function".to_string()
+        }
     );
+    for name in ["gcd", "fibonacci", "collatz_steps"] {
+        assert!(
+            obs.iter()
+                .filter(|o| o.function == name)
+                .all(|o| o.status == Status::Pending),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -138,4 +142,82 @@ fn proved_obligations_skip_their_runtime_checks() {
         panic!("bad_abs's unproved refinement still runs");
     };
     assert_eq!(message, "the result must satisfy `>= 0`, but it is -3");
+}
+
+/// Solves the obligations of `src`: (function, kind, "proved" | "failed" | other).
+fn solved(src: &str) -> Vec<(String, String, String)> {
+    let Some(solver) = solver() else {
+        return Vec::new();
+    };
+    let mut obs = obligations(src);
+    solve(&mut obs, &solver);
+    obs.into_iter()
+        .map(|o| {
+            let status = match o.status {
+                Status::Proved => "proved".to_string(),
+                Status::Failed { .. } => "failed".to_string(),
+                other => format!("{other:?}"),
+            };
+            (o.function, o.kind, status)
+        })
+        .collect()
+}
+
+#[test]
+fn loops_are_verified_with_their_invariants() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let sum = "fn sum_to(n: Int where >= 0) -> Int where >= 0\n    ensures result >= n\ndo\n    var total = 0\n    var i = 0\n    while i < n\n        invariant total >= i and i <= n and i >= 0\n    do\n        i = i + 1\n        total = total + i\n    end while\n    total\nend sum_to\n";
+    assert!(
+        solved(sum).iter().all(|(_, _, s)| s == "proved"),
+        "{:?}",
+        solved(sum)
+    );
+    let weak = sum.replace("        invariant total >= i and i <= n and i >= 0\n", "");
+    let results = solved(&weak);
+    assert!(
+        results.contains(&(
+            "sum_to".to_string(),
+            "ensures".to_string(),
+            "failed".to_string()
+        )),
+        "{results:?}"
+    );
+    let wrong = sum.replace(
+        "invariant total >= i and i <= n and i >= 0",
+        "invariant total > i",
+    );
+    let results = solved(&wrong);
+    assert!(
+        results.contains(&(
+            "sum_to".to_string(),
+            "loop invariant on entry".to_string(),
+            "failed".to_string()
+        )),
+        "{results:?}"
+    );
+    let for_loop = "fn count(n: Int where >= 0) -> Int\n    ensures result == n\ndo\n    var c = 0\n    for i in 0..n\n        invariant c >= 0\n    do\n        c = c + 1\n    end for\n    c\nend count\n";
+    let results = solved(for_loop);
+    assert!(
+        results.contains(&(
+            "count".to_string(),
+            "ensures".to_string(),
+            "failed".to_string()
+        )),
+        "the invariant is too weak to prove `result == n`: {results:?}"
+    );
+}
+
+#[test]
+fn early_returns_branches_and_asserts() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = "fn clamp(x: Int, lo: Int, hi: Int) -> Int\n    requires lo <= hi\n    ensures result >= lo and result <= hi\ndo\n    if x < lo then\n        return lo\n    end if\n    var y = x\n    if y > hi then\n        y = hi\n    end if\n    assert y >= lo\n    y\nend clamp\n\nfn sign(n: Int) -> Int where -1..2\ndo\n    match n\n    case 0 then\n        0\n    case m if m > 0 then\n        1\n    case _ then\n        -1\n    end match\nend sign\n";
+    let results = solved(src);
+    assert_eq!(results.len(), 3, "{results:?}");
+    assert!(results.iter().all(|(_, _, s)| s == "proved"), "{results:?}");
 }

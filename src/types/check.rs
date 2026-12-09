@@ -475,17 +475,30 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
                     None => self.coerce(&Ty::prim(ty::UNIT), &ret, stmt.span),
                 }
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While {
+                cond,
+                invariants,
+                body,
+            } => {
                 self.check(cond, &bool_ty);
+                invariants.iter().for_each(|i| self.check(i, &bool_ty));
                 self.block(body, None);
             }
-            StmtKind::For { var, iter, body } => {
+            StmtKind::For {
+                var,
+                iter,
+                invariants,
+                body,
+            } => {
                 let it = self.infer(iter);
                 let elem = self.element_type(&it, iter.span);
                 self.scoped(|fx| {
                     if let Some(var) = var.as_ref().filter(|v| v.name != "_") {
                         fx.bind(&var.name, var.span, elem);
                     }
+                    invariants
+                        .iter()
+                        .for_each(|i| fx.check(i, &Ty::prim(ty::BOOL)));
                     fx.block(body, None);
                 });
             }

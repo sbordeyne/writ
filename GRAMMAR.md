@@ -266,14 +266,17 @@ Stmt          = ( "let" | "var" ) LOWER_IDENT [ ":" Type ] "=" Expr     (* let: 
               | "return" [ Expr ]
               | "break"
               | "continue"
-              | "while" Expr "do" Block "end" "while"
-              | "for" ( LOWER_IDENT | "_" ) "in" Expr "do" Block "end" "for"
+              | "while" Expr { ~ "invariant" Expr } ~ "do" Block "end" "while"
+              | "for" ( LOWER_IDENT | "_" ) "in" Expr { ~ "invariant" Expr } ~ "do" Block "end" "for"
               | "assert" Expr
               | "note" STRING
               | Expr ;
 
 Place         = ( LOWER_IDENT | "self" ) { "." LOWER_IDENT } ;
 ```
+
+A loop `invariant` holds before the first iteration and after every iteration; `writ test` checks it at
+runtime and `writ verify` proves it. A `for` invariant cannot mention the loop variable.
 
 The value of a block is the value of its last statement if that statement is an expression. This is
 how a function returns without `return`.
@@ -423,6 +426,8 @@ of a program:
   or lambda, and the one-line form is at most 60 characters. The same rule applies to a lambda body.
   Otherwise they span several lines. The width counts the construct alone, never its indentation, so the
   layout does not depend on context. `match` always spans several lines, with `case` aligned under `match`.
+* A loop with no `invariant` is written `while c do` (or `for x in e do`). With invariants, each goes on its own
+  line, indented by 4, and `do` goes alone on the next line at the loop's indentation.
 * In f-strings, literal braces are doubled and each interpolation is printed in canonical form.
 * Field shorthand (`{ balance }`) is used whenever the value is a variable of the same name.
 * Parentheses are printed only where precedence or the `and`/`or` rule requires them.

@@ -333,7 +333,7 @@ fn walk_block(b: &Block, f: &mut impl FnMut(&Expr)) {
                 walk(value, f);
             }
             StmtKind::Return(v) => v.iter().for_each(|v| walk(v, f)),
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, .. } => {
                 walk(cond, f);
                 walk_block(body, f);
             }

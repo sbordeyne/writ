@@ -416,21 +416,28 @@ impl Printer {
             }
             StmtKind::Break => self.w("break"),
             StmtKind::Continue => self.w("continue"),
-            StmtKind::While { cond, body } => {
+            StmtKind::While {
+                cond,
+                invariants,
+                body,
+            } => {
                 self.w("while ");
                 self.expr(cond, 0);
-                self.w(" do");
-                self.nl();
+                self.loop_do(invariants);
                 self.block(body);
                 self.w("end while");
             }
-            StmtKind::For { var, iter, body } => {
+            StmtKind::For {
+                var,
+                iter,
+                invariants,
+                body,
+            } => {
                 self.w("for ");
                 self.w(var.as_ref().map_or(ERROR, |v| v.name.as_str()));
                 self.w(" in ");
                 self.expr(iter, 0);
-                self.w(" do");
-                self.nl();
+                self.loop_do(invariants);
                 self.block(body);
                 self.w("end for");
             }
@@ -444,6 +451,25 @@ impl Printer {
             }
             StmtKind::Expr(e) => self.expr(e, 0),
         }
+    }
+
+    /// ` do` after a loop header, or one `invariant` per line then `do` alone.
+    fn loop_do(&mut self, invariants: &[Expr]) {
+        if invariants.is_empty() {
+            self.w(" do");
+            self.nl();
+            return;
+        }
+        self.nl();
+        self.indent += 1;
+        for inv in invariants {
+            self.w("invariant ");
+            self.expr(inv, 0);
+            self.nl();
+        }
+        self.indent -= 1;
+        self.w("do");
+        self.nl();
     }
 
     // ------------------------------------------------------------ expressions

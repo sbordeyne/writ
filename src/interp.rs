@@ -393,18 +393,32 @@ impl<'e, 'a> Interp<'e, 'a> {
             }
             StmtKind::Break => return Err(Flow::Break),
             StmtKind::Continue => return Err(Flow::Continue),
-            StmtKind::While { cond, body } => loop {
-                self.tick(m, s.span)?;
-                if !self.truth(f, cond)? {
-                    break;
+            StmtKind::While {
+                cond,
+                invariants,
+                body,
+            } => {
+                self.loop_invariants(f, invariants, "on entry")?;
+                loop {
+                    self.tick(m, s.span)?;
+                    if !self.truth(f, cond)? {
+                        break;
+                    }
+                    match self.block(f, body) {
+                        Ok(_) | Err(Flow::Continue) => {}
+                        Err(Flow::Break) => break,
+                        Err(other) => return Err(other),
+                    }
+                    self.loop_invariants(f, invariants, "after an iteration")?;
                 }
-                match self.block(f, body) {
-                    Ok(_) | Err(Flow::Continue) => {}
-                    Err(Flow::Break) => break,
-                    Err(other) => return Err(other),
-                }
-            },
-            StmtKind::For { var, iter, body } => {
+            }
+            StmtKind::For {
+                var,
+                iter,
+                invariants,
+                body,
+            } => {
+                self.loop_invariants(f, invariants, "on entry")?;
                 let items: Vec<Value> = match self.expr(f, iter)? {
                     Value::List(items) => items.iter().cloned().collect(),
                     Value::Range(lo, hi) => (lo..hi.max(lo)).map(Value::Int).collect(),
@@ -420,6 +434,7 @@ impl<'e, 'a> Interp<'e, 'a> {
                         Err(Flow::Break) => break,
                         Err(other) => return Err(other),
                     }
+                    self.loop_invariants(f, invariants, "after an iteration")?;
                 }
             }
             StmtKind::Assert(e) => {
@@ -434,6 +449,25 @@ impl<'e, 'a> Interp<'e, 'a> {
             StmtKind::Note(_) => {}
             StmtKind::Expr(e) => {
                 self.expr(f, e)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn loop_invariants(
+        &mut self,
+        f: &mut Frame<'a>,
+        invariants: &'a [Expr],
+        when: &str,
+    ) -> R<'a, ()> {
+        for inv in invariants {
+            if !self.truth(f, inv)? {
+                let text = self.src(f.module, inv.span);
+                return fail(
+                    format!("loop invariant `{text}` does not hold {when}"),
+                    f.module,
+                    inv.span,
+                );
             }
         }
         Ok(())

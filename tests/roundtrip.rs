@@ -203,6 +203,23 @@ test \"uses the clock\"(clock: Clock, db: Db.Write) do
     assert true
 end test
 
+fn loops(n: Int) -> Int
+do
+    var i = 0
+    while i < n
+        invariant i >= 0
+        invariant i <= n
+    do
+        i = i + 1
+    end while
+    for _ in 0..n
+        invariant i >= 0
+    do
+        i = i - 1
+    end for
+    i
+end loops
+
 fn h(account: bank.Account) -> Int
 do
     match account
@@ -260,10 +277,59 @@ fn parser_survives_random_mutations() {
         state
     };
     let fragments = [
-        "end", "end if", "if", "then", "else", "do", "match", "case", "fn", "(", ")", "{", "}",
-        "[", "]", "<", ">", ",", ".", "..", "?", "\"", "'", "//", "&&", ";", "\n", "  ", "=", "==",
-        "=>", ">=", "bank.", "extern", "impl<T>", "Db.", "var ", "var self", "f\"", "{", "}}",
-        "where", "not", "and", "or", "pub", "record", "_", "-", "0x", "1_", "é",
+        "end",
+        "end if",
+        "if",
+        "then",
+        "else",
+        "do",
+        "match",
+        "case",
+        "fn",
+        "(",
+        ")",
+        "{",
+        "}",
+        "[",
+        "]",
+        "<",
+        ">",
+        ",",
+        ".",
+        "..",
+        "?",
+        "\"",
+        "'",
+        "//",
+        "&&",
+        ";",
+        "\n",
+        "  ",
+        "=",
+        "==",
+        "=>",
+        ">=",
+        "bank.",
+        "extern",
+        "impl<T>",
+        "Db.",
+        "var ",
+        "var self",
+        "invariant",
+        "f\"",
+        "{",
+        "}}",
+        "where",
+        "not",
+        "and",
+        "or",
+        "pub",
+        "record",
+        "_",
+        "-",
+        "0x",
+        "1_",
+        "é",
     ];
     for path in EXAMPLES {
         let src = std::fs::read_to_string(path).unwrap();

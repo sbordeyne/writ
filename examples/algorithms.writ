@@ -10,7 +10,9 @@ pub fn fibonacci(n: Int where >= 0) -> Int where >= 0
 do
     var previous = 0
     var current = 1
-    for _ in 0..n do
+    for _ in 0..n
+        invariant previous >= 0 and current >= 0
+    do
         let next = previous + current
         previous = current
         current = next
@@ -23,7 +25,9 @@ pub fn collatz_steps(n: Int where > 0) -> Int where >= 0
 do
     var steps = 0
     var x = n
-    while x != 1 do
+    while x != 1
+        invariant steps >= 0
+    do
         x = match x % 2
         case 0 then
             x / 2

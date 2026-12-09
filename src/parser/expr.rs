@@ -148,17 +148,37 @@ impl<'a> Parser<'a> {
                 StmtKind::Continue
             }
             Some(Kw::While) => {
-                self.bump();
-                let cond = self.parse_condition(Kw::Do, "while")?;
+                let while_span = self.bump().span;
+                let cond = self.parse_expr();
+                let invariants = match cond {
+                    Ok(_) => self.parse_loop_invariants(),
+                    Err(Reported) => Err(Reported),
+                };
+                let (cond, invariants) = match (cond, invariants) {
+                    (Ok(c), Ok(inv)) if self.expect_after_condition(Kw::Do).is_ok() => (c, inv),
+                    (c, _) if self.sync_past_on_line(Kw::Do) => {
+                        (c.unwrap_or_else(|_| error_expr(while_span)), Vec::new())
+                    }
+                    _ => {
+                        self.orphan_ends.push("while");
+                        return Err(Reported);
+                    }
+                };
                 let body = self.parse_block(&[Kw::End]);
                 self.expect_end("while")?;
-                StmtKind::While { cond, body }
+                StmtKind::While {
+                    cond,
+                    invariants,
+                    body,
+                }
             }
             Some(Kw::For) => {
                 let for_span = self.bump().span;
-                let (var, iter) = match self.parse_for_header() {
-                    Ok((var, iter)) => (Some(var), iter),
-                    Err(Reported) if self.sync_past_on_line(Kw::Do) => (None, error_expr(for_span)),
+                let (var, iter, invariants) = match self.parse_for_header() {
+                    Ok((var, iter, invariants)) => (Some(var), iter, invariants),
+                    Err(Reported) if self.sync_past_on_line(Kw::Do) => {
+                        (None, error_expr(for_span), Vec::new())
+                    }
                     Err(Reported) => {
                         self.orphan_ends.push("for");
                         return Err(Reported);
@@ -166,7 +186,12 @@ impl<'a> Parser<'a> {
                 };
                 let body = self.parse_block(&[Kw::End]);
                 self.expect_end("for")?;
-                StmtKind::For { var, iter, body }
+                StmtKind::For {
+                    var,
+                    iter,
+                    invariants,
+                    body,
+                }
             }
             Some(Kw::Assert) => {
                 self.bump();
@@ -208,7 +233,22 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_for_header(&mut self) -> PResult<(Ident, Expr)> {
+    /// `invariant` clauses between a loop's header and its `do`, each on its own line.
+    fn parse_loop_invariants(&mut self) -> PResult<Vec<Expr>> {
+        let mut invariants = Vec::new();
+        while matches!(self.peek_past_newlines(), TokenKind::Kw(Kw::Invariant)) {
+            self.skip_newlines();
+            self.bump();
+            invariants.push(self.parse_expr()?);
+        }
+        // `do` may sit on the next line; the formatter decides the canonical layout.
+        if matches!(self.peek_past_newlines(), TokenKind::Kw(Kw::Do)) {
+            self.skip_newlines();
+        }
+        Ok(invariants)
+    }
+
+    fn parse_for_header(&mut self) -> PResult<(Ident, Expr, Vec<Expr>)> {
         let var = if self.at(&TokenKind::Underscore) {
             let tok = self.bump();
             Ident {
@@ -220,8 +260,9 @@ impl<'a> Parser<'a> {
         };
         self.expect_kw(Kw::In)?;
         let iter = self.parse_expr()?;
+        let invariants = self.parse_loop_invariants()?;
         self.expect_kw(Kw::Do)?;
-        Ok((var, iter))
+        Ok((var, iter, invariants))
     }
 
     /// Expects `then` / `do` after a condition, with a targeted fix for `=`.

@@ -185,11 +185,17 @@ flowchart LR
     z3 -->|sat| failed[failed + counterexample]
 ```
 
-Supported so far: `Int` and `Bool` parameters and results (aliases included), and bodies made of `let`,
-`if`/`else`, arithmetic (`/` and `%` truncate, as at runtime), comparisons, logic, constants and calls. A call
-is verified modularly: its result is assumed to satisfy the callee's `ensures` and result refinement, and
-the callee's preconditions become obligations under the branch conditions that lead to the call. This is
-how a recursive function such as `gcd` is proved.
+Supported so far: `Int` and `Bool` values (aliases included), and bodies made of `let`, `var`, assignment,
+`if`, `match` on literals, `while`, `for` over a range, `return`, `assert`, arithmetic (`/` and `%` truncate,
+as at runtime), comparisons, logic, constants and calls. The body is executed symbolically:
+
+* A call is verified modularly: its result is assumed to satisfy the callee's `ensures` and result
+  refinement, and the callee's preconditions become obligations under the conditions that lead to the
+  call. This is how a recursive function such as `gcd` is proved.
+* A loop is cut at its `invariant` clauses. They must hold on entry and be preserved by one iteration from
+  any state that satisfies them; after the loop, only the invariants and the negated condition are known.
+  A loop without invariants is still sound, but nothing is known about the variables it changes.
+* An `assert` is an obligation, then a fact for the rest of the body.
 
 `writ test --verified` proves first, then skips at runtime every check whose obligation was proved (an
 `ensures`, a result refinement, or the preconditions at a call site), and reports how many it skipped.

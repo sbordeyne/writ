@@ -233,3 +233,18 @@ fn properties_skip_functions_without_valid_inputs() {
         "skipped: no generated input satisfied the preconditions in 5000 tries"
     );
 }
+
+#[test]
+fn loop_invariants_are_checked_at_runtime() {
+    let src = "fn f(n: Int) -> Int\ndo\n    var i = 0\n    while i < n\n        invariant i < 3\n    do\n        i = i + 1\n    end while\n    i\nend f\n\ntest \"small\" do\n    assert f(2) == 2\nend test\n\ntest \"big\" do\n    assert f(5) == 5\nend test\n\ntest \"entry\" do\n    var j = 5\n    for k in 0..2\n        invariant j < 5\n    do\n        j = j + k\n    end for\nend test\n";
+    let results = run(src, false);
+    assert_eq!(results[0].1, "ok");
+    assert_eq!(
+        results[1].1,
+        "loop invariant `i < 3` does not hold after an iteration"
+    );
+    assert_eq!(
+        results[2].1,
+        "loop invariant `j < 5` does not hold on entry"
+    );
+}
