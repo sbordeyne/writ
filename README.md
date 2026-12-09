@@ -49,6 +49,7 @@ writ query  dir refs|callers|matches --name Ledger.find   # uses, calls, or `mat
 writ lsp                                # language server on stdio: diagnostics, hover, definition, references
 writ hash   dir                         # content hash of every declaration
 writ diff   old new                     # what changed for review: contracts, capabilities, intents, bodies
+writ diff   --rev main dir --markdown   # the same against a git revision, as a pull-request comment
 writ tokens file.writ [--json]          # token stream
 writ fmt    file.writ [--check|--write] # canonical form
 writ fix    file.writ [--write]         # apply every machine-applicable fix
@@ -117,7 +118,7 @@ arguments in `check(from, to)`.
 | `src/suggest.rs` | Edit distance for "did you mean" fixes. |
 | `src/main.rs` | CLI. |
 | `std/` | Standard library stubs, written in Writ and compiled into the binary. |
-| `tests/` | 166 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
+| `tests/` | 170 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
 
 ## Implementation notes
 
@@ -142,7 +143,7 @@ arguments in `check(from, to)`.
 
 This is the front end only. Next, roughly in this order:
 
-1. More of static verification (M5): contracts that mention capabilities.
+1. More of static verification (M5): `%` on floats, and lambdas with statements.
 2. More of the agent API (M6): incremental, per-definition checking, and more LSP features.
 3. Confirming the `Fs`, `Db` and `Net` APIs (`docs/design/io-capabilities.md`), then real implementations.
 4. More of the review layer (M7): hashes stored per definition, and `writ diff` against a git revision.

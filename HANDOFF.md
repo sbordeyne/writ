@@ -14,7 +14,7 @@
   * a CLI.
 
   It is about 10,000 lines of Rust. The only dependencies are `serde` and `serde_json`.
-* **State:** after Iteration 11, 170 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 12, 174 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and both examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
@@ -24,9 +24,10 @@
   checks of proved obligations (listing them per obligation). Generic functions and lambdas are verified
   too, and every contract of the examples is proved. M6 has `writ query` (type at a position, references,
   callers, match sites) and `writ lsp`. M7 has started: a content hash per declaration (`writ hash`) and
-  `writ diff`, which reports changes by aspect (signature, contract, capabilities, intent, body). The
+  `writ diff` (also against a git revision, and as Markdown for pull requests), which reports changes by
+  aspect (signature, contract, capabilities, intent, body). The LSP offers quick fixes and formatting. The
   standard library has `Fs`, `Db.Table` and `Net` APIs with in-memory test fakes. `Float` is verified as
-  IEEE 754.
+  IEEE 754, and functions taking capabilities are verified.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
   default, record it as *Provisional* in `docs/DECISIONS.md`, and report at the end of the iteration (§7).

@@ -230,7 +230,9 @@ The types come from the type checker. The body is executed symbolically:
   call instantiates the callee's contract. Function values are SMT arrays; a lambda whose body is one
   expression without calls is an SMT `lambda`.
 * `Float` is an IEEE 754 double (`Float64`), with the runtime's rounding, infinities and `NaN`.
-* Not yet: capabilities, `%` on floats, and lambdas whose body has statements or calls.
+* Capabilities are opaque values; a call that receives one gets a fresh result each time, known only
+  through the callee's contract (`random.int(low:, high:)` is in range, but two draws may differ).
+* Not yet: `%` on floats, and lambdas whose body has statements or calls.
 
 ```mermaid
 flowchart LR
