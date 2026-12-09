@@ -4,8 +4,9 @@
 //! `Content-Length` framing; positions are converted to and from UTF-16 code
 //! units, as LSP counts them.
 //!
-//! Every request checks the program again: the open documents, with the other
-//! modules of the workspace root when the document is under it.
+//! A request checks the program the document belongs to: the open documents,
+//! with the other modules of the workspace root when the document is under
+//! it. The last check is reused until a document opens, changes or closes.
 
 use crate::diagnostic::Severity;
 use crate::program::{self, FileReport, SourceFile};
@@ -30,11 +31,17 @@ pub fn serve(mut input: impl BufRead, mut output: impl Write) -> std::io::Result
     Ok(())
 }
 
+type Checked = std::rc::Rc<(Vec<FileReport>, usize)>;
+
 #[derive(Default)]
 struct Server {
     root: Option<PathBuf>,
     /// Text of each open document, by URI.
     docs: HashMap<String, String>,
+    /// Bumped whenever a document opens, changes or closes.
+    generation: u64,
+    /// The last check: the document, the generation it saw, the result.
+    cache: std::cell::RefCell<Option<(String, u64, Checked)>>,
 }
 
 impl Server {
@@ -43,6 +50,9 @@ impl Server {
     fn handle(&mut self, method: &str, message: &Value) -> Vec<Value> {
         let id = message.get("id").cloned();
         let params = &message["params"];
+        if method.starts_with("textDocument/did") {
+            self.generation += 1;
+        }
         let result = match method {
             "initialize" => {
                 self.root = params["rootUri"].as_str().and_then(uri_path);
@@ -139,7 +149,19 @@ impl Server {
 
     /// Checks the program a document belongs to: the reports, and the index
     /// of the document's report.
-    fn check(&self, uri: &str) -> Option<(Vec<FileReport>, usize)> {
+    fn check(&self, uri: &str) -> Option<Checked> {
+        if let Some((cached, generation, checked)) = &*self.cache.borrow()
+            && cached == uri
+            && *generation == self.generation
+        {
+            return Some(checked.clone());
+        }
+        let checked = std::rc::Rc::new(self.check_now(uri)?);
+        *self.cache.borrow_mut() = Some((uri.to_string(), self.generation, checked.clone()));
+        Some(checked)
+    }
+
+    fn check_now(&self, uri: &str) -> Option<(Vec<FileReport>, usize)> {
         let path = uri_path(uri)?;
         let text = self.docs.get(uri)?.clone();
         let display = path.display().to_string();
@@ -176,9 +198,10 @@ impl Server {
     }
 
     fn diagnostics(&self, uri: &str) -> Value {
-        let Some((reports, file)) = self.check(uri) else {
+        let Some(checked) = self.check(uri) else {
             return publish(uri, Vec::new());
         };
+        let (reports, file) = (&checked.0, checked.1);
         let r = &reports[file];
         let found = r
             .diagnostics
@@ -203,16 +226,17 @@ impl Server {
     /// Runs `f` on the program and the byte offset of the request's position.
     fn at(&self, params: &Value, f: impl Fn(&[FileReport], usize, usize) -> Value) -> Value {
         let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
-        let Some((reports, file)) = self.check(uri) else {
+        let Some(checked) = self.check(uri) else {
             return Value::Null;
         };
+        let (reports, file) = (&checked.0, checked.1);
         let pos = &params["position"];
         let (line, character) = (
             pos["line"].as_u64().unwrap_or(0) as usize,
             pos["character"].as_u64().unwrap_or(0) as usize,
         );
         match offset(&reports[file].src, line, character) {
-            Some(offset) => f(&reports, file, offset),
+            Some(offset) => f(reports, file, offset),
             None => Value::Null,
         }
     }
