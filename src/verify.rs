@@ -78,6 +78,8 @@ enum Sort {
     Data(String),
     /// A `String`.
     Str,
+    /// A `Float`: an IEEE 754 double, as at runtime.
+    Float,
     /// A `List`.
     Seq(Box<Sort>),
     /// An interface or extern type, or a generic parameter: values are only
@@ -94,6 +96,7 @@ impl Sort {
             Sort::Bool => "Bool".to_string(),
             Sort::Data(name) => name.clone(),
             Sort::Str => "String".to_string(),
+            Sort::Float => "Float64".to_string(),
             Sort::Seq(elem) => format!("(Seq {})", elem.smt()),
             Sort::Opaque(name) => name.clone(),
             Sort::Fun(params, ret) => {
@@ -458,6 +461,7 @@ impl<'e, 'a> Body<'e, 'a> {
             t if t.is(ty::INT) => Ok(Sort::Int),
             t if t.is(ty::BOOL) => Ok(Sort::Bool),
             t if t.is(ty::STRING) => Ok(Sort::Str),
+            t if t.is(ty::FLOAT) => Ok(Sort::Float),
             ty::Ty::Named(def, args) if def.0 == ty::LIST && args.len() == 1 => {
                 Ok(Sort::Seq(Box::new(self.ty_sort(&args[0])?)))
             }
@@ -845,10 +849,17 @@ impl<'e, 'a> Body<'e, 'a> {
         let saved = self.m;
         self.m = m;
         let out = match &r.kind {
-            RefinementKind::Compare { op, value } => self
-                .expr(value)
-                .map(|v| format!("({} {subject} {v})", cmp(*op))),
+            RefinementKind::Compare { op, value } => match self.expr(value) {
+                Ok(v) if self.sort_of_expr(value)? == Sort::Float => Ok(float_op(*op, subject, &v)),
+                Ok(v) => Ok(format!("({} {subject} {v})", cmp(*op))),
+                Err(e) => Err(e),
+            },
             RefinementKind::Range { lo, hi } => match (self.expr(lo), self.expr(hi)) {
+                (Ok(l), Ok(h)) if self.sort_of_expr(lo)? == Sort::Float => Ok(format!(
+                    "(and {} {})",
+                    float_op(BinOp::Ge, subject, &l),
+                    float_op(BinOp::Lt, subject, &h)
+                )),
                 (Ok(lo), Ok(hi)) => Ok(format!("(and (>= {subject} {lo}) (< {subject} {hi}))")),
                 (Err(e), _) | (_, Err(e)) => Err(e),
             },
@@ -1615,6 +1626,9 @@ impl<'e, 'a> Body<'e, 'a> {
             ExprKind::Unary { op, operand } => {
                 let x = self.expr(operand)?;
                 Ok(match op {
+                    UnaryOp::Neg if self.sort_of_expr(operand)? == Sort::Float => {
+                        format!("(fp.neg {x})")
+                    }
                     UnaryOp::Neg => format!("(- {x})"),
                     UnaryOp::Not => format!("(not {x})"),
                 })
@@ -1651,6 +1665,14 @@ impl<'e, 'a> Body<'e, 'a> {
                     op,
                     BinOp::Add | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
                 ) && self.sort_of_expr(lhs)? == Sort::Str;
+                let floats = !matches!(op, BinOp::And | BinOp::Or | BinOp::Implies)
+                    && self.sort_of_expr(lhs)? == Sort::Float;
+                if floats {
+                    return match op {
+                        BinOp::Rem => Err("`%` on floats".to_string()),
+                        _ => Ok(float_op(*op, &a, &b)),
+                    };
+                }
                 if strings {
                     return Ok(match op {
                         BinOp::Add => format!("(str.++ {a} {b})"),
@@ -1683,7 +1705,11 @@ impl<'e, 'a> Body<'e, 'a> {
             } => self.if_expr(branches, else_block.as_ref()),
             ExprKind::Call { callee, args } => self.call(e, callee, args),
             ExprKind::Lit(Lit::Str(text)) => Ok(smt_string(text)),
-            ExprKind::Lit(_) => Err("floating-point literal".to_string()),
+            ExprKind::Lit(Lit::Float(text)) => text
+                .replace('_', "")
+                .parse::<f64>()
+                .map(float_literal)
+                .map_err(|_| format!("floating-point literal `{text}`")),
             ExprKind::Interpolated(parts) => {
                 let mut terms = Vec::new();
                 for part in parts {
@@ -2039,6 +2065,7 @@ impl<'e, 'a> Body<'e, 'a> {
             Sort::Int => ty::INT.to_string(),
             Sort::Bool => ty::BOOL.to_string(),
             Sort::Str => ty::STRING.to_string(),
+            Sort::Float => ty::FLOAT.to_string(),
             Sort::Seq(_) => ty::LIST.to_string(),
             Sort::Data(_) => self.datatype_by_sort(&sort).ok_or("method call")?.def,
             Sort::Opaque(name) => self.opaques.get(name).cloned().ok_or("method call")?,
@@ -2426,6 +2453,73 @@ fn forall_index(q: &str, seq: &str, body: &str) -> String {
     format!("(forall (({q} Int)) (=> (and (<= 0 {q}) (< {q} (seq.len {seq}))) {body}))")
 }
 
+/// A `Float` operation, rounding to nearest-even like the runtime.
+/// `==` is IEEE equality: `NaN` is unequal to itself, and `-0.0 == 0.0`.
+fn float_op(op: BinOp, a: &str, b: &str) -> String {
+    match op {
+        BinOp::Add => format!("(fp.add RNE {a} {b})"),
+        BinOp::Sub => format!("(fp.sub RNE {a} {b})"),
+        BinOp::Mul => format!("(fp.mul RNE {a} {b})"),
+        BinOp::Div => format!("(fp.div RNE {a} {b})"),
+        BinOp::Eq => format!("(fp.eq {a} {b})"),
+        BinOp::Ne => format!("(not (fp.eq {a} {b}))"),
+        BinOp::Lt => format!("(fp.lt {a} {b})"),
+        BinOp::Le => format!("(fp.leq {a} {b})"),
+        BinOp::Gt => format!("(fp.gt {a} {b})"),
+        _ => format!("(fp.geq {a} {b})"),
+    }
+}
+
+/// The exact double `x`, from its bits.
+fn float_literal(x: f64) -> String {
+    let bits = x.to_bits();
+    format!(
+        "(fp #b{} #b{:011b} #b{:052b})",
+        bits >> 63,
+        (bits >> 52) & 0x7ff,
+        bits & ((1 << 52) - 1)
+    )
+}
+
+/// A float from the solver's model: `(fp #b0 #b10000000000 #x8000000000000)`,
+/// `(_ +zero 11 53)`, `(_ NaN 11 53)`...
+fn model_float(items: &[Sexp]) -> Option<String> {
+    let atom = |s: &Sexp| match s {
+        Sexp::Atom(a) => Some(a.clone()),
+        Sexp::List(_) => None,
+    };
+    let bits = |s: &Sexp| -> Option<u64> {
+        let a = atom(s)?;
+        match (a.strip_prefix("#b"), a.strip_prefix("#x")) {
+            (Some(b), _) => u64::from_str_radix(b, 2).ok(),
+            (_, Some(x)) => u64::from_str_radix(x, 16).ok(),
+            _ => None,
+        }
+    };
+    let x = match items {
+        [head, sign, exp, sig] if atom(head)? == "fp" => {
+            f64::from_bits(bits(sign)? << 63 | bits(exp)? << 52 | bits(sig)?)
+        }
+        [head, kind, _, _] if atom(head)? == "_" => match atom(kind)?.as_str() {
+            "+zero" => 0.0,
+            "-zero" => -0.0,
+            "+oo" => f64::INFINITY,
+            "-oo" => f64::NEG_INFINITY,
+            "NaN" => f64::NAN,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(match x {
+        x if x.is_nan() => "NaN".to_string(),
+        x if x.is_infinite() && x > 0.0 => "infinity".to_string(),
+        x if x.is_infinite() => "-infinity".to_string(),
+        x if x != 0.0 && (x.abs() >= 1e16 || x.abs() < 1e-6) => format!("{x:e}"),
+        x if x == x.trunc() => format!("{x:.1}"),
+        x => format!("{x}"),
+    })
+}
+
 fn cmp(op: BinOp) -> &'static str {
     match op {
         BinOp::Lt => "<",
@@ -2661,6 +2755,7 @@ fn show_value(v: &Sexp, ctors: &[(String, String, Vec<String>)]) -> String {
     match v {
         Sexp::Atom(a) if a.starts_with('"') => writ_string(a),
         Sexp::Atom(a) => ctor(a).map_or_else(|| a.clone(), |(_, writ, _)| writ.clone()),
+        Sexp::List(items) if model_float(items).is_some() => model_float(items).unwrap_or_default(),
         Sexp::List(items) => match items.as_slice() {
             [Sexp::Atom(minus), x] if minus == "-" => format!("-{}", show_value(x, ctors)),
             [Sexp::Atom(head), ..] if head.starts_with("seq.") => {

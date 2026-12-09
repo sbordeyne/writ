@@ -1,0 +1,16 @@
+fn half(x: Float where >= 0.0) -> Float where >= 0.0
+    ensures result <= x
+do
+    x / 2.0
+end half
+
+fn average(a: Float, b: Float) -> Float
+    ensures result >= a or result >= b
+do
+    (a + b) / 2.0
+end average
+
+fn scaled(x: Float where 0.0..1.0) -> Float where 0.0..100.0
+do
+    x * 100.0
+end scaled

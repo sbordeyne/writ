@@ -61,12 +61,12 @@ fn unsupported_functions_say_why() {
         "every example is supported"
     );
     let floats = obligations(
-        "fn half(x: Float) -> Float\n    ensures result < x\ndo\n    x / 2.0\nend half\n",
+        "fn rest(x: Float) -> Float\n    ensures result < x\ndo\n    x % 2.0\nend rest\n",
     );
     assert_eq!(
         floats[0].status,
         Status::Unsupported {
-            reason: "type `Float`".to_string()
+            reason: "`%` on floats".to_string()
         }
     );
     for name in [
@@ -566,5 +566,29 @@ fn range_invariants_name_the_next_position() {
             .iter()
             .any(|(_, k, s)| k == "loop invariant on entry" && s.starts_with("failed")),
         "on entry, `i` is the range's start"
+    );
+}
+
+#[test]
+fn floats_follow_ieee_754() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = std::fs::read_to_string("tests/fixtures/floats.writ").unwrap();
+    let results = statuses(&src);
+    for (function, kind, status) in &results {
+        if function == "average" {
+            // Overflow to infinity (or NaN) breaks the naive midpoint.
+            assert!(status.starts_with("failed: a = "), "{status}");
+        } else {
+            assert_eq!(status, "proved", "{function} {kind}");
+        }
+    }
+    assert_eq!(results.len(), 4);
+    let smt = &obligations(&src)[0].smt;
+    assert!(
+        smt.contains("(fp.div RNE v_x (fp #b0 #b10000000000 #b"),
+        "{smt}"
     );
 }
