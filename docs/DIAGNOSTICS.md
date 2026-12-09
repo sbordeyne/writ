@@ -207,6 +207,11 @@ as at runtime), comparisons, logic, constants and calls. The body is executed sy
   Counterexamples print as Writ values: `a = Account { balance: 0, limit: 7 }`, `s = Circle(-1)`.
 * Not yet: generic types (`List<T>`, `Option<T>`, `Result<T, E>`), methods, strings.
 
+Results are cached in `.writ-cache/verify/`, next to the checked files, keyed by a hash of each obligation's
+SMT-LIB script. The script contains the function, the contracts of its callees and the types it uses, so any
+relevant change is a cache miss; editing one function only solves that function's obligations again.
+`--no-cache` recomputes everything.
+
 `writ test --verified` proves first, then skips at runtime every check whose obligation was proved (an
 `ensures`, a result refinement, or the preconditions at a call site), and reports how many it skipped.
 Checks that were not proved still run, so a test still fails on an unproved contract.

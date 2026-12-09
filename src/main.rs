@@ -7,7 +7,9 @@
 //! writ parse  <file|-> [--json]           print the AST (and, with --json, the resolution)
 //! writ holes  <file|-> [--json]           list typed holes with their expected types
 //! writ caps   <file|-> [--json]           list the capabilities (effects) of each function
-//! writ verify <file|dir> [--json] [--smt]  prove contracts with an SMT solver (z3)
+//! writ verify <file|dir> [--json] [--smt] [--no-cache]
+//!                                          prove contracts with an SMT solver (z3); results are
+//!                                          cached in .writ-cache/ by a hash of each obligation
 //! writ test   <file|dir> [--json] [--allow-net] [--verified] [--properties [--cases N] [--seed N]]
 //!                                          run the tests, checking contracts at runtime;
 //!                                          --properties also calls every `pub fn` with
@@ -81,7 +83,7 @@ fn main() -> ExitCode {
         return check_dir(path, json, deny);
     }
     if command == "verify" {
-        return verify_cmd(root, path, json, flag("--smt"));
+        return verify_cmd(root, path, json, flag("--smt"), flag("--no-cache"));
     }
     if command == "test" {
         let options = program::TestOptions {
@@ -389,7 +391,13 @@ fn test_cmd(root: Option<&str>, path: &str, json: bool, options: program::TestOp
 }
 
 /// Proves each contract with an SMT solver, or prints the SMT-LIB with `--smt`.
-fn verify_cmd(root: Option<&str>, path: &str, json: bool, smt_only: bool) -> ExitCode {
+fn verify_cmd(
+    root: Option<&str>,
+    path: &str,
+    json: bool,
+    smt_only: bool,
+    no_cache: bool,
+) -> ExitCode {
     let files = match test_files(root, path) {
         Ok(files) => files,
         Err(e) => {
@@ -422,8 +430,23 @@ fn verify_cmd(root: Option<&str>, path: &str, json: bool, smt_only: bool) -> Exi
     };
     let mut failed = false;
     let mut rows = Vec::new();
+    let cache_root = match root {
+        Some(root) => Path::new(root).to_path_buf(),
+        None if Path::new(path).is_dir() => Path::new(path).to_path_buf(),
+        None => Path::new(path)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
+    };
+    let cache = (!no_cache).then(|| cache_root.join(".writ-cache").join("verify"));
+    let (mut hits, mut total) = (0, 0);
     for f in &mut files {
-        writ::verify::solve(&mut f.obligations, &solver);
+        total += f
+            .obligations
+            .iter()
+            .filter(|o| o.status == writ::verify::Status::Pending)
+            .count();
+        hits += writ::verify::solve_cached(&mut f.obligations, &solver, cache.as_deref());
         let index = LineIndex::new(&f.src);
         for o in &f.obligations {
             let pos = index.position(o.span.lo);
@@ -454,7 +477,12 @@ fn verify_cmd(root: Option<&str>, path: &str, json: bool, smt_only: bool) -> Exi
         }
     }
     if json {
-        println!("{}", json!({ "ok": !failed, "obligations": rows }));
+        println!(
+            "{}",
+            json!({ "ok": !failed, "obligations": rows, "cached": hits })
+        );
+    } else if hits > 0 {
+        println!("{hits} of {total} results reused from the cache (`--no-cache` to recompute)");
     }
     if failed {
         ExitCode::from(1)

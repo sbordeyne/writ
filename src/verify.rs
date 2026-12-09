@@ -45,7 +45,7 @@ pub struct Obligation {
     pub(crate) ctors: Vec<(String, String, Vec<String>)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Status {
     /// Not solved yet (or no solver).
@@ -1512,12 +1512,54 @@ pub fn solver() -> Option<String> {
 
 /// Solves every pending obligation with `solver` (a `z3`-compatible binary).
 pub fn solve(obligations: &mut [Obligation], solver: &str) {
+    solve_cached(obligations, solver, None);
+}
+
+/// Like `solve`, reusing results stored in `cache`. An obligation is keyed by
+/// a hash of its whole SMT-LIB script, which covers the function, the
+/// contracts of its callees and the types it uses: any relevant edit misses
+/// the cache. Returns how many results came from the cache.
+pub fn solve_cached(
+    obligations: &mut [Obligation],
+    solver: &str,
+    cache: Option<&std::path::Path>,
+) -> usize {
+    let mut hits = 0;
     for o in obligations
         .iter_mut()
         .filter(|o| o.status == Status::Pending)
     {
+        let entry = cache.map(|dir| dir.join(format!("{:016x}.json", cache_key(solver, &o.smt))));
+        let cached = entry
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<Status>(&text).ok());
+        if let Some(status) = cached {
+            o.status = status;
+            hits += 1;
+            continue;
+        }
         o.status = run(solver, &o.smt, &o.ctors);
+        let keep = matches!(o.status, Status::Proved | Status::Failed { .. });
+        if let (Some(path), true) = (entry, keep) {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(
+                &path,
+                serde_json::to_string(&o.status).expect("a status serializes"),
+            );
+        }
     }
+    hits
+}
+
+fn cache_key(solver: &str, smt: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    solver.hash(&mut h);
+    smt.hash(&mut h);
+    h.finish()
 }
 
 fn run(solver: &str, smt: &str, ctors: &[(String, String, Vec<String>)]) -> Status {

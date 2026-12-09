@@ -257,3 +257,37 @@ fn records_and_enums_are_verified() {
     );
     assert_eq!(status("bad_area", "result refinement"), "s = Circle(-1)");
 }
+
+#[test]
+fn results_are_cached_by_obligation() {
+    use writ::verify::solve_cached;
+    let Some(solver) = solver() else {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    };
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("verify-cache");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut first = obligations(ABS);
+    assert_eq!(solve_cached(&mut first, &solver, Some(&dir)), 0);
+    let mut again = obligations(ABS);
+    assert_eq!(
+        solve_cached(&mut again, &solver, Some(&dir)),
+        first.len(),
+        "every result is reused"
+    );
+    assert_eq!(
+        first.iter().map(|o| &o.status).collect::<Vec<_>>(),
+        again.iter().map(|o| &o.status).collect::<Vec<_>>()
+    );
+    let edited = ABS.replace(
+        "    if x < 0 then -x else x end if",
+        "    if x <= 0 then -x else x end if",
+    );
+    let mut changed = obligations(&edited);
+    let hits = solve_cached(&mut changed, &solver, Some(&dir));
+    assert_eq!(
+        hits,
+        first.len() - 2,
+        "only abs's two obligations are solved again"
+    );
+}
