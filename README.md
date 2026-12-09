@@ -46,6 +46,7 @@ writ verify file.writ [--smt]           # prove contracts with z3 (--smt prints 
 writ test   dir --verified              # prove first, then skip the runtime checks of proved contracts
 writ query  file at --at 45:20 --json   # type, name and definition at a position
 writ query  dir refs|callers|matches --name Ledger.find   # uses, calls, or `match`es over an enum
+writ lsp                                # language server on stdio: diagnostics, hover, definition, references
 writ tokens file.writ [--json]          # token stream
 writ fmt    file.writ [--check|--write] # canonical form
 writ fix    file.writ [--write]         # apply every machine-applicable fix
@@ -114,7 +115,7 @@ arguments in `check(from, to)`.
 | `src/suggest.rs` | Edit distance for "did you mean" fixes. |
 | `src/main.rs` | CLI. |
 | `std/` | Standard library stubs, written in Writ and compiled into the binary. |
-| `tests/` | 152 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
+| `tests/` | 158 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
 
 ## Implementation notes
 
@@ -139,8 +140,8 @@ arguments in `check(from, to)`.
 
 This is the front end only. Next, roughly in this order:
 
-1. More of static verification (M5): generic functions and closures.
-2. More of the agent API (M6): an LSP server on top of `writ query`, and incremental checking.
-3. The `Fs`, `Db` and `Net` APIs (`docs/design/io-capabilities.md`).
+1. More of static verification (M5): `Float`, and contracts that mention capabilities.
+2. More of the agent API (M6): incremental, per-definition checking, and more LSP features.
+3. Confirming the `Fs`, `Db` and `Net` APIs (`docs/design/io-capabilities.md`), then real implementations.
 4. Content-addressed definitions (an AST hash per declaration) and the semantic diff for human review.
 5. Code generation, likely through Cranelift for fast debug builds and LLVM for release builds.

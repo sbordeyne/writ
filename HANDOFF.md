@@ -14,15 +14,17 @@
   * a CLI.
 
   It is about 10,000 lines of Rust. The only dependencies are `serde` and `serde_json`.
-* **State:** after Iteration 9, 156 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 10, 162 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and both examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
   property-based testing. M5 proves functions and methods over `Int`, `Bool`, `String`, records, enums
   (generic ones included), lists, interfaces and extern types, with loops (through invariants, with
   `break` and `continue`), calls, methods, `?` and `var` parameters, caches results, and drops runtime
-  checks of proved obligations. Every contract of the examples is proved, except the generic `map`. M6 has
-  started with `writ query` (type at a position, references, callers, match sites).
+  checks of proved obligations (listing them per obligation). Generic functions and lambdas are verified
+  too, and every contract of the examples is proved. M6 has `writ query` (type at a position, references,
+  callers, match sites) and `writ lsp`. The standard library has `Fs`, `Db.Table` and `Net` APIs with
+  in-memory test fakes.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
   default, record it as *Provisional* in `docs/DECISIONS.md`, and report at the end of the iteration (§7).
@@ -185,7 +187,7 @@ Ranked by how much they will hurt the next milestones.
 6. ~~**`writ fix` silently drops overlapping edits,**~~ *Resolved in task 1.3 (D022, D023).* and hitting the 100-diagnostic cap is silent too. Report
    both.
 7. ~~**Only `error` severity exists.**~~ *Resolved in task 1.4 (D024).* Warnings are needed by M1 (unused imports, unused variables).
-8. **Columns count Unicode scalars.** LSP uses UTF-16 code units, so convert when the LSP is built (M6).
+8. ~~**Columns count Unicode scalars.**~~ *Resolved in Iteration 10: `writ lsp` converts to UTF-16 code units (D084).*
 9. **Interface method signatures do not require an `intent`** (Q7).
 10. ~~**No shadowing** is part of the design but not enforced yet.~~ *Resolved in task 1.5 (E0201, D026).*
 11. **Missing literal forms (intentional for now):** no string interpolation, raw or multi-line strings,
@@ -305,7 +307,7 @@ keep going. Simon will confirm or overturn them in batches.
 | Q8 | Shadowing? | Forbidden everywhere (D026, D034). |
 | Q9 | Explicit generic instantiation in expressions? | No: annotate the binding (D058). |
 | Q10 | Should `match` arms on enums from another module need qualification? | No (D027, approximated until types narrow it). |
-| Q11–Q16 | `Fs`, `Db` and `Net` APIs | Open: see `docs/design/io-capabilities.md`. |
+| Q11–Q16 | `Fs`, `Db` and `Net` APIs | Recommended defaults applied, awaiting confirmation (D081, `docs/design/io-capabilities.md`). |
 
 ## 7. Working agreement
 

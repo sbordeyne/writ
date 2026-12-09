@@ -1,7 +1,7 @@
 # Design: the `Fs`, `Db` and `Net` capabilities
 
-Status: **proposal**, waiting for Simon's answers (see "Questions" at the end). Nothing here is
-implemented yet. `Clock` and `Random` already have methods (D069).
+Status: **implemented with the recommended answers** (D081, Provisional), waiting for Simon's
+confirmation of Q11–Q16 at the end. `Clock` and `Random` already have methods (D069).
 
 ## What we already have
 

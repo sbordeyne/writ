@@ -225,7 +225,10 @@ The types come from the type checker. The body is executed symbolically:
 * Interfaces and extern types are opaque: their values can be compared and passed to methods, whose results
   are uninterpreted functions described by the methods' contracts.
 * Strings use the SMT string theory; counterexamples print as Writ literals (`name = ""`).
-* Not yet: `Float`, capabilities, generic functions and closures.
+* A generic function is proved for every type: its type parameters are uninterpreted sorts (`P_T`), and a
+  call instantiates the callee's contract. Function values are SMT arrays; a lambda whose body is one
+  expression without calls is an SMT `lambda`.
+* Not yet: `Float`, capabilities, and lambdas whose body has statements or calls.
 
 ```mermaid
 flowchart LR
