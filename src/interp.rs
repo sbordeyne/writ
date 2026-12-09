@@ -6,6 +6,7 @@
 //! parameters write their final value back into the caller's binding.
 
 use crate::ast::*;
+use crate::bigint::BigInt;
 use crate::resolve::DefId;
 use crate::span::Span;
 use crate::types::env::{Env, Item};
@@ -38,6 +39,8 @@ pub enum Outcome {
 #[derive(Clone, Debug)]
 enum Value<'a> {
     Int(i128),
+    /// An `Int` beyond 128 bits (D057). Always normalised: a value that fits is an `Int`.
+    Big(Rc<BigInt>),
     Float(f64),
     Bool(bool),
     Str(Rc<str>),
@@ -70,6 +73,7 @@ impl PartialEq for Value<'_> {
         use Value::*;
         match (self, other) {
             (Int(a), Int(b)) => a == b,
+            (Big(a), Big(b)) => a == b,
             (Float(a), Float(b)) => a == b,
             (Bool(a), Bool(b)) => a == b,
             (Str(a), Str(b)) => a == b,
@@ -104,6 +108,7 @@ impl std::fmt::Display for Value<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Value::Int(n) => write!(f, "{n}"),
+            Value::Big(n) => write!(f, "{n}"),
             Value::Float(x) => write!(f, "{x}"),
             Value::Bool(b) => write!(f, "{b}"),
             Value::Str(s) => write!(f, "{s}"),
@@ -458,10 +463,9 @@ impl<'e, 'a> Interp<'e, 'a> {
         let m = f.module;
         self.tick(m, e.span)?;
         match &e.kind {
-            ExprKind::Lit(Lit::Int(t)) => parse_int(t)
-                .map(Value::Int)
-                .ok_or(())
-                .or_else(|_| fail("integer literal too large", m, e.span)),
+            ExprKind::Lit(Lit::Int(t)) => {
+                int_literal(t).map_or_else(|| fail("malformed integer literal", m, e.span), Ok)
+            }
             ExprKind::Lit(Lit::Float(t)) => {
                 Ok(Value::Float(t.replace('_', "").parse().unwrap_or(f64::NAN)))
             }
@@ -500,10 +504,9 @@ impl<'e, 'a> Interp<'e, 'a> {
                 let v = self.expr(f, operand)?;
                 match (op, v) {
                     (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
-                    (UnaryOp::Neg, Value::Int(n)) => n
-                        .checked_neg()
-                        .map(Value::Int)
-                        .map_or_else(|| self.overflow(m, e.span), Ok),
+                    (UnaryOp::Neg, v @ (Value::Int(_) | Value::Big(_))) => {
+                        Ok(normal(big_of(&v).expect("an integer").neg()))
+                    }
                     (UnaryOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
                     (_, v) => fail(format!("bad operand {v}"), m, e.span),
                 }
@@ -588,14 +591,6 @@ impl<'e, 'a> Interp<'e, 'a> {
             }))),
             ExprKind::Error => fail("broken expression", m, e.span),
         }
-    }
-
-    fn overflow<T>(&self, m: usize, span: Span) -> R<'a, T> {
-        fail(
-            "integer overflow: the interpreter stops at 128 bits (arbitrary precision is not implemented yet, D057)",
-            m,
-            span,
-        )
     }
 
     fn local(&self, f: &Frame<'a>, id: &str, span: Span) -> R<'a, Value<'a>> {
@@ -683,7 +678,13 @@ impl<'e, 'a> Interp<'e, 'a> {
                     BinOp::Ge => return Ok(Bool(x >= y)),
                     _ => return fail("bad operands", m, span),
                 };
-                return checked.map(Int).map_or_else(|| self.overflow(m, span), Ok);
+                match checked {
+                    Some(n) => Int(n),
+                    None => return self.big_arith(op, &a, &b, m, span),
+                }
+            }
+            (_, Int(_) | Value::Big(_), Int(_) | Value::Big(_)) => {
+                return self.big_arith(op, &a, &b, m, span);
             }
             (_, Float(x), Float(y)) => match op {
                 BinOp::Add => Float(x + y),
@@ -705,6 +706,34 @@ impl<'e, 'a> Interp<'e, 'a> {
                 _ => return fail("bad operands", m, span),
             },
             _ => return fail(format!("bad operands {a} and {b}"), m, span),
+        };
+        Ok(v)
+    }
+
+    /// Integer arithmetic past 128 bits.
+    fn big_arith(
+        &self,
+        op: BinOp,
+        a: &Value<'a>,
+        b: &Value<'a>,
+        m: usize,
+        span: Span,
+    ) -> R<'a, Value<'a>> {
+        let (Some(x), Some(y)) = (big_of(a), big_of(b)) else {
+            return fail("bad operands", m, span);
+        };
+        let v = match op {
+            BinOp::Add => normal(x.add(&y)),
+            BinOp::Sub => normal(x.sub(&y)),
+            BinOp::Mul => normal(x.mul(&y)),
+            BinOp::Div | BinOp::Rem => match x.div_rem(&y) {
+                Some((q, r)) => normal(if op == BinOp::Div { q } else { r }),
+                None => return fail("division by zero", m, span),
+            },
+            _ => match compare(op, a, b) {
+                Some(result) => Value::Bool(result),
+                None => return fail("bad operands", m, span),
+            },
         };
         Ok(v)
     }
@@ -765,7 +794,9 @@ impl<'e, 'a> Interp<'e, 'a> {
             }
             PatternKind::Lit { negative, lit } => {
                 let expected = match lit {
-                    Lit::Int(t) => parse_int(t).map(|n| Value::Int(if *negative { -n } else { n })),
+                    Lit::Int(t) => int_literal(t)
+                        .and_then(|v| big_of(&v))
+                        .map(|n| normal(if *negative { n.neg() } else { n })),
                     Lit::Float(t) => t
                         .replace('_', "")
                         .parse::<f64>()
@@ -1373,11 +1404,13 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Some(List(xs)) => Bool(!xs.is_empty()),
                 _ => return missing(),
             },
-            (ty::INT, "to_string", Some(Int(n))) => Str(Rc::from(n.to_string().as_str())),
+            (ty::INT, "to_string", Some(n @ (Int(_) | Value::Big(_)))) => {
+                Str(Rc::from(n.to_string().as_str()))
+            }
             (ty::STRING, "len", Some(Str(s))) => Int(s.chars().count() as i128),
-            (ty::STRING, "to_int", Some(Str(s))) => match s.trim().parse::<i128>() {
-                Ok(n) => wrap(res, "Ok", Some(Int(n))),
-                Err(_) => wrap(
+            (ty::STRING, "to_int", Some(Str(s))) => match BigInt::parse(s.trim()) {
+                Some(n) => wrap(res, "Ok", Some(normal(n))),
+                None => wrap(
                     res,
                     "Err",
                     Some(Str(Rc::from(format!("not an integer: {s}").as_str()))),
@@ -1441,6 +1474,30 @@ impl<'e, 'a> Interp<'e, 'a> {
     }
 }
 
+/// An integer value: `Int` when it fits in 128 bits, `Big` otherwise.
+fn normal<'a>(n: BigInt) -> Value<'a> {
+    match n.to_i128() {
+        Some(small) => Value::Int(small),
+        None => Value::Big(Rc::new(n)),
+    }
+}
+
+fn big_of(v: &Value) -> Option<BigInt> {
+    match v {
+        Value::Int(n) => Some(BigInt::from_i128(*n)),
+        Value::Big(n) => Some((**n).clone()),
+        _ => None,
+    }
+}
+
+/// An integer literal of any size (hexadecimal and binary up to 128 bits).
+fn int_literal<'a>(text: &str) -> Option<Value<'a>> {
+    match parse_int(text) {
+        Some(n) => Some(Value::Int(n)),
+        None => BigInt::parse(&text.replace('_', "")).map(normal),
+    }
+}
+
 fn parse_int(text: &str) -> Option<i128> {
     let t = text.replace('_', "");
     if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
@@ -1456,6 +1513,9 @@ fn compare(op: BinOp, a: &Value, b: &Value) -> Option<bool> {
     use std::cmp::Ordering::*;
     let ord = match (a, b) {
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::Int(_) | Value::Big(_), Value::Int(_) | Value::Big(_)) => {
+            big_of(a)?.cmp(&big_of(b)?)
+        }
         (Value::Float(x), Value::Float(y)) => x.partial_cmp(y)?,
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
         _ => {

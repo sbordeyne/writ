@@ -7,6 +7,7 @@
 //! ```
 
 pub mod ast;
+pub mod bigint;
 pub mod diagnostic;
 pub mod fmt;
 pub(crate) mod interp;

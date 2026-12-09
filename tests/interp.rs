@@ -150,3 +150,9 @@ fn tests_do_not_run_on_a_file_with_errors() {
     let (_, results) = run_tests(vec![file], false);
     assert!(results.is_none());
 }
+
+#[test]
+fn integers_have_arbitrary_precision() {
+    let src = "fn factorial(n: Int where >= 0) -> Int where >= 1\ndo\n    if n == 0 then 1 else n * factorial(n - 1) end if\nend factorial\n\ntest \"big\" do\n    let f = factorial(40)\n    assert f.to_string() == \"815915283247897734345611269596115894272000000000\"\n    assert f / factorial(39) == 40\n    assert f > 170_141_183_460_469_231_731_687_303_715_884_105_727\n    assert -f < 0\n    assert \"-99999999999999999999999999999999999999999\".to_int() == Ok(-99_999_999_999_999_999_999_999_999_999_999_999_999_999)\n    assert f - f + 1 == 1\nend test\n";
+    assert_eq!(run(src, false), vec![("big".to_string(), "ok".to_string())]);
+}
