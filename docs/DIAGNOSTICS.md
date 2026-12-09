@@ -192,11 +192,12 @@ flowchart LR
 
 Supported so far:
 
-* values of type `Int`, `Bool`, records, enums (generic ones included), `List`, interfaces and extern types;
-* bodies made of `let`, `var`, assignment (to fields too), `if`, `match`, `while`, `for` over a range or a
-  list, `return`, `assert`, arithmetic (`/` and `%` truncate, as at runtime), comparisons, logic, constants,
-  calls and method calls;
-* functions and methods with `self`, with or without `var` parameters.
+* values of type `Int`, `Bool`, `String`, records, enums (generic ones included), `List`, interfaces and
+  extern types;
+* bodies made of `let`, `var`, assignment (to fields and `self` too), `if`, `match`, `while`, `for` over a
+  range or a list, `break`, `continue`, `return`, `?`, `assert`, arithmetic (`/` and `%` truncate, as at
+  runtime), string concatenation and f-strings, comparisons, logic, constants, calls and method calls;
+* functions and methods (`self` or `var self`), with or without `var` parameters.
 
 The types come from the type checker. The body is executed symbolically:
 
@@ -210,6 +211,7 @@ The types come from the type checker. The body is executed symbolically:
   any state that satisfies them; after the loop, only the invariants and the negated condition are known.
   A loop without invariants is still sound, but nothing is known about the variables it changes. A
   `return` inside a loop must establish the postconditions where it happens (`ensures (return in a loop)`).
+  The invariants must also hold at each `continue`; a `break` leaves the loop in the state it reached.
 * An `assert` is an obligation, then a fact for the rest of the body.
 * Records and non-generic enums are SMT datatypes: field access, record literals, `with`, variant values and
   `match` with constructor patterns are supported. A parameter's records are assumed valid (field
@@ -221,8 +223,8 @@ The types come from the type checker. The body is executed symbolically:
   `is_some`, `unwrap`, ...); `sorted` and `nonempty` are formulas over the list.
 * Interfaces and extern types are opaque: their values can be compared and passed to methods, whose results
   are uninterpreted functions described by the methods' contracts.
-* Not yet: `String`, `Float`, capabilities, generic functions, closures, `break` and `continue`, and bodies of
-  `var self` methods.
+* Strings use the SMT string theory; counterexamples print as Writ literals (`name = ""`).
+* Not yet: `Float`, capabilities, generic functions and closures.
 
 ```mermaid
 flowchart LR
@@ -231,7 +233,8 @@ flowchart LR
     sorts -->|record, enum| dt["datatype per instantiation (D_Option_Int)"]
     sorts -->|List| seq[SMT sequence]
     sorts -->|interface, extern| opaque[uninterpreted sort]
-    sorts -->|String, Float, capability| unsupported[not verified]
+    sorts -->|String| str[SMT string]
+    sorts -->|Float, capability| unsupported[not verified]
 ```
 
 Results are cached in `.writ-cache/verify/`, next to the checked files, keyed by a hash of each obligation's

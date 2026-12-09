@@ -14,14 +14,15 @@
   * a CLI.
 
   It is about 10,000 lines of Rust. The only dependencies are `serde` and `serde_json`.
-* **State:** after Iteration 8, 150 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 9, 156 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and both examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
-  property-based testing. M5 proves functions and methods over `Int`, `Bool`, records, enums (generic ones
-  included), lists, interfaces and extern types, with loops (through invariants), calls, methods and `var`
-  parameters, caches results, and drops runtime checks of proved obligations. Every contract of
-  `binary_search` and `withdraw` is proved.
+  property-based testing. M5 proves functions and methods over `Int`, `Bool`, `String`, records, enums
+  (generic ones included), lists, interfaces and extern types, with loops (through invariants, with
+  `break` and `continue`), calls, methods, `?` and `var` parameters, caches results, and drops runtime
+  checks of proved obligations. Every contract of the examples is proved, except the generic `map`. M6 has
+  started with `writ query` (type at a position, references, callers, match sites).
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
   default, record it as *Provisional* in `docs/DECISIONS.md`, and report at the end of the iteration (§7).
