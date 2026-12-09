@@ -304,6 +304,7 @@ keep going. Simon will confirm or overturn them in batches.
 | Q8 | Shadowing? | Forbidden everywhere (D026, D034). |
 | Q9 | Explicit generic instantiation in expressions? | No: annotate the binding (D058). |
 | Q10 | Should `match` arms on enums from another module need qualification? | No (D027, approximated until types narrow it). |
+| Q11–Q16 | `Fs`, `Db` and `Net` APIs | Open: see `docs/design/io-capabilities.md`. |
 
 ## 7. Working agreement
 
