@@ -962,7 +962,7 @@ impl<'e, 'a> Interp<'e, 'a> {
     /// The method `name` for a value, dispatched on the value's runtime type.
     fn method_for(&self, v: &Value<'a>, name: &str) -> Option<Callable<'a>> {
         let owner: &str = match v {
-            Value::Int(_) => ty::INT,
+            Value::Int(_) | Value::Big(_) => ty::INT,
             Value::Float(_) => ty::FLOAT,
             Value::Bool(_) => ty::BOOL,
             Value::Str(_) => ty::STRING,
