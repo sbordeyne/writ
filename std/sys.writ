@@ -21,3 +21,14 @@ end impl
 
 impl Capability for Random
 end impl
+
+impl Clock
+    pub extern fn now(self) -> Int
+        intent "Milliseconds since 1970-01-01 UTC. Test fakes start at a fixed instant and advance 1 ms per reading."
+end impl
+
+impl Random
+    pub extern fn int(self, low: Int, high: Int) -> Int
+        requires low < high
+        intent "A random integer in low..high. Test fakes are seeded, so a test run is reproducible."
+end impl

@@ -151,7 +151,9 @@ when a contract is broken; the message names the promise and the place:
 | `assert` false, unfilled hole reached, `unwrap` on `None`/`Err`, division by zero | the expression |
 | more than 10 million steps, or more than 2,000 nested calls | where it stopped |
 
-Tests receive fake capabilities; a test that needs `Net` is skipped unless `--allow-net` is given.
+Tests receive fake capabilities. `clock.now()` starts at 2024-01-01T00:00:00Z (in milliseconds) and advances
+1 ms per reading; `random.int(low:, high:)` is seeded, so a test run is reproducible. `Fs` and `Db` have no
+methods yet. A test that needs `Net` is skipped unless `--allow-net` is given.
 
 ### Properties
 

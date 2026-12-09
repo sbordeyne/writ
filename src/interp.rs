@@ -14,6 +14,13 @@ use crate::types::ty::{self, Ty};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+const NET: &str = "std.sys::Net";
+const CLOCK: &str = "std.sys::Clock";
+const RANDOM: &str = "std.sys::Random";
+/// The fake clock's first reading: 2024-01-01T00:00:00Z, in milliseconds.
+const CLOCK_START: i128 = 1_704_067_200_000;
+const RANDOM_SEED: u64 = 0x5eed_c10c;
+
 const RANGE_TOO_LARGE: &str = "range too large to iterate: a bound is beyond 128 bits";
 
 /// Failures that come from the interpreter's limits rather than from a contract.
@@ -76,6 +83,7 @@ enum Value<'a> {
     Closure(Rc<Closure<'a>>),
     FnItem(DefId),
     Ctor(DefId),
+    /// A capability fake: the DefId of its type (`std.sys::Clock`).
     Cap(Rc<str>),
 }
 
@@ -150,7 +158,7 @@ impl std::fmt::Display for Value<'_> {
                 }
             }
             Value::Closure(_) | Value::FnItem(_) | Value::Ctor(_) => write!(f, "<function>"),
-            Value::Cap(name) => write!(f, "<{name}>"),
+            Value::Cap(id) => write!(f, "<{}>", short(id)),
         }
     }
 }
@@ -201,6 +209,9 @@ pub(crate) struct Interp<'e, 'a> {
     proven: &'e HashSet<(usize, Span)>,
     /// Runtime checks skipped because they were proved.
     pub(crate) skipped: usize,
+    /// State of the capability fakes, reset for every test.
+    clock: i128,
+    random: Rng,
 }
 
 impl<'e, 'a> Interp<'e, 'a> {
@@ -213,6 +224,8 @@ impl<'e, 'a> Interp<'e, 'a> {
             consts: HashMap::new(),
             proven,
             skipped: 0,
+            clock: CLOCK_START,
+            random: Rng(RANDOM_SEED),
         };
         interp.index_methods();
         interp
@@ -241,6 +254,8 @@ pub(crate) fn run_tests(
         for decl in &env.modules[m].ast.decls {
             if let DeclKind::Test(t) = &decl.kind {
                 interp.fuel = FUEL;
+                interp.clock = CLOCK_START;
+                interp.random = Rng(RANDOM_SEED);
                 interp.depth = 0;
                 let result = interp.run_test(m, t, allow_net);
                 out.push(TestOutcome {
@@ -335,8 +350,11 @@ impl<'e, 'a> Interp<'e, 'a> {
             let Param::Named { name, ty, .. } = p else {
                 continue;
             };
-            let cap = self.env.lower(m, ty).to_string();
-            if cap == "Net" && !allow_net {
+            let cap = match self.env.lower(m, ty) {
+                Ty::Named(def, _) => def.0,
+                other => other.to_string(),
+            };
+            if cap == NET && !allow_net {
                 return Outcome::Skipped("needs `Net`: run `writ test --allow-net`".to_string());
             }
             frame.locals.insert(
@@ -1053,6 +1071,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             Value::List(_) => ty::LIST,
             Value::Map(_) => "std.collections::Map",
             Value::Range(..) => ty::RANGE,
+            Value::Cap(id) => id,
             Value::Data { owner, .. } => owner,
             _ => return None,
         };
@@ -1547,6 +1566,21 @@ impl<'e, 'a> Interp<'e, 'a> {
                 _ => return fail(format!("`unwrap` on {v}"), caller, span),
             },
             ("std.collections::Map", "empty", None) => Map(Rc::new(Vec::new())),
+            // Deterministic fakes (D069): a clock that starts at a fixed instant
+            // and advances 1 ms per reading, and a seeded random generator.
+            (CLOCK, "now", Some(Cap(_))) => {
+                self.clock += 1;
+                Int(self.clock)
+            }
+            (RANDOM, "int", Some(Cap(_))) => match (arg(0), arg(1)) {
+                (Some(Int(lo)), Some(Int(hi))) if lo < hi => {
+                    self.random.0 ^= self.random.0 << 13;
+                    self.random.0 ^= self.random.0 >> 7;
+                    self.random.0 ^= self.random.0 << 17;
+                    Int(lo + (self.random.0 % (hi - lo) as u64) as i128)
+                }
+                _ => return fail("`int` needs `low < high`, within 128 bits", caller, span),
+            },
             ("std.collections::Map", "get", Some(Map(entries))) => {
                 let key = arg(0).unwrap_or_else(unit);
                 match entries.iter().find(|(k, _)| *k == key) {
@@ -2021,11 +2055,10 @@ impl<'e, 'a> Interp<'e, 'a> {
                     .env
                     .implements(def, &DefId("std.prelude::Capability".to_string())) =>
             {
-                let name = ty::short_name(def);
-                if name == "Net" && !allow_net {
+                if def.0 == NET && !allow_net {
                     return None;
                 }
-                Some(Value::Cap(Rc::from(name.as_str())))
+                Some(Value::Cap(Rc::from(def.0.as_str())))
             }
             _ => None,
         }

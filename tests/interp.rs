@@ -245,3 +245,16 @@ fn loop_invariants_are_checked_at_runtime() {
         "loop invariant `j < 5` does not hold on entry"
     );
 }
+
+#[test]
+fn clock_and_random_fakes_are_deterministic() {
+    let src = "use std.sys.Clock\nuse std.sys.Random\n\nfn elapsed(clock: Clock) -> Int\ndo\n    let start = clock.now()\n    clock.now() - start\nend elapsed\n\ntest \"clock\"(clock: Clock) do\n    assert clock.now() == 1_704_067_200_001\n    assert elapsed(clock) == 1\nend test\n\ntest \"random\"(random: Random) do\n    let a = random.int(low: 0, high: 10)\n    let b = random.int(low: 0, high: 10)\n    assert a >= 0 and a < 10 and b >= 0 and b < 10\nend test\n\ntest \"bad range\"(random: Random) do\n    let x = random.int(low: 5, high: 5)\nend test\n";
+    let results = run(src, false);
+    assert_eq!(results[0].1, "ok");
+    assert_eq!(results[1].1, "ok");
+    assert_eq!(
+        results[2].1,
+        "`int` requires `low < high`, which this call violates"
+    );
+    assert_eq!(run(src, false), results, "same results every run");
+}
