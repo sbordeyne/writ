@@ -66,11 +66,32 @@ pub fn check(files: Vec<SourceFile>) -> Vec<FileReport> {
     analyze(files, None).0
 }
 
-/// The result of one `test` block.
+pub use crate::interp::PropertyOptions;
+
+/// What `writ test` runs.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TestOptions {
+    pub allow_net: bool,
+    /// Also test every public function with generated inputs.
+    pub properties: Option<PropertyOptions>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestKind {
+    /// A `test` block.
+    Test,
+    /// A public function called with generated inputs.
+    Property,
+}
+
+/// The result of one `test` block or one property.
 pub struct TestResult {
-    /// Path of the file that declares the test.
+    /// Path of the file that declares the test or function.
     pub path: String,
     pub name: String,
+    pub kind: TestKind,
+    /// Inputs tried, for a property.
+    pub cases: usize,
     pub outcome: TestOutcome,
 }
 
@@ -92,13 +113,27 @@ pub fn run_tests(
     files: Vec<SourceFile>,
     allow_net: bool,
 ) -> (Vec<FileReport>, Option<Vec<TestResult>>) {
-    analyze(files, Some(allow_net))
+    run_tests_with(
+        files,
+        TestOptions {
+            allow_net,
+            properties: None,
+        },
+    )
+}
+
+/// Like `run_tests`, with every option.
+pub fn run_tests_with(
+    files: Vec<SourceFile>,
+    options: TestOptions,
+) -> (Vec<FileReport>, Option<Vec<TestResult>>) {
+    analyze(files, Some(options))
 }
 
 /// Parses, resolves and type checks; runs the tests when `tests` is given.
 fn analyze(
     files: Vec<SourceFile>,
-    tests: Option<bool>,
+    tests: Option<TestOptions>,
 ) -> (Vec<FileReport>, Option<Vec<TestResult>>) {
     let user_count = files.len();
     let all: Vec<SourceFile> = files.into_iter().chain(std_sources()).collect();
@@ -133,7 +168,7 @@ fn analyze(
             && !errors(&typed[i].diagnostics)
     });
     let results = match tests {
-        Some(allow_net) if user_ok => {
+        Some(options) if user_ok => {
             let env = crate::types::env::Env::build(&type_inputs);
             let modules: Vec<usize> = (0..user_count).collect();
             // Deep recursion in a test must hit the interpreter's depth limit, not the stack.
@@ -141,7 +176,13 @@ fn analyze(
                 std::thread::Builder::new()
                     .stack_size(1 << 29)
                     .spawn_scoped(scope, || {
-                        crate::interp::run_tests(&env, &modules, allow_net)
+                        let tests = crate::interp::run_tests(&env, &modules, options.allow_net);
+                        let props = options.properties.map(|p| {
+                            crate::interp::run_properties(&env, &modules, p, options.allow_net)
+                        });
+                        let tagged = tests.into_iter().map(|t| (TestKind::Test, t));
+                        let props = props.into_iter().flatten().map(|t| (TestKind::Property, t));
+                        tagged.chain(props).collect::<Vec<_>>()
                     })
                     .expect("the test thread starts")
                     .join()
@@ -150,9 +191,11 @@ fn analyze(
             Some(
                 outcomes
                     .into_iter()
-                    .map(|o| TestResult {
+                    .map(|(kind, o)| TestResult {
                         path: all[o.module].path.clone(),
                         name: o.name,
+                        kind,
+                        cases: o.cases,
                         outcome: match o.result {
                             crate::interp::Outcome::Passed => TestOutcome::Passed,
                             crate::interp::Outcome::Skipped(why) => TestOutcome::Skipped(why),

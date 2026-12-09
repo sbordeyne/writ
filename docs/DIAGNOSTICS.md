@@ -151,3 +151,19 @@ when a contract is broken; the message names the promise and the place:
 | more than 10 million steps, or more than 2,000 nested calls | where it stopped |
 
 Tests receive fake capabilities; a test that needs `Net` is skipped unless `--allow-net` is given.
+
+### Properties
+
+`writ test --properties [--cases N] [--seed N]` also calls every `pub fn` with generated inputs. Inputs
+that break a parameter refinement or a `requires` are discarded, and generation aims at the constants in
+those refinements and `requires` (boundaries such as `0`, `1`, `65_536`). A valid input must never make the
+call fail: the function's `ensures` and result refinement, its callees' `requires`, `assert` and `unwrap`
+must all hold. A failing input is shrunk (towards `0`, `""`, `[]`) before it is reported:
+
+```text
+property `abs_diff` ... FAILED
+    main.writ:1:34: the result must satisfy `>= 0`, but it is -1 (with a: 0, b: 1)
+```
+
+Generic functions, and functions taking an interface, a function or an opaque `extern` type, are skipped
+with the reason. The same seed reproduces the same run.

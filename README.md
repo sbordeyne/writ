@@ -40,6 +40,7 @@ writ parse  file.writ [--json]          # AST as JSON (+ diagnostics and name re
 writ holes  file.writ [--json]          # typed holes, their expected types and the locals that fit
 writ caps   file.writ [--json]          # capabilities (effects) each function receives
 writ test   file.writ|dir [--allow-net] # run the tests; contracts are checked at runtime
+writ test   dir --properties            # also call every pub fn with generated valid inputs
 writ tokens file.writ [--json]          # token stream
 writ fmt    file.writ [--check|--write] # canonical form
 writ fix    file.writ [--write]         # apply every machine-applicable fix
@@ -131,7 +132,7 @@ arguments in `check(from, to)`.
 
 This is the front end only. Next, roughly in this order:
 
-1. Property-based test generation from refinements and `requires` (M4).
+1. Static verification of contracts with an SMT solver (M5).
 3. Contract and refinement verification: SMT for `requires`, `ensures`, `where` and `invariant`, with
    fallback to runtime checks and generated property tests.
 4. Content-addressed definitions (an AST hash per declaration) and the semantic diff for human review.

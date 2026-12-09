@@ -23,6 +23,16 @@ pub struct TestOutcome {
     pub module: usize,
     pub name: String,
     pub result: Outcome,
+    /// Inputs tried, for a property; 0 for a test.
+    pub cases: usize,
+}
+
+/// Options for property-based testing (`writ test --properties`).
+#[derive(Clone, Copy, Debug)]
+pub struct PropertyOptions {
+    /// Valid inputs to try per function.
+    pub cases: usize,
+    pub seed: u64,
 }
 
 pub enum Outcome {
@@ -201,6 +211,7 @@ pub(crate) fn run_tests(env: &Env, modules: &[usize], allow_net: bool) -> Vec<Te
                     module: m,
                     name: t.name.clone(),
                     result,
+                    cases: 0,
                 });
             }
         }
@@ -1563,6 +1574,472 @@ fn find_olds<'a>(env: &Env, m: usize, e: &'a Expr, out: &mut Vec<&'a Expr>) {
                 .iter()
                 .for_each(|fi| find_olds(env, m, &fi.value, out));
         }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------- property-based testing
+
+/// Calls every public function of `modules` with generated inputs that satisfy
+/// its parameter refinements and `requires`, and reports the first input (after
+/// shrinking) for which the call breaks a contract: its own `ensures` or result
+/// refinement, a callee's `requires`, an `assert`, an `unwrap`...
+pub(crate) fn run_properties(
+    env: &Env,
+    modules: &[usize],
+    opts: PropertyOptions,
+    allow_net: bool,
+) -> Vec<TestOutcome> {
+    let mut interp = Interp {
+        env,
+        fuel: FUEL,
+        depth: 0,
+        methods: HashMap::new(),
+        consts: HashMap::new(),
+    };
+    interp.index_methods();
+    let mut rng = Rng(opts.seed | 1);
+    let mut out = Vec::new();
+    for &m in modules {
+        for decl in &env.modules[m].ast.decls {
+            if let DeclKind::Fn(f) = &decl.kind
+                && decl.public
+            {
+                let (result, cases) = interp.property(m, f, opts.cases, allow_net, &mut rng);
+                out.push(TestOutcome {
+                    module: m,
+                    name: f.sig.name.name.clone(),
+                    result,
+                    cases,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Deterministic xorshift generator, so a failing input can be reproduced with `--seed`.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        if n == 0 { 0 } else { self.next() % n }
+    }
+
+    fn int(&mut self, lo: i128, hi: i128) -> i128 {
+        lo + self.below((hi - lo + 1) as u64) as i128
+    }
+}
+
+const MAX_SHRINKS: usize = 200;
+
+impl<'e, 'a> Interp<'e, 'a> {
+    fn property(
+        &mut self,
+        m: usize,
+        f: &'a FnDecl,
+        cases: usize,
+        allow_net: bool,
+        rng: &mut Rng,
+    ) -> (Outcome, usize) {
+        if !f.sig.generics.is_empty() {
+            return (
+                Outcome::Skipped("generic functions are not generated yet".to_string()),
+                0,
+            );
+        }
+        let params: Vec<(&'a Ident, &'a Type, Ty)> = f
+            .sig
+            .params
+            .iter()
+            .filter_map(|p| match p {
+                Param::Named { name, ty, .. } => Some((name, ty, self.env.lower(m, ty))),
+                _ => None,
+            })
+            .collect();
+        let mut hints = Vec::new();
+        for (_, ty, _) in &params {
+            type_ints(ty, &mut hints);
+        }
+        for r in &f.sig.requires {
+            expr_ints(r, &mut hints);
+        }
+        let mut valid = 0;
+        let mut tries = 0;
+        while valid < cases && tries < cases * 50 {
+            tries += 1;
+            let mut args = Vec::new();
+            for (_, _, t) in &params {
+                match self.generate(t, &hints, rng, 0, allow_net) {
+                    Some(v) => args.push(v),
+                    None => {
+                        let why = format!("cannot generate a `{t}`");
+                        return (Outcome::Skipped(why), 0);
+                    }
+                }
+            }
+            if !self.valid_input(m, f, &params, &args) {
+                continue;
+            }
+            valid += 1;
+            if let Some(failure) = self.try_call(m, f, &params, &args) {
+                let (args, failure) = self.shrink(m, f, &params, args, failure);
+                let shown: Vec<String> = params
+                    .iter()
+                    .zip(&args)
+                    .map(|((n, _, _), v)| format!("{}: {}", n.name, show(v)))
+                    .collect();
+                let message = format!("{} (with {})", failure.message, shown.join(", "));
+                return (
+                    Outcome::Failed {
+                        message,
+                        module: failure.module,
+                        span: failure.span,
+                    },
+                    valid,
+                );
+            }
+        }
+        if valid == 0 {
+            let why = format!("no generated input satisfied the preconditions in {tries} tries");
+            return (Outcome::Skipped(why), 0);
+        }
+        (Outcome::Passed, valid)
+    }
+
+    /// True if `args` satisfy the parameter refinements and `requires`.
+    fn valid_input(
+        &mut self,
+        m: usize,
+        f: &'a FnDecl,
+        params: &[(&'a Ident, &'a Type, Ty)],
+        args: &[Value<'a>],
+    ) -> bool {
+        self.fuel = FUEL;
+        self.depth = 0;
+        let mut frame = Frame {
+            module: m,
+            ..Frame::default()
+        };
+        for ((name, ty, _), v) in params.iter().zip(args) {
+            if self.refinement_of(&mut frame, ty, v, &name.name).is_err() {
+                return false;
+            }
+            frame
+                .locals
+                .insert(format!("local:{}", name.span.lo), v.clone());
+        }
+        f.sig
+            .requires
+            .iter()
+            .all(|r| matches!(self.truth(&mut frame, r), Ok(true)))
+    }
+
+    fn try_call(
+        &mut self,
+        m: usize,
+        f: &'a FnDecl,
+        params: &[(&'a Ident, &'a Type, Ty)],
+        args: &[Value<'a>],
+    ) -> Option<Failure> {
+        self.fuel = FUEL;
+        self.depth = 0;
+        let callable = Callable {
+            module: m,
+            sig: &f.sig,
+            body: Some(&f.body),
+            owner: String::new(),
+        };
+        let labelled = params
+            .iter()
+            .zip(args)
+            .map(|((n, _, _), v)| (Some(n.name.as_str()), v.clone()))
+            .collect();
+        match self.invoke(&callable, None, labelled, f.sig.name.span, m) {
+            Err(Flow::Fail(failure)) => Some(failure),
+            _ => None,
+        }
+    }
+
+    /// Simplifies a failing input while it stays valid and still fails.
+    fn shrink(
+        &mut self,
+        m: usize,
+        f: &'a FnDecl,
+        params: &[(&'a Ident, &'a Type, Ty)],
+        mut args: Vec<Value<'a>>,
+        mut failure: Failure,
+    ) -> (Vec<Value<'a>>, Failure) {
+        let mut steps = 0;
+        'outer: while steps < MAX_SHRINKS {
+            for i in 0..args.len() {
+                for candidate in simpler(&args[i]) {
+                    steps += 1;
+                    let mut next = args.clone();
+                    next[i] = candidate;
+                    if !self.valid_input(m, f, params, &next) {
+                        continue;
+                    }
+                    if let Some(fl) = self.try_call(m, f, params, &next) {
+                        args = next;
+                        failure = fl;
+                        continue 'outer;
+                    }
+                }
+            }
+            break;
+        }
+        (args, failure)
+    }
+
+    fn generate(
+        &self,
+        t: &Ty,
+        hints: &[i128],
+        rng: &mut Rng,
+        depth: usize,
+        allow_net: bool,
+    ) -> Option<Value<'a>> {
+        let Ty::Named(def, args) = t else {
+            return None;
+        };
+        let v = match def.0.as_str() {
+            ty::INT => {
+                let n = match (rng.below(3), hints.is_empty()) {
+                    (0, false) => hints[rng.below(hints.len() as u64) as usize] + rng.int(-1, 1),
+                    (1, _) => rng.int(-3, 3),
+                    _ => rng.int(-100, 100),
+                };
+                Value::Int(n)
+            }
+            ty::FLOAT => Value::Float(rng.int(-1000, 1000) as f64 / 10.0),
+            ty::BOOL => Value::Bool(rng.below(2) == 0),
+            ty::STRING => {
+                const CHARS: &[u8] = b"ab z09-";
+                let len = rng.below(6) as usize;
+                let text: String = (0..len)
+                    .map(|_| CHARS[rng.below(CHARS.len() as u64) as usize] as char)
+                    .collect();
+                Value::Str(Rc::from(text.as_str()))
+            }
+            ty::LIST => {
+                let len = if depth > 3 { 0 } else { rng.below(6) as usize };
+                let mut items = Vec::with_capacity(len);
+                for _ in 0..len {
+                    items.push(self.generate(args.first()?, hints, rng, depth + 1, allow_net)?);
+                }
+                Value::List(Rc::new(items))
+            }
+            "std.collections::Map" => {
+                let len = if depth > 3 { 0 } else { rng.below(4) as usize };
+                let mut entries: Vec<(Value, Value)> = Vec::new();
+                for _ in 0..len {
+                    let k = self.generate(args.first()?, hints, rng, depth + 1, allow_net)?;
+                    let v = self.generate(args.get(1)?, hints, rng, depth + 1, allow_net)?;
+                    entries.retain(|(k2, _)| *k2 != k);
+                    entries.push((k, v));
+                }
+                Value::Map(Rc::new(entries))
+            }
+            _ => return self.generate_item(def, args, hints, rng, depth, allow_net),
+        };
+        Some(v)
+    }
+
+    fn generate_item(
+        &self,
+        def: &DefId,
+        args: &[Ty],
+        hints: &[i128],
+        rng: &mut Rng,
+        depth: usize,
+        allow_net: bool,
+    ) -> Option<Value<'a>> {
+        let map = self.env.subst_for(def, args);
+        match self.env.items.get(def)? {
+            Item::Record { .. } => {
+                let mut fields = Vec::new();
+                for (name, t) in self.env.fields(def)? {
+                    fields.push((
+                        name,
+                        self.generate(&t.subst(&map), hints, rng, depth + 1, allow_net)?,
+                    ));
+                }
+                Some(data(&def.0, &def.0, fields))
+            }
+            Item::Enum { module, decl } => {
+                let candidates: Vec<usize> = if depth > 3 {
+                    let plain: Vec<usize> = (0..decl.variants.len())
+                        .filter(|&i| matches!(decl.variants[i].payload, VariantPayload::Unit))
+                        .collect();
+                    if plain.is_empty() {
+                        (0..decl.variants.len()).collect()
+                    } else {
+                        plain
+                    }
+                } else {
+                    (0..decl.variants.len()).collect()
+                };
+                let index = *candidates.get(rng.below(candidates.len() as u64) as usize)?;
+                let v = &decl.variants[index];
+                let id = format!("{}::{}", def.0, v.name.name);
+                let fields = match &v.payload {
+                    VariantPayload::Unit => Vec::new(),
+                    VariantPayload::Positional(t) => {
+                        let t = self.env.lower(*module, t).subst(&map);
+                        vec![(
+                            "0".to_string(),
+                            self.generate(&t, hints, rng, depth + 1, allow_net)?,
+                        )]
+                    }
+                    VariantPayload::Fields(_) => {
+                        let mut out = Vec::new();
+                        for (name, t) in self.env.fields(&DefId(id.clone()))? {
+                            out.push((
+                                name,
+                                self.generate(&t.subst(&map), hints, rng, depth + 1, allow_net)?,
+                            ));
+                        }
+                        out
+                    }
+                };
+                Some(data(&id, &def.0, fields))
+            }
+            Item::Extern { .. }
+                if self
+                    .env
+                    .implements(def, &DefId("std.prelude::Capability".to_string())) =>
+            {
+                let name = ty::short_name(def);
+                if name == "Net" && !allow_net {
+                    return None;
+                }
+                Some(Value::Cap(Rc::from(name.as_str())))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Candidate simplifications of a value, simplest first.
+fn simpler<'a>(v: &Value<'a>) -> Vec<Value<'a>> {
+    match v {
+        Value::Int(n) if *n != 0 => {
+            let mut out = vec![Value::Int(0), Value::Int(n / 2), Value::Int(n - n.signum())];
+            out.dedup();
+            out.retain(|c| c != v);
+            out
+        }
+        Value::Big(_) => vec![Value::Int(0)],
+        Value::Bool(true) => vec![Value::Bool(false)],
+        Value::Str(s) if !s.is_empty() => {
+            let shorter: String = s.chars().take(s.chars().count() - 1).collect();
+            vec![
+                Value::Str(Rc::from("")),
+                Value::Str(Rc::from(shorter.as_str())),
+            ]
+        }
+        Value::List(xs) if !xs.is_empty() => {
+            let mut out = vec![Value::List(Rc::new(Vec::new()))];
+            out.push(Value::List(Rc::new(xs[1..].to_vec())));
+            out.push(Value::List(Rc::new(xs[..xs.len() - 1].to_vec())));
+            for (i, x) in xs.iter().enumerate() {
+                for smaller in simpler(x) {
+                    let mut ys = (**xs).clone();
+                    ys[i] = smaller;
+                    out.push(Value::List(Rc::new(ys)));
+                }
+            }
+            out
+        }
+        Value::Data {
+            ctor,
+            owner,
+            fields,
+        } if !fields.is_empty() => {
+            let mut out = Vec::new();
+            for (i, (_, x)) in fields.iter().enumerate() {
+                for smaller in simpler(x) {
+                    let mut fs = (**fields).clone();
+                    fs[i].1 = smaller;
+                    out.push(Value::Data {
+                        ctor: ctor.clone(),
+                        owner: owner.clone(),
+                        fields: Rc::new(fs),
+                    });
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// A value as Writ source, for counterexamples.
+fn show(v: &Value) -> String {
+    match v {
+        Value::Str(s) => crate::token::quote(s),
+        Value::List(xs) => format!("[{}]", xs.iter().map(show).collect::<Vec<_>>().join(", ")),
+        other => other.to_string(),
+    }
+}
+
+/// Integer constants in a type's refinements, to aim generation at boundaries.
+fn type_ints(t: &Type, out: &mut Vec<i128>) {
+    match &t.kind {
+        TypeKind::Refined { base, refinement } => {
+            type_ints(base, out);
+            refinement_ints(refinement, out);
+        }
+        TypeKind::Named { args, .. } => args.iter().for_each(|a| type_ints(a, out)),
+        TypeKind::Fn { .. } | TypeKind::Error => {}
+    }
+}
+
+fn refinement_ints(r: &Refinement, out: &mut Vec<i128>) {
+    match &r.kind {
+        RefinementKind::Compare { value, .. } => expr_ints(value, out),
+        RefinementKind::Range { lo, hi } => {
+            expr_ints(lo, out);
+            expr_ints(hi, out);
+        }
+        RefinementKind::Predicate { args, .. } => {
+            args.iter().for_each(|a| expr_ints(&a.value, out))
+        }
+        RefinementKind::Not(inner) => refinement_ints(inner, out),
+        RefinementKind::All(items) | RefinementKind::Any(items) => {
+            items.iter().for_each(|i| refinement_ints(i, out))
+        }
+    }
+}
+
+fn expr_ints(e: &Expr, out: &mut Vec<i128>) {
+    match &e.kind {
+        ExprKind::Lit(Lit::Int(t)) => {
+            if let Some(n) = parse_int(t) {
+                out.push(n);
+            }
+        }
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => {
+            let mut inner = Vec::new();
+            expr_ints(operand, &mut inner);
+            out.extend(inner.into_iter().map(|n| -n));
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            expr_ints(lhs, out);
+            expr_ints(rhs, out);
+        }
+        ExprKind::Call { args, .. } => args.iter().for_each(|a| expr_ints(&a.value, out)),
         _ => {}
     }
 }

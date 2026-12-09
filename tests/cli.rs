@@ -224,3 +224,15 @@ fn test_command_reports_failures() {
     assert_eq!(json["failed"], 1);
     assert_eq!(json["tests"][1]["at"]["line"], 6);
 }
+
+#[test]
+fn test_command_runs_properties() {
+    let out = writ(&["test", "examples", "--properties", "--cases", "20"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("property `gcd` ... ok (20 cases)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("property `map` ... skipped: generic functions are not generated yet"));
+}

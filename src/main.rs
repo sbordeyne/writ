@@ -7,8 +7,10 @@
 //! writ parse  <file|-> [--json]           print the AST (and, with --json, the resolution)
 //! writ holes  <file|-> [--json]           list typed holes with their expected types
 //! writ caps   <file|-> [--json]           list the capabilities (effects) of each function
-//! writ test   <file|dir> [--json] [--allow-net]
-//!                                          run the tests, checking contracts at runtime
+//! writ test   <file|dir> [--json] [--allow-net] [--properties [--cases N] [--seed N]]
+//!                                          run the tests, checking contracts at runtime;
+//!                                          --properties also calls every `pub fn` with
+//!                                          generated valid inputs
 //! writ tokens <file|-> [--json]           print the token stream
 //! writ fmt    <file|-> [--check|--write]  print the canonical form
 //! writ fix    <file|-> [--write]          apply every machine-applicable fix
@@ -43,6 +45,7 @@ fn main() -> ExitCode {
     }
     let flag = |name: &str| rest.iter().any(|a| a == name);
     let mut root: Option<&str> = None;
+    let (mut cases, mut seed) = (100usize, 0x5eed_u64);
     let mut files: Vec<&String> = Vec::new();
     let mut args = rest.iter();
     while let Some(arg) = args.next() {
@@ -52,6 +55,16 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             root = Some(dir);
+        } else if arg == "--cases" || arg == "--seed" {
+            let Some(n) = args.next().and_then(|n| n.parse::<u64>().ok()) else {
+                eprintln!("`{arg}` needs a number\n{USAGE}");
+                return ExitCode::from(2);
+            };
+            if arg == "--cases" {
+                cases = n as usize;
+            } else {
+                seed = n;
+            }
         } else if !arg.starts_with("--") {
             files.push(arg);
         }
@@ -67,7 +80,11 @@ fn main() -> ExitCode {
         return check_dir(path, json, deny);
     }
     if command == "test" {
-        return test_cmd(root, path, json, flag("--allow-net"));
+        let options = program::TestOptions {
+            allow_net: flag("--allow-net"),
+            properties: flag("--properties").then_some(program::PropertyOptions { cases, seed }),
+        };
+        return test_cmd(root, path, json, options);
     }
     let src = match read_source(path) {
         Ok(src) => src,
@@ -284,7 +301,7 @@ fn test_files(root: Option<&str>, path: &str) -> std::io::Result<Vec<SourceFile>
 }
 
 /// Runs the tests and prints one line per test, then a summary.
-fn test_cmd(root: Option<&str>, path: &str, json: bool, allow_net: bool) -> ExitCode {
+fn test_cmd(root: Option<&str>, path: &str, json: bool, options: program::TestOptions) -> ExitCode {
     let files = match test_files(root, path) {
         Ok(files) => files,
         Err(e) => {
@@ -293,7 +310,7 @@ fn test_cmd(root: Option<&str>, path: &str, json: bool, allow_net: bool) -> Exit
         }
     };
     let only = (root.is_some() && !Path::new(path).is_dir()).then(|| path.to_string());
-    let (reports, results) = program::run_tests(files, allow_net);
+    let (reports, results) = program::run_tests_with(files, options);
     let Some(results) = results else {
         for r in reports.iter().filter(|r| !r.is_std && !r.is_ok()) {
             print_diagnostics(&r.path, &r.src, &r.diagnostics, r.truncated);
@@ -313,7 +330,7 @@ fn test_cmd(root: Option<&str>, path: &str, json: bool, allow_net: bool) -> Exit
                 passed += 1;
                 rows.push(json!({ "file": r.path, "name": r.name, "outcome": "passed" }));
                 if !json {
-                    println!("test {} ... ok", writ::token::quote(&r.name));
+                    println!("{} ... ok{}", label(r), cases(r));
                 }
             }
             TestOutcome::Skipped(why) => {
@@ -322,7 +339,7 @@ fn test_cmd(root: Option<&str>, path: &str, json: bool, allow_net: bool) -> Exit
                     json!({ "file": r.path, "name": r.name, "outcome": "skipped", "message": why }),
                 );
                 if !json {
-                    println!("test {} ... skipped: {why}", writ::token::quote(&r.name));
+                    println!("{} ... skipped: {why}", label(r));
                 }
             }
             TestOutcome::Failed {
@@ -338,7 +355,7 @@ fn test_cmd(root: Option<&str>, path: &str, json: bool, allow_net: bool) -> Exit
                     "at": { "file": path, "line": pos.line, "col": pos.col, "bytes": [span.lo, span.hi] },
                 }));
                 if !json {
-                    println!("test {} ... FAILED", writ::token::quote(&r.name));
+                    println!("{} ... FAILED", label(r));
                     println!("    {path}:{}:{}: {message}", pos.line, pos.col);
                 }
             }
@@ -356,6 +373,21 @@ fn test_cmd(root: Option<&str>, path: &str, json: bool, allow_net: bool) -> Exit
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// `test "name"` or `property `name``.
+fn label(r: &program::TestResult) -> String {
+    match r.kind {
+        program::TestKind::Test => format!("test {}", writ::token::quote(&r.name)),
+        program::TestKind::Property => format!("property `{}`", r.name),
+    }
+}
+
+fn cases(r: &program::TestResult) -> String {
+    match r.kind {
+        program::TestKind::Property => format!(" ({} cases)", r.cases),
+        program::TestKind::Test => String::new(),
     }
 }
 

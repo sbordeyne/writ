@@ -156,3 +156,79 @@ fn integers_have_arbitrary_precision() {
     let src = "fn factorial(n: Int where >= 0) -> Int where >= 1\ndo\n    if n == 0 then 1 else n * factorial(n - 1) end if\nend factorial\n\ntest \"big\" do\n    let f = factorial(40)\n    assert f.to_string() == \"815915283247897734345611269596115894272000000000\"\n    assert f / factorial(39) == 40\n    assert f > 170_141_183_460_469_231_731_687_303_715_884_105_727\n    assert -f < 0\n    assert \"-99999999999999999999999999999999999999999\".to_int() == Ok(-99_999_999_999_999_999_999_999_999_999_999_999_999_999)\n    assert f - f + 1 == 1\nend test\n";
     assert_eq!(run(src, false), vec![("big".to_string(), "ok".to_string())]);
 }
+
+fn properties(src: &str, seed: u64) -> Vec<(String, String)> {
+    use writ::program::{PropertyOptions, TestKind, TestOptions, run_tests_with};
+    let file = SourceFile {
+        module: "main".to_string(),
+        path: "main.writ".to_string(),
+        src: src.to_string(),
+    };
+    let options = TestOptions {
+        allow_net: false,
+        properties: Some(PropertyOptions { cases: 100, seed }),
+    };
+    let (_, results) = run_tests_with(vec![file], options);
+    results
+        .expect("no errors")
+        .into_iter()
+        .filter(|r| r.kind == TestKind::Property)
+        .map(|r| {
+            let outcome = match r.outcome {
+                TestOutcome::Passed => format!("ok {}", r.cases),
+                TestOutcome::Skipped(why) => format!("skipped: {why}"),
+                TestOutcome::Failed { message, .. } => message,
+            };
+            (r.name, outcome)
+        })
+        .collect()
+}
+
+const PROPS: &str = "pub fn abs_diff(a: Int, b: Int) -> Int where >= 0\n    intent \"Distance between two integers.\"\ndo\n    a - b\nend abs_diff\n\npub fn safe_div(a: Int, b: Int) -> Int\n    requires b != 0\n    intent \"Division, never by zero.\"\ndo\n    a / b\nend safe_div\n\npub fn inc(n: Int) -> Int\n    ensures result > n\n    intent \"The next integer, supposedly.\"\ndo\n    n\nend inc\n\npub fn head(items: List<Int>) -> Int\n    intent \"The first item.\"\ndo\n    items.at(0)\nend head\n\npub fn ident<T>(x: T) -> T\n    intent \"Identity.\"\ndo\n    x\nend ident\n\nrecord Point\n    x: Int where >= 0\n    y: Int\nend Point\n\npub fn norm(p: Point) -> Int where >= 0\n    intent \"Manhattan norm.\"\ndo\n    p.x + p.y\nend norm\n";
+
+#[test]
+fn properties_find_and_shrink_counterexamples() {
+    let results = properties(PROPS, 7);
+    let get = |name: &str| {
+        results
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, o)| o.clone())
+            .unwrap()
+    };
+    assert_eq!(
+        get("abs_diff"),
+        "the result must satisfy `>= 0`, but it is -1 (with a: 0, b: 1)"
+    );
+    assert_eq!(get("safe_div"), "ok 100");
+    assert_eq!(
+        get("inc"),
+        "`inc` promises `result > n`, but the result is 0 (with n: 0)"
+    );
+    assert_eq!(
+        get("head"),
+        "`at` requires `index >= 0 and index < self.len()`, which this call violates (with items: [])"
+    );
+    assert_eq!(
+        get("ident"),
+        "skipped: generic functions are not generated yet"
+    );
+    assert_eq!(
+        get("norm"),
+        "the result must satisfy `>= 0`, but it is -1 (with p: Point { x: 0, y: -1 })"
+    );
+    assert_eq!(
+        properties(PROPS, 7),
+        results,
+        "a seed reproduces the same run"
+    );
+}
+
+#[test]
+fn properties_skip_functions_without_valid_inputs() {
+    let src = "pub fn never(n: Int) -> Int\n    requires n > n\n    intent \"Unreachable.\"\ndo\n    n\nend never\n";
+    assert_eq!(
+        properties(src, 1)[0].1,
+        "skipped: no generated input satisfied the preconditions in 5000 tries"
+    );
+}
