@@ -117,7 +117,7 @@ arguments in `check(from, to)`.
 | `src/suggest.rs` | Edit distance for "did you mean" fixes. |
 | `src/main.rs` | CLI. |
 | `std/` | Standard library stubs, written in Writ and compiled into the binary. |
-| `tests/` | 158 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
+| `tests/` | 166 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
 
 ## Implementation notes
 
@@ -142,8 +142,8 @@ arguments in `check(from, to)`.
 
 This is the front end only. Next, roughly in this order:
 
-1. More of static verification (M5): `Float`, and contracts that mention capabilities.
+1. More of static verification (M5): contracts that mention capabilities.
 2. More of the agent API (M6): incremental, per-definition checking, and more LSP features.
 3. Confirming the `Fs`, `Db` and `Net` APIs (`docs/design/io-capabilities.md`), then real implementations.
-4. Content-addressed definitions (an AST hash per declaration) and the semantic diff for human review.
+4. More of the review layer (M7): hashes stored per definition, and `writ diff` against a git revision.
 5. Code generation, likely through Cranelift for fast debug builds and LLVM for release builds.

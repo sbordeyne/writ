@@ -229,7 +229,8 @@ The types come from the type checker. The body is executed symbolically:
 * A generic function is proved for every type: its type parameters are uninterpreted sorts (`P_T`), and a
   call instantiates the callee's contract. Function values are SMT arrays; a lambda whose body is one
   expression without calls is an SMT `lambda`.
-* Not yet: `Float`, capabilities, and lambdas whose body has statements or calls.
+* `Float` is an IEEE 754 double (`Float64`), with the runtime's rounding, infinities and `NaN`.
+* Not yet: capabilities, `%` on floats, and lambdas whose body has statements or calls.
 
 ```mermaid
 flowchart LR

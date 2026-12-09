@@ -14,7 +14,7 @@
   * a CLI.
 
   It is about 10,000 lines of Rust. The only dependencies are `serde` and `serde_json`.
-* **State:** after Iteration 10, 162 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 11, 170 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and both examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
@@ -23,8 +23,10 @@
   `break` and `continue`), calls, methods, `?` and `var` parameters, caches results, and drops runtime
   checks of proved obligations (listing them per obligation). Generic functions and lambdas are verified
   too, and every contract of the examples is proved. M6 has `writ query` (type at a position, references,
-  callers, match sites) and `writ lsp`. The standard library has `Fs`, `Db.Table` and `Net` APIs with
-  in-memory test fakes.
+  callers, match sites) and `writ lsp`. M7 has started: a content hash per declaration (`writ hash`) and
+  `writ diff`, which reports changes by aspect (signature, contract, capabilities, intent, body). The
+  standard library has `Fs`, `Db.Table` and `Net` APIs with in-memory test fakes. `Float` is verified as
+  IEEE 754.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
   default, record it as *Provisional* in `docs/DECISIONS.md`, and report at the end of the iteration (§7).
@@ -308,6 +310,7 @@ keep going. Simon will confirm or overturn them in batches.
 | Q9 | Explicit generic instantiation in expressions? | No: annotate the binding (D058). |
 | Q10 | Should `match` arms on enums from another module need qualification? | No (D027, approximated until types narrow it). |
 | Q11–Q16 | `Fs`, `Db` and `Net` APIs | Recommended defaults applied, awaiting confirmation (D081, `docs/design/io-capabilities.md`). |
+| Q17 | Should tests that take `Net` run by default now that its fake only answers stubs? | Open. D055 (Adopted) still requires `--allow-net`; recommended: run them, and drop the flag. |
 
 ## 7. Working agreement
 
