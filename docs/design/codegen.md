@@ -1,7 +1,8 @@
 # Design: code generation and the memory model (M8)
 
-Status: **proposal**, for Simon's review before any dependency is added (Iteration 13). Questions are at
-the end.
+Status: **in progress.** Simon approved Cranelift first, with LLVM as an optional later backend chosen by
+`writ build --compiler cranelift|llvm` (Q22, D095). Iteration 15 built prototype steps 1, 2 and the core of
+4 (see [Where it stands](#where-it-stands)). Questions are at the end.
 
 ## Goals
 
@@ -21,9 +22,13 @@ flowchart LR
     check --> verify[writ verify: proved obligations]
     check --> ir[Writ IR: typed, monomorphised, explicit checks]
     verify -->|drop proved checks| ir
-    ir --> clif[Cranelift IR]
-    clif --> jit[JIT: writ run / writ test --compiled]
-    clif --> obj[object file + runtime: writ build]
+    ir --> clif[Cranelift]
+    ir -.later.-> llvm[LLVM]
+    clif --> obj[object file]
+    llvm -.-> obj
+    obj --> link[cc: link with runtime.c]
+    link --> exe[writ build: executable running main]
+    link --> tests[writ test --compiled: one process per test]
 ```
 
 The **Writ IR** sits between the AST and Cranelift. It is a small typed language where everything implicit
@@ -89,17 +94,46 @@ contract is a bug, not an outcome to handle (Q20).
 
 ## Prototype plan
 
-1. Writ IR for `Int`/`Bool` functions, `if`, `match` on literals, loops and calls; `Int` as `i64` with an
-   overflow trap for now.
-2. Cranelift JIT behind `writ test --compiled`. It runs the same tests as the interpreter and must agree on
-   every example.
+1. ✅ Writ IR for `Int`/`Bool` functions, `if`, `match` on literals, loops and calls; `Int` as `i64` with an
+   overflow failure for now (D097).
+2. ✅ `writ test --compiled`. It runs the same tests as the interpreter and must agree: a differential fuzzer
+   checks it. Built ahead of time and run one process per test, rather than in a JIT: it tests the same
+   path as `writ build`, and needs no `cranelift-jit`.
 3. Records, enums and `String` with reference counting, plus the runtime library (allocation, counts,
    strings, lists).
-4. `writ build`: object files, linked with the runtime into an executable, with `main` and real capabilities.
+4. ◐ `writ build`: object files, linked with the runtime into an executable running `main`. Real
+   capabilities come with step 3 (they need strings).
+5. LLVM behind `--compiler llvm`, compiling the same Writ IR.
 
-Dependencies: `cranelift-codegen`, `cranelift-frontend`, `cranelift-module`, `cranelift-jit` and
-`cranelift-native`. These are the first large ones, and need a line in `docs/DECISIONS.md` each, once Simon
-approves.
+Dependencies: `cranelift-codegen`, `cranelift-frontend`, `cranelift-module`, `cranelift-object` and
+`cranelift-native` (D095).
+
+## Where it stands
+
+```mermaid
+flowchart LR
+    ast[checked AST] --> lower[lower.rs: AST to Writ IR]
+    lower -->|construct not supported| e0600[E0600, or a skipped test]
+    lower --> ir[ir.rs: Writ IR]
+    ir --> clif[clif.rs: Cranelift]
+    clif --> o[program.o]
+    rt[runtime.c: messages, entry point] --> cc[cc]
+    o --> cc
+    cc --> exe[executable]
+```
+
+* **Compiled:** `Int`, `Float`, `Bool` and `Unit` code: contracts (`requires`, `ensures`, `old`),
+  refinements on parameters, results and `let`s (also through aliases and predicate functions),
+  `if`, `match` on literals with guards, `while`, `for` over `lo..hi`, `break`, `continue`, `return`,
+  constants and recursion (D098).
+* **Same behaviour as `writ test`:** every check the interpreter runs is compiled, in the same order, with
+  the same message and location. Floats print as the interpreter prints them; NaN fails `cannot compare`;
+  calls nested deeper than 2,000 fail. The only difference is `Int` overflow past 64 bits (D097).
+* **Proofs pay off:** `writ build --verified` and `writ test --compiled --verified` leave proved checks out.
+* **Speed:** a Collatz loop runs about 380 times faster compiled than interpreted (132 million iterations
+  in 0.25 s).
+* **Next:** step 3 (heap values with reference counting), then capabilities for `main` (with a `Console`,
+  see `standard-library.md` Q32), then LLVM.
 
 ## Questions
 
@@ -109,4 +143,4 @@ approves.
 | Q19 | Threads | **A.** None for now: non-atomic counts. **B.** Plan for them now: atomic counts, or per-thread heaps. | **A**: concurrency deserves its own design (structured, through capabilities). |
 | Q20 | A failed contract at runtime | **A.** Stop the program with the message and location. **B.** Turn it into an error value the caller can handle. | **A**: a contract failure is a bug; the reviewer reads the contracts, not error handling for them. |
 | Q21 | Generics | **A.** Monomorphise. **B.** One compiled body over boxed values. | **A**: matches the verifier; Cranelift keeps builds fast despite larger code. |
-| Q22 | Add Cranelift and start the prototype (steps 1–2)? | Yes / not yet | Yes, after this note is reviewed. |
+| Q22 | Add Cranelift and start the prototype (steps 1–2)? | Yes / not yet | **Answered (Simon):** yes, Cranelift first, LLVM later behind `--compiler` (D095). |

@@ -45,6 +45,8 @@ writ test   file.writ|dir               # run the tests; contracts are checked a
 writ test   dir --properties            # also call every pub fn with generated valid inputs
 writ verify file.writ [--smt]           # prove contracts with z3 (--smt prints the SMT-LIB); results are cached
 writ test   dir --verified              # prove first, then skip the runtime checks of proved contracts
+writ test   dir --compiled              # run the tests as native code (Int, Float and Bool code for now)
+writ build  file.writ [-o out]          # compile `main` into an executable (Cranelift; needs `cc` to link)
 writ query  file at --at 45:20 --json   # type, name and definition at a position
 writ query  dir refs|callers|matches --name Ledger.find   # uses, calls, or `match`es over an enum
 writ lsp                                # language server on stdio: diagnostics, hover, definition, references
@@ -115,11 +117,12 @@ arguments in `check(from, to)`.
 | `src/interp.rs` | Interpreter for `writ test`: runs tests and checks contracts, refinements and invariants at runtime. |
 | `src/verify.rs` | Static verification: contracts to SMT-LIB, solved by `z3`. |
 | `src/bigint.rs` | Arbitrary-precision integers for the interpreter. |
+| `src/codegen/` | Native code: `lower.rs` (AST to Writ IR), `ir.rs`, `clif.rs` (Cranelift), `runtime.c` (linked by `cc`), `run.rs` (`writ build`, `writ test --compiled`). |
 | `src/program.rs` | Loads the std stubs and the source files, then parses, resolves and type checks them together. |
 | `src/suggest.rs` | Edit distance for "did you mean" fixes. |
 | `src/main.rs` | CLI. |
 | `std/` | Standard library stubs, written in Writ and compiled into the binary. |
-| `tests/` | 176 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
+| `tests/` | 182 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
 
 ## Implementation notes
 
