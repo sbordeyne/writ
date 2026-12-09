@@ -215,8 +215,9 @@ pub(crate) struct Interp<'e, 'a> {
     /// Obligations proved statically (module, span of the clause, result type
     /// or call site): their runtime checks are skipped.
     proven: &'e HashSet<(usize, Span)>,
-    /// Runtime checks skipped because they were proved.
-    pub(crate) skipped: usize,
+    /// How many runtime checks were skipped because they were proved, by
+    /// obligation (module, span).
+    pub(crate) skipped: HashMap<(usize, Span), usize>,
     /// State of the capability fakes, reset for every test.
     clock: i128,
     random: Rng,
@@ -237,7 +238,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             methods: HashMap::new(),
             consts: HashMap::new(),
             proven,
-            skipped: 0,
+            skipped: HashMap::new(),
             clock: CLOCK_START,
             random: Rng(RANDOM_SEED),
             files: Default::default(),
@@ -261,7 +262,7 @@ impl<'e, 'a> Interp<'e, 'a> {
     fn proved(&mut self, module: usize, span: Span) -> bool {
         let proved = self.proven.contains(&(module, span));
         if proved {
-            self.skipped += 1;
+            *self.skipped.entry((module, span)).or_default() += 1;
         }
         proved
     }

@@ -94,6 +94,20 @@ pub struct TestRun {
     pub proved: usize,
     /// Runtime checks skipped because their obligation was proved.
     pub skipped_checks: usize,
+    /// The same checks, by obligation, in source order.
+    pub skipped: Vec<SkippedCheck>,
+}
+
+/// A proved obligation whose runtime check was skipped `count` times.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct SkippedCheck {
+    pub file: String,
+    pub line: usize,
+    pub col: usize,
+    pub bytes: [usize; 2],
+    /// The source of the clause, refinement or call checked.
+    pub text: String,
+    pub count: usize,
 }
 
 impl IntoIterator for TestRun {
@@ -304,10 +318,27 @@ fn analyze(
                     },
                 })
                 .collect();
+            let mut skipped: Vec<SkippedCheck> = skipped_checks
+                .into_iter()
+                .map(|((module, span), count)| {
+                    let file = &all[module];
+                    let pos = crate::span::LineIndex::new(&file.src).position(span.lo);
+                    SkippedCheck {
+                        file: file.path.clone(),
+                        line: pos.line,
+                        col: pos.col,
+                        bytes: [span.lo, span.hi],
+                        text: file.src.get(span.lo..span.hi).unwrap_or("").to_string(),
+                        count,
+                    }
+                })
+                .collect();
+            skipped.sort_by(|a, b| (&a.file, a.bytes).cmp(&(&b.file, b.bytes)));
             Some(TestRun {
                 results,
                 proved: proven.len(),
-                skipped_checks,
+                skipped_checks: skipped.iter().map(|s| s.count).sum(),
+                skipped,
             })
         }
         _ => None,

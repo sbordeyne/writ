@@ -142,6 +142,17 @@ fn proved_obligations_skip_their_runtime_checks() {
         "abs (2), half (1), quarter (2); bad_abs and careless are refuted"
     );
     assert_eq!(run.skipped_checks, 2, "abs's result refinement and ensures");
+    let texts: Vec<(&str, usize)> = run
+        .skipped
+        .iter()
+        .map(|c| (c.text.as_str(), c.count))
+        .collect();
+    assert_eq!(
+        texts,
+        [("Int where >= 0", 1), ("result == x or result == -x", 1)],
+        "each skipped check names its obligation"
+    );
+    assert_eq!(run.skipped[0].line, 1);
     assert!(matches!(run.results[0].outcome, TestOutcome::Passed));
     let TestOutcome::Failed { message, .. } = &run.results[1].outcome else {
         panic!("bad_abs's unproved refinement still runs");

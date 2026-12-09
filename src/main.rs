@@ -359,6 +359,7 @@ fn test_cmd(root: Option<&str>, path: &str, json: bool, options: program::TestOp
         return ExitCode::from(1);
     };
     let (proved, skipped_checks) = (results.proved, results.skipped_checks);
+    let by_obligation = results.skipped.clone();
     let results: Vec<_> = results
         .into_iter()
         .filter(|r| only.as_ref().is_none_or(|p| *p == r.path))
@@ -408,12 +409,24 @@ fn test_cmd(root: Option<&str>, path: &str, json: bool, options: program::TestOp
             json!({
                 "ok": failed == 0, "passed": passed, "failed": failed, "skipped": skipped,
                 "proved_obligations": proved, "skipped_checks": skipped_checks, "tests": rows,
+                "skipped_by_obligation": by_obligation,
             })
         );
     } else {
         println!("{passed} passed, {failed} failed, {skipped} skipped");
         if options.verified {
             println!("{proved} obligations proved; {skipped_checks} runtime checks skipped");
+            for s in &by_obligation {
+                let text: String = s.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let text = match text.char_indices().nth(60) {
+                    Some((i, _)) => format!("{}...", &text[..i]),
+                    None => text,
+                };
+                println!(
+                    "    {:>6}x  {}:{}:{}  `{text}`",
+                    s.count, s.file, s.line, s.col
+                );
+            }
         }
     }
     if failed > 0 {
