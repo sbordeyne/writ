@@ -210,10 +210,7 @@ fn properties_find_and_shrink_counterexamples() {
         get("head"),
         "`at` requires `index >= 0 and index < self.len()`, which this call violates (with items: [])"
     );
-    assert_eq!(
-        get("ident"),
-        "skipped: generic functions are not generated yet"
-    );
+    assert_eq!(get("ident"), "ok 100");
     assert_eq!(
         get("norm"),
         "the result must satisfy `>= 0`, but it is -1 (with p: Point { x: 0, y: -1 })"

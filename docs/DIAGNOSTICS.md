@@ -165,8 +165,10 @@ property `abs_diff` ... FAILED
     main.writ:1:34: the result must satisfy `>= 0`, but it is -1 (with a: 0, b: 1)
 ```
 
-Generic functions, and functions taking an interface, a function or an opaque `extern` type, are skipped
-with the reason. The same seed reproduces the same run.
+An unbounded type parameter is tested at `Int`, and one input in twenty is an integer far beyond 64 bits.
+An input that only runs into the interpreter's limits (step budget, recursion depth, a range too large to
+iterate) is discarded rather than reported. Functions taking an interface, a function, an opaque `extern`
+type or a bounded type parameter are skipped with the reason. The same seed reproduces the same run.
 
 ## Static verification (M5)
 

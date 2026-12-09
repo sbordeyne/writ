@@ -14,6 +14,15 @@ use crate::types::ty::{self, Ty};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+const RANGE_TOO_LARGE: &str = "range too large to iterate: a bound is beyond 128 bits";
+
+/// Failures that come from the interpreter's limits rather than from a contract.
+fn is_resource_limit(message: &str) -> bool {
+    message.starts_with("step limit exceeded")
+        || message == "recursion too deep"
+        || message == RANGE_TOO_LARGE
+}
+
 /// Evaluation steps allowed per test before it is stopped as a likely infinite loop.
 const FUEL: u64 = 10_000_000;
 /// Nested calls allowed before a test is stopped as runaway recursion.
@@ -734,6 +743,9 @@ impl<'e, 'a> Interp<'e, 'a> {
             (BinOp::Eq, _, _) => Bool(a == b),
             (BinOp::Ne, _, _) => Bool(a != b),
             (BinOp::Range, Int(x), Int(y)) => Value::Range(*x, *y),
+            (BinOp::Range, Int(_) | Value::Big(_), Int(_) | Value::Big(_)) => {
+                return fail(RANGE_TOO_LARGE, m, span);
+            }
             (BinOp::Add, Str(x), Str(y)) => Str(Rc::from(format!("{x}{y}").as_str())),
             (_, Int(x), Int(y)) => {
                 let (x, y) = (*x, *y);
@@ -1711,11 +1723,9 @@ impl<'e, 'a> Interp<'e, 'a> {
         allow_net: bool,
         rng: &mut Rng,
     ) -> (Outcome, usize) {
-        if !f.sig.generics.is_empty() {
-            return (
-                Outcome::Skipped("generic functions are not generated yet".to_string()),
-                0,
-            );
+        if f.sig.generics.iter().any(|g| !g.bounds.is_empty()) {
+            let why = "generic parameters with bounds are not generated yet".to_string();
+            return (Outcome::Skipped(why), 0);
         }
         let params: Vec<(&'a Ident, &'a Type, Ty)> = f
             .sig
@@ -1752,6 +1762,11 @@ impl<'e, 'a> Interp<'e, 'a> {
             }
             valid += 1;
             if let Some(failure) = self.try_call(m, f, &params, &args) {
+                // Running out of steps is not a broken contract: try another input.
+                if is_resource_limit(&failure.message) {
+                    valid -= 1;
+                    continue;
+                }
                 let (args, failure) = self.shrink(m, f, &params, args, failure);
                 let shown: Vec<String> = params
                     .iter()
@@ -1791,7 +1806,8 @@ impl<'e, 'a> Interp<'e, 'a> {
             ..Frame::default()
         };
         for ((name, ty, _), v) in params.iter().zip(args) {
-            if self.refinement_of(&mut frame, ty, v, &name.name).is_err() {
+            if self.refinement_of(&mut frame, ty, v, &name.name).is_err() || !self.valid_value(m, v)
+            {
                 return false;
             }
             frame
@@ -1802,6 +1818,22 @@ impl<'e, 'a> Interp<'e, 'a> {
             .requires
             .iter()
             .all(|r| matches!(self.truth(&mut frame, r), Ok(true)))
+    }
+
+    /// True if every record inside `v` satisfies its field refinements and invariants.
+    fn valid_value(&mut self, m: usize, v: &Value<'a>) -> bool {
+        match v {
+            Value::Data { fields, .. } => {
+                fields.iter().all(|(_, x)| self.valid_value(m, x))
+                    && self.field_refinements(v, m, Span::default()).is_ok()
+                    && self.invariants(v, m, Span::default()).is_ok()
+            }
+            Value::List(items) => items.iter().all(|x| self.valid_value(m, x)),
+            Value::Map(entries) => entries
+                .iter()
+                .all(|(k, x)| self.valid_value(m, k) && self.valid_value(m, x)),
+            _ => true,
+        }
     }
 
     fn try_call(
@@ -1869,11 +1901,21 @@ impl<'e, 'a> Interp<'e, 'a> {
         depth: usize,
         allow_net: bool,
     ) -> Option<Value<'a>> {
-        let Ty::Named(def, args) = t else {
-            return None;
+        let (def, args) = match t {
+            Ty::Named(def, args) => (def, args.as_slice()),
+            // An unbounded type parameter is tested at `Int`.
+            Ty::Param(..) => {
+                return self.generate(&Ty::prim(ty::INT), hints, rng, depth, allow_net);
+            }
+            _ => return None,
         };
         let v = match def.0.as_str() {
             ty::INT => {
+                // Now and then a value past 64 bits: `Int` has no fixed width (D057).
+                if rng.below(20) == 0 {
+                    let huge = BigInt::from_i128(i128::MAX).mul(&BigInt::from_i128(rng.int(-9, 9)));
+                    return Some(normal(huge));
+                }
                 let n = match (rng.below(3), hints.is_empty()) {
                     (0, false) => hints[rng.below(hints.len() as u64) as usize] + rng.int(-1, 1),
                     (1, _) => rng.int(-3, 3),

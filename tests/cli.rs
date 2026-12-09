@@ -234,5 +234,5 @@ fn test_command_runs_properties() {
         stdout.contains("property `gcd` ... ok (20 cases)"),
         "{stdout}"
     );
-    assert!(stdout.contains("property `map` ... skipped: generic functions are not generated yet"));
+    assert!(stdout.contains("property `map` ... skipped: cannot generate a `fn(T) -> U`"));
 }
