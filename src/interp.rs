@@ -269,12 +269,8 @@ impl<'e, 'a> Interp<'e, 'a> {
 }
 
 /// Runs every test of the `modules` given; each test gets fresh fakes for the
-/// capabilities it declares. `Net` is only given with `allow_net`.
-pub(crate) fn run_tests(
-    interp: &mut Interp,
-    modules: &[usize],
-    allow_net: bool,
-) -> Vec<TestOutcome> {
+/// capabilities it declares.
+pub(crate) fn run_tests(interp: &mut Interp, modules: &[usize]) -> Vec<TestOutcome> {
     let env = interp.env;
     let mut out = Vec::new();
     for &m in modules {
@@ -283,7 +279,7 @@ pub(crate) fn run_tests(
                 interp.fuel = FUEL;
                 interp.reset_fakes();
                 interp.depth = 0;
-                let result = interp.run_test(m, t, allow_net);
+                let result = interp.run_test(m, t);
                 out.push(TestOutcome {
                     module: m,
                     name: t.name.clone(),
@@ -367,7 +363,7 @@ impl<'e, 'a> Interp<'e, 'a> {
         self.env.def_at(m, span).cloned()
     }
 
-    fn run_test(&mut self, m: usize, t: &'a TestDecl, allow_net: bool) -> Outcome {
+    fn run_test(&mut self, m: usize, t: &'a TestDecl) -> Outcome {
         let mut frame = Frame {
             module: m,
             ..Frame::default()
@@ -380,9 +376,6 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Ty::Named(def, _) => def.0,
                 other => other.to_string(),
             };
-            if cap == NET && !allow_net {
-                return Outcome::Skipped("needs `Net`: run `writ test --allow-net`".to_string());
-            }
             frame.locals.insert(
                 format!("local:{}", name.span.lo),
                 Value::Cap(Rc::from(cap.as_str()), Rc::from("")),
@@ -2015,7 +2008,6 @@ pub(crate) fn run_properties(
     interp: &mut Interp,
     modules: &[usize],
     opts: PropertyOptions,
-    allow_net: bool,
 ) -> Vec<TestOutcome> {
     let env = interp.env;
     let mut rng = Rng(opts.seed | 1);
@@ -2025,7 +2017,7 @@ pub(crate) fn run_properties(
             if let DeclKind::Fn(f) = &decl.kind
                 && decl.public
             {
-                let (result, cases) = interp.property(m, f, opts.cases, allow_net, &mut rng);
+                let (result, cases) = interp.property(m, f, opts.cases, &mut rng);
                 out.push(TestOutcome {
                     module: m,
                     name: f.sig.name.name.clone(),
@@ -2066,7 +2058,6 @@ impl<'e, 'a> Interp<'e, 'a> {
         m: usize,
         f: &'a FnDecl,
         cases: usize,
-        allow_net: bool,
         rng: &mut Rng,
     ) -> (Outcome, usize) {
         if f.sig.generics.iter().any(|g| !g.bounds.is_empty()) {
@@ -2095,7 +2086,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             tries += 1;
             let mut args = Vec::new();
             for (_, _, t) in &params {
-                match self.generate(t, &hints, rng, 0, allow_net) {
+                match self.generate(t, &hints, rng, 0) {
                     Some(v) => args.push(v),
                     None => {
                         let why = format!("cannot generate a `{t}`");
@@ -2240,19 +2231,12 @@ impl<'e, 'a> Interp<'e, 'a> {
         (args, failure)
     }
 
-    fn generate(
-        &self,
-        t: &Ty,
-        hints: &[i128],
-        rng: &mut Rng,
-        depth: usize,
-        allow_net: bool,
-    ) -> Option<Value<'a>> {
+    fn generate(&self, t: &Ty, hints: &[i128], rng: &mut Rng, depth: usize) -> Option<Value<'a>> {
         let (def, args) = match t {
             Ty::Named(def, args) => (def, args.as_slice()),
             // An unbounded type parameter is tested at `Int`.
             Ty::Param(..) => {
-                return self.generate(&Ty::prim(ty::INT), hints, rng, depth, allow_net);
+                return self.generate(&Ty::prim(ty::INT), hints, rng, depth);
             }
             _ => return None,
         };
@@ -2284,7 +2268,7 @@ impl<'e, 'a> Interp<'e, 'a> {
                 let len = if depth > 3 { 0 } else { rng.below(6) as usize };
                 let mut items = Vec::with_capacity(len);
                 for _ in 0..len {
-                    items.push(self.generate(args.first()?, hints, rng, depth + 1, allow_net)?);
+                    items.push(self.generate(args.first()?, hints, rng, depth + 1)?);
                 }
                 Value::List(Rc::new(items))
             }
@@ -2292,14 +2276,14 @@ impl<'e, 'a> Interp<'e, 'a> {
                 let len = if depth > 3 { 0 } else { rng.below(4) as usize };
                 let mut entries: Vec<(Value, Value)> = Vec::new();
                 for _ in 0..len {
-                    let k = self.generate(args.first()?, hints, rng, depth + 1, allow_net)?;
-                    let v = self.generate(args.get(1)?, hints, rng, depth + 1, allow_net)?;
+                    let k = self.generate(args.first()?, hints, rng, depth + 1)?;
+                    let v = self.generate(args.get(1)?, hints, rng, depth + 1)?;
                     entries.retain(|(k2, _)| *k2 != k);
                     entries.push((k, v));
                 }
                 Value::Map(Rc::new(entries))
             }
-            _ => return self.generate_item(def, args, hints, rng, depth, allow_net),
+            _ => return self.generate_item(def, args, hints, rng, depth),
         };
         Some(v)
     }
@@ -2311,17 +2295,13 @@ impl<'e, 'a> Interp<'e, 'a> {
         hints: &[i128],
         rng: &mut Rng,
         depth: usize,
-        allow_net: bool,
     ) -> Option<Value<'a>> {
         let map = self.env.subst_for(def, args);
         match self.env.items.get(def)? {
             Item::Record { .. } => {
                 let mut fields = Vec::new();
                 for (name, t) in self.env.fields(def)? {
-                    fields.push((
-                        name,
-                        self.generate(&t.subst(&map), hints, rng, depth + 1, allow_net)?,
-                    ));
+                    fields.push((name, self.generate(&t.subst(&map), hints, rng, depth + 1)?));
                 }
                 Some(data(&def.0, &def.0, fields))
             }
@@ -2345,18 +2325,12 @@ impl<'e, 'a> Interp<'e, 'a> {
                     VariantPayload::Unit => Vec::new(),
                     VariantPayload::Positional(t) => {
                         let t = self.env.lower(*module, t).subst(&map);
-                        vec![(
-                            "0".to_string(),
-                            self.generate(&t, hints, rng, depth + 1, allow_net)?,
-                        )]
+                        vec![("0".to_string(), self.generate(&t, hints, rng, depth + 1)?)]
                     }
                     VariantPayload::Fields(_) => {
                         let mut out = Vec::new();
                         for (name, t) in self.env.fields(&DefId(id.clone()))? {
-                            out.push((
-                                name,
-                                self.generate(&t.subst(&map), hints, rng, depth + 1, allow_net)?,
-                            ));
+                            out.push((name, self.generate(&t.subst(&map), hints, rng, depth + 1)?));
                         }
                         out
                     }
@@ -2368,9 +2342,6 @@ impl<'e, 'a> Interp<'e, 'a> {
                     .env
                     .implements(def, &DefId("std.prelude::Capability".to_string())) =>
             {
-                if def.0 == NET && !allow_net {
-                    return None;
-                }
                 Some(Value::Cap(Rc::from(def.0.as_str()), Rc::from("")))
             }
             _ => None,

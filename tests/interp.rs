@@ -3,13 +3,13 @@
 use writ::program::{SourceFile, TestOutcome, run_tests};
 
 /// Runs the tests of `src`; returns (name, "ok" | "skipped" | failure message).
-fn run(src: &str, allow_net: bool) -> Vec<(String, String)> {
+fn run(src: &str) -> Vec<(String, String)> {
     let file = SourceFile {
         module: "main".to_string(),
         path: "main.writ".to_string(),
         src: src.to_string(),
     };
-    let (reports, results) = run_tests(vec![file], allow_net);
+    let (reports, results) = run_tests(vec![file]);
     let Some(results) = results else {
         let codes: Vec<_> = reports[0].diagnostics.iter().map(|d| d.code).collect();
         panic!("tests did not run: {codes:?}");
@@ -28,7 +28,7 @@ fn run(src: &str, allow_net: bool) -> Vec<(String, String)> {
 }
 
 fn outcome(src: &str) -> String {
-    run(src, false).remove(0).1
+    run(src).remove(0).1
 }
 
 const LIB: &str = "record Account\n    balance: Int where >= 0\n    invariant self.balance < 1_000\nend Account\n\nfn half(n: Int where > 0) -> Int\n    requires n % 2 == 0\n    ensures result * 2 == n\ndo\n    n / 2\nend half\n\nfn wrong(n: Int) -> Int where >= 0\n    ensures result == old(n) + 1\ndo\n    n\nend wrong\n\nrecord Counter\n    n: Int\nend Counter\n\nimpl Counter\n    fn bump(var self) -> Int\n    do\n        self.n = self.n + 1\n        self.n\n    end bump\nend impl\n\nfn reset(var c: Counter) -> Unit\ndo\n    c.n = 0\nend reset\n\n";
@@ -42,7 +42,7 @@ fn test(body: &str) -> String {
 fn the_examples_pass() {
     for path in ["examples/bank.writ", "examples/algorithms.writ"] {
         let src = std::fs::read_to_string(path).unwrap();
-        for (name, result) in run(&src, false) {
+        for (name, result) in run(&src) {
             assert_eq!(result, "ok", "{path}: test {name}");
         }
     }
@@ -138,7 +138,7 @@ fn refinements_inside_type_arguments_and_aliases_are_checked() {
 #[test]
 fn runaway_tests_are_stopped() {
     let src = "fn deep(n: Int) -> Int\ndo\n    deep(n + 1)\nend deep\n\ntest \"recursion\" do\n    assert deep(0) == 0\nend test\n\ntest \"loop\" do\n    var x = 0\n    while true do\n        x = x + 1\n    end while\nend test\n";
-    let results = run(src, false);
+    let results = run(src);
     assert_eq!(results[0].1, "recursion too deep");
     assert_eq!(
         results[1].1,
@@ -150,13 +150,12 @@ fn runaway_tests_are_stopped() {
 fn tests_get_capability_fakes() {
     let src = "use std.sys.Net\nuse std.sys.Clock\n\ntest \"clock\"(clock: Clock) do\n    let c = clock\n    assert true\nend test\n\ntest \"net\"(net: Net) do\n    let n = net\n    assert true\nend test\n";
     assert_eq!(
-        run(src, false),
+        run(src),
         vec![
             ("clock".to_string(), "ok".to_string()),
-            ("net".to_string(), "skipped".to_string())
+            ("net".to_string(), "ok".to_string())
         ]
     );
-    assert_eq!(run(src, true)[1].1, "ok");
 }
 
 #[test]
@@ -166,14 +165,14 @@ fn tests_do_not_run_on_a_file_with_errors() {
         path: "main.writ".to_string(),
         src: "test \"t\" do\n    assert 1 == \"one\"\nend test\n".to_string(),
     };
-    let (_, results) = run_tests(vec![file], false);
+    let (_, results) = run_tests(vec![file]);
     assert!(results.is_none());
 }
 
 #[test]
 fn integers_have_arbitrary_precision() {
     let src = "fn factorial(n: Int where >= 0) -> Int where >= 1\ndo\n    if n == 0 then 1 else n * factorial(n - 1) end if\nend factorial\n\ntest \"big\" do\n    let f = factorial(40)\n    assert f.to_string() == \"815915283247897734345611269596115894272000000000\"\n    assert f / factorial(39) == 40\n    assert f > 170_141_183_460_469_231_731_687_303_715_884_105_727\n    assert -f < 0\n    assert \"-99999999999999999999999999999999999999999\".to_int() == Ok(-99_999_999_999_999_999_999_999_999_999_999_999_999_999)\n    assert f - f + 1 == 1\nend test\n";
-    assert_eq!(run(src, false), vec![("big".to_string(), "ok".to_string())]);
+    assert_eq!(run(src), vec![("big".to_string(), "ok".to_string())]);
 }
 
 fn properties(src: &str, seed: u64) -> Vec<(String, String)> {
@@ -184,7 +183,6 @@ fn properties(src: &str, seed: u64) -> Vec<(String, String)> {
         src: src.to_string(),
     };
     let options = TestOptions {
-        allow_net: false,
         verified: false,
         properties: Some(PropertyOptions { cases: 100, seed }),
     };
@@ -253,7 +251,7 @@ fn properties_skip_functions_without_valid_inputs() {
 #[test]
 fn loop_invariants_are_checked_at_runtime() {
     let src = "fn f(n: Int) -> Int\ndo\n    var i = 0\n    while i < n\n        invariant i < 3\n    do\n        i = i + 1\n    end while\n    i\nend f\n\ntest \"small\" do\n    assert f(2) == 2\nend test\n\ntest \"big\" do\n    assert f(5) == 5\nend test\n\ntest \"entry\" do\n    var j = 5\n    for k in 0..2\n        invariant j < 5\n    do\n        j = j + k\n    end for\nend test\n";
-    let results = run(src, false);
+    let results = run(src);
     assert_eq!(results[0].1, "ok");
     assert_eq!(
         results[1].1,
@@ -268,32 +266,30 @@ fn loop_invariants_are_checked_at_runtime() {
 #[test]
 fn clock_and_random_fakes_are_deterministic() {
     let src = "use std.sys.Clock\nuse std.sys.Random\n\nfn elapsed(clock: Clock) -> Int\ndo\n    let start = clock.now()\n    clock.now() - start\nend elapsed\n\ntest \"clock\"(clock: Clock) do\n    assert clock.now() == 1_704_067_200_001\n    assert elapsed(clock) == 1\nend test\n\ntest \"random\"(random: Random) do\n    let a = random.int(low: 0, high: 10)\n    let b = random.int(low: 0, high: 10)\n    assert a >= 0 and a < 10 and b >= 0 and b < 10\nend test\n\ntest \"bad range\"(random: Random) do\n    let x = random.int(low: 5, high: 5)\nend test\n";
-    let results = run(src, false);
+    let results = run(src);
     assert_eq!(results[0].1, "ok");
     assert_eq!(results[1].1, "ok");
     assert_eq!(
         results[2].1,
         "`int` requires `low < high`, which this call violates"
     );
-    assert_eq!(run(src, false), results, "same results every run");
+    assert_eq!(run(src), results, "same results every run");
 }
 
 #[test]
 fn file_database_and_network_fakes() {
     let src = std::fs::read_to_string("tests/fixtures/io.writ").unwrap();
-    let results = run(&src, true);
+    let results = run(&src);
     assert_eq!(results.len(), 3);
     for (name, result) in results {
         assert_eq!(result, "ok", "test {name}");
     }
-    let skipped = run(&src, false);
-    assert_eq!(skipped[2], ("network".to_string(), "skipped".to_string()));
 }
 
 #[test]
 fn a_range_loop_variable_is_the_next_position_in_invariants() {
     let src = "fn twice(n: Int where >= 0) -> Int\ndo\n    var total = 0\n    for i in 0..n\n        invariant total == 2 * i\n    do\n        total = total + 2\n    end for\n    total\nend twice\n\nfn wrong(n: Int where >= 0) -> Int\ndo\n    var total = 0\n    for i in 0..n\n        invariant total == i + 1\n    do\n        total = total + 1\n    end for\n    total\nend wrong\n\ntest \"right\" do\n    assert twice(3) == 6\nend test\n\ntest \"wrong\" do\n    assert wrong(3) == 3\nend test\n";
-    let results = run(src, false);
+    let results = run(src);
     assert_eq!(results[0].1, "ok");
     assert_eq!(
         results[1].1,

@@ -10,7 +10,7 @@
 //! writ verify <file|dir> [--json] [--smt] [--no-cache]
 //!                                          prove contracts with an SMT solver (z3); results are
 //!                                          cached in .writ-cache/ by a hash of each obligation
-//! writ test   <file|dir> [--json] [--allow-net] [--verified] [--properties [--cases N] [--seed N]]
+//! writ test   <file|dir> [--json] [--verified] [--properties [--cases N] [--seed N]]
 //!                                          run the tests, checking contracts at runtime;
 //!                                          --properties also calls every `pub fn` with
 //!                                          generated valid inputs
@@ -145,7 +145,6 @@ fn main() -> ExitCode {
     }
     if command == "test" {
         let options = program::TestOptions {
-            allow_net: flag("--allow-net"),
             verified: flag("--verified"),
             properties: flag("--properties").then_some(program::PropertyOptions { cases, seed }),
         };

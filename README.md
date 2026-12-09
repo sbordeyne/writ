@@ -40,7 +40,7 @@ writ check  src/a/b.writ --root src     # one file, as module a.b of that root (
 writ parse  file.writ [--json]          # AST as JSON (+ diagnostics and name resolution with --json)
 writ holes  file.writ [--json]          # typed holes, their expected types and the locals that fit
 writ caps   file.writ [--json]          # capabilities (effects) each function receives
-writ test   file.writ|dir [--allow-net] # run the tests; contracts are checked at runtime
+writ test   file.writ|dir               # run the tests; contracts are checked at runtime
 writ test   dir --properties            # also call every pub fn with generated valid inputs
 writ verify file.writ [--smt]           # prove contracts with z3 (--smt prints the SMT-LIB); results are cached
 writ test   dir --verified              # prove first, then skip the runtime checks of proved contracts

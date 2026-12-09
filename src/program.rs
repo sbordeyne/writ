@@ -148,7 +148,6 @@ fn proven_obligations(
 /// What `writ test` runs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TestOptions {
-    pub allow_net: bool,
     /// Prove contracts first, and skip the runtime checks of proved ones.
     pub verified: bool,
     /// Also test every public function with generated inputs.
@@ -188,11 +187,10 @@ pub enum TestOutcome {
 
 /// Checks `files`, then, if none of them has an error, runs their tests.
 /// Returns the reports and, when the tests ran, their results.
-pub fn run_tests(files: Vec<SourceFile>, allow_net: bool) -> (Vec<FileReport>, Option<TestRun>) {
+pub fn run_tests(files: Vec<SourceFile>) -> (Vec<FileReport>, Option<TestRun>) {
     run_tests_with(
         files,
         TestOptions {
-            allow_net,
             verified: false,
             properties: None,
         },
@@ -277,16 +275,10 @@ fn analyze(
                     .stack_size(1 << 29)
                     .spawn_scoped(scope, || {
                         let mut interp = crate::interp::Interp::new(&env, &proven);
-                        let tests =
-                            crate::interp::run_tests(&mut interp, &modules, options.allow_net);
-                        let props = options.properties.map(|p| {
-                            crate::interp::run_properties(
-                                &mut interp,
-                                &modules,
-                                p,
-                                options.allow_net,
-                            )
-                        });
+                        let tests = crate::interp::run_tests(&mut interp, &modules);
+                        let props = options
+                            .properties
+                            .map(|p| crate::interp::run_properties(&mut interp, &modules, p));
                         let tagged = tests.into_iter().map(|t| (TestKind::Test, t));
                         let props = props.into_iter().flatten().map(|t| (TestKind::Property, t));
                         (tagged.chain(props).collect::<Vec<_>>(), interp.skipped)

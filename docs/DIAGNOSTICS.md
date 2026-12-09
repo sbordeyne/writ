@@ -155,7 +155,7 @@ when a contract is broken; the message names the promise and the place:
 
 Tests receive fake capabilities. `clock.now()` starts at 2024-01-01T00:00:00Z (in milliseconds) and advances
 1 ms per reading; `random.int(low:, high:)` is seeded, so a test run is reproducible. `Fs` and `Db` have no
-methods yet. A test that needs `Net` is skipped unless `--allow-net` is given.
+methods yet. A test that takes `Net` gets a fake that only answers URLs the test stubbed with `net.stub`.
 
 ### Properties
 
