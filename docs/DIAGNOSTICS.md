@@ -167,3 +167,26 @@ property `abs_diff` ... FAILED
 
 Generic functions, and functions taking an interface, a function or an opaque `extern` type, are skipped
 with the reason. The same seed reproduces the same run.
+
+## Static verification (M5)
+
+`writ verify file.writ|dir` proves contracts with an SMT solver (`z3` on the `PATH`, or `$WRIT_SMT`).
+`--smt` prints the SMT-LIB instead. Each obligation is reported as proved, failed (with a counterexample),
+unknown, or not verified because the function uses something the translation does not support yet.
+
+```mermaid
+flowchart LR
+    fn[function] --> o1[result refinement]
+    fn --> o2[each ensures]
+    fn --> o3[each call: callee's requires and parameter refinements]
+    o1 & o2 & o3 --> smt[SMT-LIB: assume parameter refinements, requires, callee contracts; assert NOT goal]
+    smt --> z3{z3}
+    z3 -->|unsat| proved
+    z3 -->|sat| failed[failed + counterexample]
+```
+
+Supported so far: `Int` and `Bool` parameters and results (aliases included), and bodies made of `let`,
+`if`/`else`, arithmetic (`/` and `%` truncate, as at runtime), comparisons, logic, constants and calls. A call
+is verified modularly: its result is assumed to satisfy the callee's `ensures` and result refinement, and
+the callee's preconditions become obligations under the branch conditions that lead to the call. This is
+how a recursive function such as `gcd` is proved.

@@ -7,6 +7,7 @@
 //! writ parse  <file|-> [--json]           print the AST (and, with --json, the resolution)
 //! writ holes  <file|-> [--json]           list typed holes with their expected types
 //! writ caps   <file|-> [--json]           list the capabilities (effects) of each function
+//! writ verify <file|dir> [--json] [--smt]  prove contracts with an SMT solver (z3)
 //! writ test   <file|dir> [--json] [--allow-net] [--properties [--cases N] [--seed N]]
 //!                                          run the tests, checking contracts at runtime;
 //!                                          --properties also calls every `pub fn` with
@@ -31,7 +32,7 @@ use writ::{
     Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
 };
 
-const USAGE: &str = "usage: writ <check|parse|holes|caps|test|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]";
+const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -78,6 +79,9 @@ fn main() -> ExitCode {
     let deny = flag("--deny-warnings");
     if command == "check" && Path::new(path).is_dir() {
         return check_dir(path, json, deny);
+    }
+    if command == "verify" {
+        return verify_cmd(root, path, json, flag("--smt"));
     }
     if command == "test" {
         let options = program::TestOptions {
@@ -370,6 +374,81 @@ fn test_cmd(root: Option<&str>, path: &str, json: bool, options: program::TestOp
         println!("{passed} passed, {failed} failed, {skipped} skipped");
     }
     if failed > 0 {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Proves each contract with an SMT solver, or prints the SMT-LIB with `--smt`.
+fn verify_cmd(root: Option<&str>, path: &str, json: bool, smt_only: bool) -> ExitCode {
+    let files = match test_files(root, path) {
+        Ok(files) => files,
+        Err(e) => {
+            eprintln!("error: cannot read {path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let (reports, files) = program::verify(files);
+    let Some(mut files) = files else {
+        for r in reports.iter().filter(|r| !r.is_std && !r.is_ok()) {
+            print_diagnostics(&r.path, &r.src, &r.diagnostics, r.truncated);
+        }
+        eprintln!("not verified: fix the errors first");
+        return ExitCode::from(1);
+    };
+    if smt_only {
+        for f in &files {
+            for o in f.obligations.iter().filter(|o| !o.smt.is_empty()) {
+                println!(
+                    "; {} `{}`: {} `{}`\n{}",
+                    f.path, o.function, o.kind, o.text, o.smt
+                );
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+    let Some(solver) = writ::verify::solver() else {
+        eprintln!("error: no SMT solver: install z3, or set WRIT_SMT to a z3-compatible binary");
+        return ExitCode::from(2);
+    };
+    let mut failed = false;
+    let mut rows = Vec::new();
+    for f in &mut files {
+        writ::verify::solve(&mut f.obligations, &solver);
+        let index = LineIndex::new(&f.src);
+        for o in &f.obligations {
+            let pos = index.position(o.span.lo);
+            let at = format!("{}:{}:{}", f.path, pos.line, pos.col);
+            use writ::verify::Status;
+            let shown = match &o.status {
+                Status::Proved => "proved".to_string(),
+                Status::Failed { counterexample } => {
+                    failed = true;
+                    let values: Vec<String> = counterexample
+                        .iter()
+                        .map(|(n, v)| format!("{n} = {v}"))
+                        .collect();
+                    format!("FAILED, counterexample: {}", values.join(", "))
+                }
+                Status::Unknown { reason } => format!("unknown: {reason}"),
+                Status::Unsupported { reason } => format!("not verified: unsupported {reason}"),
+                Status::Pending => "pending".to_string(),
+            };
+            if json {
+                let mut row = serde_json::to_value(o).expect("obligation serializes");
+                row["at"] = json!({ "file": f.path, "line": pos.line, "col": pos.col });
+                row.as_object_mut().expect("an object").remove("smt");
+                rows.push(row);
+            } else {
+                println!("{at}: `{}` {} `{}` ... {shown}", o.function, o.kind, o.text);
+            }
+        }
+    }
+    if json {
+        println!("{}", json!({ "ok": !failed, "obligations": rows }));
+    }
+    if failed {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS

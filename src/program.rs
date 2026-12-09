@@ -63,7 +63,21 @@ pub fn std_sources() -> Vec<SourceFile> {
 /// Parses and resolves `files` together with the standard library. Returns
 /// one report per user file, in order, followed by one per std module.
 pub fn check(files: Vec<SourceFile>) -> Vec<FileReport> {
-    analyze(files, None).0
+    analyze(files, None, false).0
+}
+
+/// The verification obligations of one file.
+pub struct FileObligations {
+    pub path: String,
+    pub src: String,
+    pub obligations: Vec<crate::verify::Obligation>,
+}
+
+/// Checks `files`, then, if none of them has an error, builds the SMT
+/// obligations of their contracts (not solved yet: see `verify::solve`).
+pub fn verify(files: Vec<SourceFile>) -> (Vec<FileReport>, Option<Vec<FileObligations>>) {
+    let (reports, _, obligations) = analyze(files, None, true);
+    (reports, obligations)
 }
 
 pub use crate::interp::PropertyOptions;
@@ -127,14 +141,20 @@ pub fn run_tests_with(
     files: Vec<SourceFile>,
     options: TestOptions,
 ) -> (Vec<FileReport>, Option<Vec<TestResult>>) {
-    analyze(files, Some(options))
+    let (reports, tests, _) = analyze(files, Some(options), false);
+    (reports, tests)
 }
 
 /// Parses, resolves and type checks; runs the tests when `tests` is given.
 fn analyze(
     files: Vec<SourceFile>,
     tests: Option<TestOptions>,
-) -> (Vec<FileReport>, Option<Vec<TestResult>>) {
+    verify: bool,
+) -> (
+    Vec<FileReport>,
+    Option<Vec<TestResult>>,
+    Option<Vec<FileObligations>>,
+) {
     let user_count = files.len();
     let all: Vec<SourceFile> = files.into_iter().chain(std_sources()).collect();
     let parsed: Vec<_> = all.iter().map(|f| parse(&f.src)).collect();
@@ -216,6 +236,16 @@ fn analyze(
         }
         _ => None,
     };
+    let obligations = (verify && user_ok).then(|| {
+        let env = crate::types::env::Env::build(&type_inputs);
+        (0..user_count)
+            .map(|i| FileObligations {
+                path: all[i].path.clone(),
+                src: all[i].src.clone(),
+                obligations: crate::verify::obligations(&env, i),
+            })
+            .collect()
+    });
     drop(type_inputs);
     let reports = all
         .into_iter()
@@ -247,7 +277,7 @@ fn analyze(
             }
         })
         .collect();
-    (reports, results)
+    (reports, results, obligations)
 }
 
 /// Checks one source text as module `module`, with the standard library.

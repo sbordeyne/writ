@@ -41,6 +41,7 @@ writ holes  file.writ [--json]          # typed holes, their expected types and 
 writ caps   file.writ [--json]          # capabilities (effects) each function receives
 writ test   file.writ|dir [--allow-net] # run the tests; contracts are checked at runtime
 writ test   dir --properties            # also call every pub fn with generated valid inputs
+writ verify file.writ [--smt]           # prove contracts with z3 (--smt prints the SMT-LIB)
 writ tokens file.writ [--json]          # token stream
 writ fmt    file.writ [--check|--write] # canonical form
 writ fix    file.writ [--write]         # apply every machine-applicable fix
@@ -103,11 +104,13 @@ arguments in `check(from, to)`.
 | `src/resolve/` | Name resolution: `items.rs` (module-level items), `scope.rs` (prelude, imports), `walk.rs` (bodies). |
 | `src/types/` | Type checking: `ty.rs` (types, unification), `env.rs` (items, impls), `check.rs` (bodies), `exhaust.rs` (`match`), `caps.rs` (capabilities). |
 | `src/interp.rs` | Interpreter for `writ test`: runs tests and checks contracts, refinements and invariants at runtime. |
+| `src/verify.rs` | Static verification: contracts to SMT-LIB, solved by `z3`. |
+| `src/bigint.rs` | Arbitrary-precision integers for the interpreter. |
 | `src/program.rs` | Loads the std stubs and the source files, then parses, resolves and type checks them together. |
 | `src/suggest.rs` | Edit distance for "did you mean" fixes. |
 | `src/main.rs` | CLI. |
 | `std/` | Standard library stubs, written in Writ and compiled into the binary. |
-| `tests/` | 127 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
+| `tests/` | 134 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
 
 ## Implementation notes
 
@@ -132,7 +135,7 @@ arguments in `check(from, to)`.
 
 This is the front end only. Next, roughly in this order:
 
-1. Static verification of contracts with an SMT solver (M5).
+1. More of static verification (M5): records, lists and loops; proven obligations dropping their runtime checks.
 3. Contract and refinement verification: SMT for `requires`, `ensures`, `where` and `invariant`, with
    fallback to runtime checks and generated property tests.
 4. Content-addressed definitions (an AST hash per declaration) and the semantic diff for human review.
