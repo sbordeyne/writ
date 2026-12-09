@@ -18,6 +18,10 @@
 //!                                          answer questions for agents: what is at a position
 //!                                          (type, name, definition), the uses or callers of a
 //!                                          definition, the `match`es over an enum
+//! writ hash   <file|dir> [--json]          the content hash of every declaration
+//! writ diff   <old> <new> [--json]         what changed between two versions, declaration by
+//!                                          declaration: signature, contract, capabilities,
+//!                                          intent, visibility or body; exits 1 if anything did
 //! writ lsp                                 serve the Language Server Protocol on stdio
 //! writ tokens <file|-> [--json]           print the token stream
 //! writ fmt    <file|-> [--check|--write]  print the canonical form
@@ -39,7 +43,8 @@ use writ::{
     Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
 };
 
-const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|query|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]\n       writ query <file|dir> <at|refs|callers|matches> [--at LINE:COL] [--name NAME] [--root <dir>] [--json]";
+const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|query|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]\n       writ diff <old> <new> [--json]   |   writ hash <file|dir> [--json]
+       writ query <file|dir> <at|refs|callers|matches> [--at LINE:COL] [--name NAME] [--root <dir>] [--json]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -97,6 +102,20 @@ fn main() -> ExitCode {
         } else if !arg.starts_with("--") {
             files.push(arg);
         }
+    }
+    if command == "diff" {
+        let [old, new] = files.as_slice() else {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        };
+        return diff_cmd(old, new, flag("--json"));
+    }
+    if command == "hash" {
+        let [path] = files.as_slice() else {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        };
+        return hash_cmd(path, flag("--json"));
     }
     if command == "query" {
         let [path, kind] = files.as_slice() else {
@@ -872,5 +891,112 @@ fn query_cmd(
             eprintln!("error: {message}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// The user's reports of a file or directory, or the reason they cannot be read.
+fn review_reports(path: &str) -> Result<Vec<FileReport>, String> {
+    let (reports, _) = query_reports(None, path)?;
+    let reports: Vec<FileReport> = reports.into_iter().filter(|r| !r.is_std).collect();
+    match reports.iter().find(|r| r.resolution.is_none()) {
+        Some(r) => Err(format!(
+            "{} has syntax errors: run `writ check` first",
+            r.path
+        )),
+        None => Ok(reports),
+    }
+}
+
+fn hash_cmd(path: &str, json: bool) -> ExitCode {
+    let reports = match review_reports(path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let decls: Vec<_> = reports
+        .iter()
+        .flat_map(writ::review::declarations)
+        .collect();
+    if json {
+        println!("{}", json!({ "declarations": decls }));
+    } else {
+        for d in &decls {
+            println!("{}  {} {}", d.hash, d.kind, d.key);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn diff_cmd(old: &str, new: &str, json: bool) -> ExitCode {
+    let (before, after) = match (review_reports(old), review_reports(new)) {
+        (Ok(b), Ok(a)) => (b, a),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let changes = writ::review::diff(&before, &after);
+    if json {
+        println!("{}", json!({ "changes": changes }));
+    } else {
+        for c in &changes {
+            print_change(c);
+        }
+        if changes.is_empty() {
+            println!("no semantic change");
+        }
+    }
+    if changes.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+/// One change, for a human reviewer: what changed, and the contracts,
+/// capabilities and intent before and after.
+fn print_change(c: &writ::review::Change) {
+    use writ::review::Declaration;
+    let decl = c
+        .after
+        .as_ref()
+        .or(c.before.as_ref())
+        .expect("a declaration");
+    let sign = match c.status {
+        "added" => "+",
+        "removed" => "-",
+        _ => "~",
+    };
+    let aspects = if c.aspects.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", c.aspects.join(", "))
+    };
+    println!("{sign} {} {}{aspects}", decl.kind, c.key);
+    let lines = |d: &Declaration| -> Vec<String> {
+        let mut out = vec![format!("signature  {}", d.signature.replace('\n', " "))];
+        out.extend(d.contracts.iter().map(|x| format!("contract   {x}")));
+        out.extend(d.capabilities.iter().map(|x| format!("capability {x}")));
+        out.extend(d.intent.iter().map(|x| format!("intent     {x}")));
+        out
+    };
+    match (&c.before, &c.after) {
+        (Some(b), Some(a)) => {
+            let (old, new) = (lines(b), lines(a));
+            for l in old.iter().filter(|l| !new.contains(l)) {
+                println!("    - {l}");
+            }
+            for l in new.iter().filter(|l| !old.contains(l)) {
+                println!("    + {l}");
+            }
+        }
+        (Some(d), None) | (None, Some(d)) => {
+            for l in lines(d).iter().skip(1) {
+                println!("    {l}");
+            }
+        }
+        (None, None) => {}
     }
 }

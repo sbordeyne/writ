@@ -47,6 +47,8 @@ writ test   dir --verified              # prove first, then skip the runtime che
 writ query  file at --at 45:20 --json   # type, name and definition at a position
 writ query  dir refs|callers|matches --name Ledger.find   # uses, calls, or `match`es over an enum
 writ lsp                                # language server on stdio: diagnostics, hover, definition, references
+writ hash   dir                         # content hash of every declaration
+writ diff   old new                     # what changed for review: contracts, capabilities, intents, bodies
 writ tokens file.writ [--json]          # token stream
 writ fmt    file.writ [--check|--write] # canonical form
 writ fix    file.writ [--write]         # apply every machine-applicable fix

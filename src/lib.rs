@@ -18,6 +18,7 @@ pub mod parser;
 pub mod program;
 pub mod query;
 pub mod resolve;
+pub mod review;
 pub mod span;
 pub mod suggest;
 pub mod token;
