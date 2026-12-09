@@ -33,6 +33,9 @@ fn obligations_are_collected() {
             "abs ensures: result == x or result == -x",
             "bad_abs result refinement: Int where >= 0",
             "half ensures: result * 2 == n",
+            "half nonzero divisor: n % 2",
+            "half nonzero divisor: n / 2",
+            "quarter nonzero divisor: n % 4",
             "quarter precondition of half: n % 2 == 0",
             "quarter precondition of half: n % 2 == 0",
             "careless precondition of half: n % 2 == 0",
@@ -104,10 +107,10 @@ fn the_solver_proves_and_refutes() {
     assert_eq!(status[0], "proved");
     assert_eq!(status[1], "proved");
     assert!(status[2].starts_with("failed [(\"x\", \"-"), "{status:?}");
-    assert_eq!(status[3], "proved");
-    assert_eq!(status[4], "proved");
-    assert_eq!(status[5], "proved");
-    assert!(status[6].starts_with("failed"), "{status:?}");
+    for s in &status[3..9] {
+        assert_eq!(s, "proved", "{status:?}");
+    }
+    assert!(status[9].starts_with("failed"), "{status:?}");
     let src = std::fs::read_to_string("examples/algorithms.writ").unwrap();
     let mut obs = obligations(&src);
     solve(&mut obs, &solver);
@@ -138,8 +141,8 @@ fn proved_obligations_skip_their_runtime_checks() {
     let (_, run) = run_tests_with(vec![file], options);
     let run = run.expect("no errors");
     assert_eq!(
-        run.proved, 5,
-        "abs (2), half (1), quarter (2); bad_abs and careless are refuted"
+        run.proved, 8,
+        "abs (2), half (3), quarter (3); bad_abs and careless are refuted"
     );
     assert_eq!(run.skipped_checks, 2, "abs's result refinement and ensures");
     let texts: Vec<(&str, usize)> = run
@@ -284,7 +287,13 @@ fn results_are_cached_by_obligation() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("verify-cache");
     let _ = std::fs::remove_dir_all(&dir);
     let mut first = obligations(ABS);
-    assert_eq!(solve_cached(&mut first, &solver, Some(&dir)), 0);
+    let distinct: std::collections::HashSet<&str> = first.iter().map(|o| o.smt.as_str()).collect();
+    let repeated = first.len() - distinct.len();
+    assert_eq!(
+        solve_cached(&mut first, &solver, Some(&dir)),
+        repeated,
+        "an identical script is solved once"
+    );
     let mut again = obligations(ABS);
     assert_eq!(
         solve_cached(&mut again, &solver, Some(&dir)),
@@ -344,7 +353,7 @@ fn binary_search_is_proved_and_its_mutants_are_not() {
         .into_iter()
         .filter(|(f, _, _)| f == "binary_search")
         .collect();
-    assert_eq!(search.len(), 11, "{search:?}");
+    assert_eq!(search.len(), 12, "{search:?}");
     assert!(search.iter().all(|(_, _, s)| s == "proved"), "{search:?}");
 
     let unbounded = src.replace(" and hi <= items.len()", "");
@@ -638,4 +647,18 @@ fn refuted_contracts_are_warnings_with_a_counterexample() {
         ),
         "{message}"
     );
+}
+
+#[test]
+fn integer_division_needs_a_nonzero_divisor() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = "fn ratio(a: Int, b: Int) -> Int\ndo\n    a / b\nend ratio\n\nfn safe(a: Int, b: Int) -> Int\ndo\n    if b == 0 then 0 else a % b end if\nend safe\n";
+    let results = statuses(src);
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert_eq!(results[0].1, "nonzero divisor");
+    assert!(results[0].2.ends_with("b = 0"), "{results:?}");
+    assert_eq!(results[1].2, "proved");
 }

@@ -1692,6 +1692,11 @@ impl<'e, 'a> Body<'e, 'a> {
                         _ => format!("(str.<= {b} {a})"),
                     });
                 }
+                if matches!(op, BinOp::Div | BinOp::Rem) {
+                    // The runtime stops on an integer division by zero.
+                    let fact = format!("(not (= {b} 0))");
+                    self.goal("nonzero divisor", self.src(e.span), e.span, &fact);
+                }
                 Ok(match op {
                     BinOp::Implies => format!("(=> {a} {b})"),
                     BinOp::And => format!("(and {a} {b})"),
