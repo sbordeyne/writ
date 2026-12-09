@@ -56,13 +56,6 @@ fn obligations_are_collected() {
 fn unsupported_functions_say_why() {
     let src = std::fs::read_to_string("examples/algorithms.writ").unwrap();
     let obs = obligations(&src);
-    let port = obs.iter().find(|o| o.function == "parse_port").unwrap();
-    assert_eq!(
-        port.status,
-        Status::Unsupported {
-            reason: "type `String`".to_string()
-        }
-    );
     let map = obs.iter().find(|o| o.function == "map").unwrap();
     assert_eq!(
         map.status,
@@ -70,7 +63,13 @@ fn unsupported_functions_say_why() {
             reason: "generic function".to_string()
         }
     );
-    for name in ["gcd", "fibonacci", "collatz_steps", "binary_search"] {
+    for name in [
+        "gcd",
+        "fibonacci",
+        "collatz_steps",
+        "binary_search",
+        "parse_port",
+    ] {
         assert!(
             obs.iter()
                 .filter(|o| o.function == name)
@@ -416,5 +415,49 @@ fn the_bank_withdrawal_is_proved_through_its_interface() {
             .iter()
             .any(|(f, k, s)| f == "withdraw" && k == "ensures" && s.starts_with("failed")),
         "{results:?}"
+    );
+}
+
+#[test]
+fn strings_and_the_try_operator_are_verified() {
+    if solver().is_none() {
+        eprintln!("skipped: no SMT solver installed");
+        return;
+    }
+    let src = "fn greet(name: String) -> String\n    ensures result.len() > 6\ndo\n    f\"Hello {name}\"\nend greet\n\nfn label(n: Int) -> String\n    ensures n < 0 => result.len() >= 2\ndo\n    \"#\" + n.to_string()\nend label\n\nfn quoted(s: String) -> String\n    requires s != \"say \\\"hi\\\"\"\n    ensures result != \"say \\\"hi\\\"\"\ndo\n    s\nend quoted\n\nfn bad_quoted(s: String) -> String\n    ensures result != \"say \\\"hi\\\"\"\ndo\n    s\nend bad_quoted\n";
+    let results = statuses(src);
+    assert_eq!(
+        results,
+        vec![
+            (
+                "greet".to_string(),
+                "ensures".to_string(),
+                "failed: name = \"\"".to_string()
+            ),
+            (
+                "label".to_string(),
+                "ensures".to_string(),
+                "proved".to_string()
+            ),
+            (
+                "quoted".to_string(),
+                "ensures".to_string(),
+                "proved".to_string()
+            ),
+            (
+                "bad_quoted".to_string(),
+                "ensures".to_string(),
+                "failed: s = \"say \\\"hi\\\"\"".to_string()
+            ),
+        ]
+    );
+    let algorithms = std::fs::read_to_string("examples/algorithms.writ").unwrap();
+    let port: Vec<_> = statuses(&algorithms)
+        .into_iter()
+        .filter(|(f, _, _)| f == "parse_port")
+        .collect();
+    assert!(
+        !port.is_empty() && port.iter().all(|(_, _, s)| s == "proved"),
+        "{port:?}"
     );
 }

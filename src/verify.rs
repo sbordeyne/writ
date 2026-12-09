@@ -76,6 +76,8 @@ enum Sort {
     Bool,
     /// A record or enum, as an SMT datatype of this name.
     Data(String),
+    /// A `String`.
+    Str,
     /// A `List`.
     Seq(Box<Sort>),
     /// An interface or extern type: values are only compared and passed to
@@ -89,6 +91,7 @@ impl Sort {
             Sort::Int => "Int".to_string(),
             Sort::Bool => "Bool".to_string(),
             Sort::Data(name) => name.clone(),
+            Sort::Str => "String".to_string(),
             Sort::Seq(elem) => format!("(Seq {})", elem.smt()),
             Sort::Opaque(name) => name.clone(),
         }
@@ -407,6 +410,7 @@ impl<'e, 'a> Body<'e, 'a> {
         match t {
             t if t.is(ty::INT) => Ok(Sort::Int),
             t if t.is(ty::BOOL) => Ok(Sort::Bool),
+            t if t.is(ty::STRING) => Ok(Sort::Str),
             ty::Ty::Named(def, args) if def.0 == ty::LIST && args.len() == 1 => {
                 Ok(Sort::Seq(Box::new(self.ty_sort(&args[0])?)))
             }
@@ -842,13 +846,7 @@ impl<'e, 'a> Body<'e, 'a> {
                         (None, None) => "0".to_string(),
                         (None, Some(_)) => return Err("`return` without a value".to_string()),
                     };
-                    let g = self.guard();
-                    let previous = self.state.ret.clone().unwrap_or_else(|| v.clone());
-                    self.state.ret = Some(format!("(ite {g} {v} {previous})"));
-                    self.state.done = Some(match &self.state.done {
-                        Some(done) => format!("(or {done} {g})"),
-                        None => g,
-                    });
+                    self.return_value(&v, None);
                 }
                 StmtKind::While {
                     cond,
@@ -879,6 +877,53 @@ impl<'e, 'a> Body<'e, 'a> {
             }
         }
         Ok(value)
+    }
+
+    /// Returns `v` from the function, on the current path and, if given,
+    /// only when `when` holds.
+    fn return_value(&mut self, v: &str, when: Option<&str>) {
+        let mut g = self.guard();
+        if let Some(c) = when {
+            g = and(&[g, c.to_string()]);
+        }
+        let previous = self.state.ret.clone().unwrap_or_else(|| v.to_string());
+        self.state.ret = Some(format!("(ite {g} {v} {previous})"));
+        self.state.done = Some(match &self.state.done {
+            Some(done) => format!("(or {done} {g})"),
+            None => g,
+        });
+    }
+
+    /// `e?`: the payload of `Ok` or `Some`; otherwise the function returns the
+    /// `Err` (rebuilt in its own result type) or `None`.
+    fn try_expr(&mut self, inner: &'a Expr) -> T<String> {
+        let t = self.expr(inner)?;
+        let sort = self.sort_of_expr(inner)?;
+        let dt = self.datatype_by_sort(&sort).ok_or("`?`")?;
+        let (ok, err) = match dt.def.as_str() {
+            ty::RESULT => ("Ok", "Err"),
+            ty::OPTION => ("Some", "None"),
+            _ => return Err("`?` on something other than `Result` or `Option`".to_string()),
+        };
+        let (ok_ctor, _) = self.ctor_in(&format!("{}::{ok}", dt.def), &sort)?;
+        let (err_ctor, _) = self.ctor_in(&format!("{}::{err}", dt.def), &sort)?;
+        let ret = self
+            .f
+            .sig
+            .ret
+            .as_ref()
+            .ok_or("`?` in a function returning `Unit`")?;
+        let ret_sort = self.sort_of(ret)?;
+        let (out_ctor, _) = self.ctor_in(&format!("{}::{err}", dt.def), &ret_sort)?;
+        let payload: Vec<String> = err_ctor
+            .fields
+            .iter()
+            .map(|(_, sel, _)| format!("({sel} {t})"))
+            .collect();
+        let failed = format!("((_ is {}) {t})", err_ctor.name);
+        self.return_value(&apply(&out_ctor.name, &payload), Some(&failed));
+        let (_, sel, _) = ok_ctor.fields.first().ok_or("`?`")?;
+        Ok(format!("({sel} {t})"))
     }
 
     /// Gives `target` (a variable, or a field reached through one) the value
@@ -1402,6 +1447,19 @@ impl<'e, 'a> Body<'e, 'a> {
                     self.path.pop();
                 }
                 let b = b?;
+                let strings = matches!(
+                    op,
+                    BinOp::Add | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                ) && self.sort_of_expr(lhs)? == Sort::Str;
+                if strings {
+                    return Ok(match op {
+                        BinOp::Add => format!("(str.++ {a} {b})"),
+                        BinOp::Lt => format!("(str.< {a} {b})"),
+                        BinOp::Le => format!("(str.<= {a} {b})"),
+                        BinOp::Gt => format!("(str.< {b} {a})"),
+                        _ => format!("(str.<= {b} {a})"),
+                    });
+                }
                 Ok(match op {
                     BinOp::Implies => format!("(=> {a} {b})"),
                     BinOp::And => format!("(and {a} {b})"),
@@ -1424,7 +1482,31 @@ impl<'e, 'a> Body<'e, 'a> {
                 else_block,
             } => self.if_expr(branches, else_block.as_ref()),
             ExprKind::Call { callee, args } => self.call(e, callee, args),
-            ExprKind::Lit(_) => Err("non-numeric literal".to_string()),
+            ExprKind::Lit(Lit::Str(text)) => Ok(smt_string(text)),
+            ExprKind::Lit(_) => Err("floating-point literal".to_string()),
+            ExprKind::Interpolated(parts) => {
+                let mut terms = Vec::new();
+                for part in parts {
+                    terms.push(match part {
+                        StrPart::Text(text) => smt_string(text),
+                        StrPart::Expr(e) => {
+                            let t = self.expr(e)?;
+                            match self.sort_of_expr(e)? {
+                                Sort::Str => t,
+                                Sort::Int => int_to_string(&t),
+                                Sort::Bool => format!("(ite {t} \"true\" \"false\")"),
+                                _ => return Err(format!("`{}` in a string", self.src(e.span))),
+                            }
+                        }
+                    });
+                }
+                Ok(match terms.as_slice() {
+                    [] => "\"\"".to_string(),
+                    [one] => one.clone(),
+                    many => format!("(str.++ {})", many.join(" ")),
+                })
+            }
+            ExprKind::Try(inner) => self.try_expr(inner),
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms),
             ExprKind::Hole(_) => Err("typed hole".to_string()),
             _ => Err(format!("`{}`", self.src(e.span))),
@@ -1484,7 +1566,8 @@ impl<'e, 'a> Body<'e, 'a> {
                 let v = match lit {
                     Lit::Int(t) => t.replace('_', ""),
                     Lit::Bool(b) => b.to_string(),
-                    _ => return Err("pattern on a non-numeric literal".to_string()),
+                    Lit::Str(text) => smt_string(text),
+                    _ => return Err("pattern on a floating-point literal".to_string()),
                 };
                 let v = if *negative { format!("(- {v})") } else { v };
                 (format!("(= {term} {v})"), Vec::new())
@@ -1738,6 +1821,7 @@ impl<'e, 'a> Body<'e, 'a> {
         let owner = match &sort {
             Sort::Int => ty::INT.to_string(),
             Sort::Bool => ty::BOOL.to_string(),
+            Sort::Str => ty::STRING.to_string(),
             Sort::Seq(_) => ty::LIST.to_string(),
             Sort::Data(_) => self.datatype_by_sort(&sort).ok_or("method call")?.def,
             Sort::Opaque(name) => self.opaques.get(name).cloned().ok_or("method call")?,
@@ -1988,6 +2072,8 @@ impl<'e, 'a> Body<'e, 'a> {
         let a0 = args.first().map(String::as_str).unwrap_or("");
         let variant = |v: &str| format!("{owner}::{v}");
         Ok(match (owner, method, sort) {
+            (ty::STRING, "len", Some(_)) => Some(format!("(str.len {r})")),
+            (ty::INT, "to_string", Some(_)) => Some(int_to_string(r)),
             (ty::LIST, "len", Some(_)) => Some(format!("(seq.len {r})")),
             (ty::LIST, "at", Some(_)) => Some(format!("(seq.nth {r} {a0})")),
             (ty::LIST, "push", Some(_)) => Some(format!("(seq.++ {r} (seq.unit {a0}))")),
@@ -2070,6 +2156,26 @@ fn type_key(def: &str, args: &[ty::Ty]) -> String {
     }
     let args: Vec<String> = args.iter().map(|a| format!("{a:?}")).collect();
     format!("{def}<{}>", args.join(","))
+}
+
+/// A string literal in SMT-LIB: `"` doubled, anything but printable ASCII as `\u{..}`.
+fn smt_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\"\""),
+            ' '..='~' if c != '\\' => out.push(c),
+            _ => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// What `Int.to_string` and interpolation print: the decimal digits, with a
+/// leading `-` for a negative number.
+fn int_to_string(t: &str) -> String {
+    format!("(ite (>= {t} 0) (str.from_int {t}) (str.++ \"-\" (str.from_int (- {t}))))")
 }
 
 /// `body` for every index `q` of the sequence `seq`.
@@ -2224,11 +2330,70 @@ enum Sexp {
     List(Vec<Sexp>),
 }
 
+/// Splits solver output into parentheses, string literals and atoms.
+fn sexp_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '(' | ')' => out.push(c.to_string()),
+            '"' => {
+                let mut lit = String::from('"');
+                while let Some(d) = chars.next() {
+                    lit.push(d);
+                    if d == '"' {
+                        if chars.peek() == Some(&'"') {
+                            lit.push(chars.next().unwrap_or('"'));
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                out.push(lit);
+            }
+            c if c.is_whitespace() => {}
+            _ => {
+                let mut atom = c.to_string();
+                while let Some(&d) = chars.peek() {
+                    if d.is_whitespace() || d == '(' || d == ')' {
+                        break;
+                    }
+                    atom.push(d);
+                    chars.next();
+                }
+                out.push(atom);
+            }
+        }
+    }
+    out
+}
+
+/// An SMT-LIB string literal shown as a Writ one.
+fn writ_string(lit: &str) -> String {
+    let inner = &lit[1..lit.len().saturating_sub(1).max(1)];
+    let mut text = String::new();
+    let mut rest = inner.replace("\"\"", "\"");
+    while let Some(at) = rest.find("\\u{") {
+        text.push_str(&rest[..at]);
+        let tail = &rest[at + 3..];
+        let end = tail.find('}').unwrap_or(0);
+        match u32::from_str_radix(&tail[..end], 16)
+            .ok()
+            .and_then(char::from_u32)
+        {
+            Some(c) => text.push(c),
+            None => text.push_str("\\u{"),
+        }
+        rest = tail[end + 1..].to_string();
+    }
+    text.push_str(&rest);
+    format!("\"{}\"", crate::token::escape(&text, false))
+}
+
 fn parse_sexps(text: &str) -> Vec<Sexp> {
-    let spaced = text.replace('(', " ( ").replace(')', " ) ");
     let mut stack: Vec<Vec<Sexp>> = vec![Vec::new()];
-    for t in spaced.split_whitespace() {
-        match t {
+    for t in sexp_tokens(text) {
+        match t.as_str() {
             "(" => stack.push(Vec::new()),
             ")" => {
                 let list = stack.pop().unwrap_or_default();
@@ -2239,7 +2404,7 @@ fn parse_sexps(text: &str) -> Vec<Sexp> {
             }
             _ => {
                 if let Some(top) = stack.last_mut() {
-                    top.push(Sexp::Atom(t.to_string()));
+                    top.push(Sexp::Atom(t));
                 }
             }
         }
@@ -2251,6 +2416,7 @@ fn parse_sexps(text: &str) -> Vec<Sexp> {
 fn show_value(v: &Sexp, ctors: &[(String, String, Vec<String>)]) -> String {
     let ctor = |name: &str| ctors.iter().find(|(smt, _, _)| smt == name);
     match v {
+        Sexp::Atom(a) if a.starts_with('"') => writ_string(a),
         Sexp::Atom(a) => ctor(a).map_or_else(|| a.clone(), |(_, writ, _)| writ.clone()),
         Sexp::List(items) => match items.as_slice() {
             [Sexp::Atom(minus), x] if minus == "-" => format!("-{}", show_value(x, ctors)),
