@@ -93,7 +93,7 @@ end impl
 
 test "withdraw refuses overdrafts" do
     let account = Account { id: 1, balance: 50, daily_limit: 500, frozen: false }
-    var ledger = MemoryLedger { accounts: Map.empty().insert(key: 1, value: account) }
+    var ledger: Ledger = MemoryLedger { accounts: Map.empty().insert(key: 1, value: account) }
     let outcome = withdraw(ledger: ledger, acct: 1, amount: 80)
     assert outcome == Err(InsufficientFunds { balance: 50 })
 end test

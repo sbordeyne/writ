@@ -84,6 +84,7 @@ main.writ:12:9 ?todo: Int  (in scope: total, count)
 * Refinements are type checked: in `T where > v` and `T where lo..hi`, the values have type `T`, and `T` must
   be ordered (a range needs `Int` or `Float`). A predicate (`where sorted`, `where between(low: 1, high: 9)`)
   is a function returning `Bool` whose first parameter is the refined value; the arguments fill the others.
+* A `var` argument must have exactly the parameter's type (E0300, with a fix that annotates the binding), so the value written back always fits it (D068).
 * A value changes only through a `var` binding or parameter, or through `self` in a `var self` method (D054). Calling a `var self` method or passing an argument to a `var` parameter needs such a place too.
 
 ## Capabilities (M3)

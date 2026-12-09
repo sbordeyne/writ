@@ -959,7 +959,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
                 let map = self.fresh_map(&self.env.generic_ids(*module, &sig.generics), e.span);
                 let params = self.sig_params(*module, sig, &map);
                 self.args(&params, args, e.span, &sig.name.name);
-                self.var_args(sig, args);
+                self.var_args(sig, &params, args);
                 return self.sig_ret(*module, sig, &map);
             }
         }
@@ -1038,7 +1038,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         let (map, _) = self.instantiate(method, span);
         let params = self.sig_params(method.module, method.sig, &map);
         self.args(&params, args, span, &name.name);
-        self.var_args(method.sig, args);
+        self.var_args(method.sig, &params, args);
         self.sig_ret(method.module, method.sig, &map)
     }
 
@@ -1100,12 +1100,12 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         }
         let params = self.sig_params(method.module, method.sig, &map);
         self.args(&params, args, span, &name.name);
-        self.var_args(method.sig, args);
+        self.var_args(method.sig, &params, args);
         self.sig_ret(method.module, method.sig, &map)
     }
 
     /// An argument for a `var` parameter must be a place the caller can change.
-    fn var_args(&mut self, sig: &FnSig, args: &[Arg]) {
+    fn var_args(&mut self, sig: &FnSig, params: &[(String, Ty)], args: &[Arg]) {
         let named: Vec<(&str, bool)> = sig
             .params
             .iter()
@@ -1125,8 +1125,56 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
                     sig.name.name
                 );
                 self.require_mutable(&arg.value, Some(why));
+                if let Some((_, expected)) = params.iter().find(|(n, _)| n == name) {
+                    self.exact_var_type(&arg.value, expected, &sig.name.name, name);
+                }
             }
         }
+    }
+
+    /// D068: a `var` argument has exactly the parameter's type, so the value
+    /// written back always fits the caller's binding. The fix annotates the binding.
+    fn exact_var_type(&mut self, arg: &Expr, expected: &Ty, callee: &str, param: &str) {
+        let ExprKind::Name(name) = &arg.kind else {
+            return;
+        };
+        let Some(def) = self.def_at(arg.span) else {
+            return;
+        };
+        let Some(actual) = self.locals.get(&def.0) else {
+            return;
+        };
+        let (actual, expected) = (self.infer.zonk(actual), self.infer.zonk(expected));
+        if actual == expected || !actual.is_known() || !expected.is_known() {
+            return;
+        }
+        let mut d = Diagnostic::error(
+            codes::TYPE_MISMATCH,
+            arg.span,
+            format!(
+                "`{callee}` writes a `{expected}` back into `{name}`, which is a `{actual}`: a `var` argument must have exactly the parameter's type (`var {param}: {expected}`)"
+            ),
+        )
+        .with_help(format!("declare the binding with the parameter's type: `var {name}: {expected} = ...`"));
+        if let Some(at) = self.unannotated_binding_end(&def) {
+            d = d.with_fix(
+                format!("annotate `{name}` as `{expected}`"),
+                vec![Edit {
+                    span: Span::at(at),
+                    replacement: format!(": {expected}"),
+                }],
+            );
+        }
+        self.report(d);
+    }
+
+    /// End of a binding's name (`local:<offset>`) when no `: Type` follows it.
+    fn unannotated_binding_end(&self, def: &DefId) -> Option<usize> {
+        let at: usize = def.0.strip_prefix("local:")?.parse().ok()?;
+        let src = self.src();
+        let len = src[at..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
+        let end = at + len;
+        (!src[end..].trim_start().starts_with(':')).then_some(end)
     }
 
     fn no_method(&mut self, recv: &Ty, name: &Ident, candidates: &[&str]) {

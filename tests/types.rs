@@ -541,3 +541,17 @@ fn uninferable_lets_need_an_annotation() {
     ok("fn f() -> List<Int>\ndo\n    var xs = List.empty()\n    xs = xs.push(1)\n    xs\nend f\n");
     ok("fn f() -> Int\ndo\n    let x = ?\n    1\nend f\n");
 }
+
+#[test]
+fn var_arguments_have_exactly_the_parameter_type() {
+    let src = format!(
+        "{LEDGER}impl Store for Memory\n    fn get(self, key: Int) -> Int\n    do\n        key\n    end get\n\n    fn put(self, key: Int, value: Int) -> Store\n    do\n        self\n    end put\nend impl\n\nfn reset(var s: Store) -> Unit\ndo\n    s = s.put(key: 0, value: 0)\nend reset\n\nfn f() -> Unit\ndo\n    var m = Memory {{ items: [] }}\n    reset(m)\nend f\n"
+    );
+    assert_eq!(codes(&src), vec!["E0300"]);
+    let (text, left) = fixed(&src);
+    assert!(
+        text.contains("    var m: Store = Memory { items: [] }"),
+        "{text}"
+    );
+    assert!(left.is_empty(), "{left:?}");
+}
