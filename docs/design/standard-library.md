@@ -1,6 +1,6 @@
 # Design: the standard library
 
-Status: **proposal**, for Simon's review. Nothing here is implemented yet, except the modules already in
+Status: **accepted** (Simon answered Q23–Q40 in Iteration 15). Nothing here is implemented yet, except the modules already in
 `std/` (`prelude`, `collections`, `sys`, `db`, `money`). Questions are at the end (Q23–Q40). They continue
 the numbering of `docs/design/codegen.md`.
 
@@ -70,8 +70,8 @@ who reads `std.http` once does not re-learn the routing library of every project
 8. **One obvious way.** No two modules do the same thing, and there are no aliases "for convenience".
    When an API changes, `writ fix` rewrites the callers.
 9. **Written in Writ where possible.** `std` source is reviewable, content-hashed (D087) and verified
-   like user code. `extern` only for primitives, performance and security-critical code, implemented by
-   the runtime (Q30).
+   like user code, crypto, TLS, compression and SQL included (Q30). `extern` only for primitives the
+   language cannot express: memory layout, I/O, and constant-time operations for crypto.
 10. **Versioned with the language.** `std` has no version of its own. A module is *stable* or
     *provisional*; a provisional API can change, with a `writ fix` migration.
 
@@ -602,8 +602,21 @@ drift from the code.
 | `Bytes` | `Bytes`; base64 text in JSON and YAML | |
 | `Time.*` | `Time`; RFC 3339 text in JSON | Native in TOML and YAML. |
 
-**Names.** Fields are `snake_case`. `options.keys = Data.Keys.Camel` (or `Kebab`, `Pascal`) converts all
-keys of a document at once. A single unusual name takes a hand-written `impl` (Q24).
+**Names.** Fields are `snake_case`. A field takes another name in documents with an attribute (Q24):
+
+```writ
+pub record User
+    intent "A user as the accounts API sends it."
+    @data(name: "userId")
+    user_id: Int where > 0
+    @data(skip_if_none: true)
+    nickname: Option<String>
+end User
+```
+
+Attributes are new syntax: `@name(label: value, ...)` on the line before a field (and later a record or
+variant), with literal arguments only. They change how a value is encoded, never what it means, and
+`writ diff` reports them as a change of format.
 
 ### Format modules
 
@@ -869,8 +882,9 @@ Behaviour:
 * TLS is verified against the system roots by default. Turning verification off needs
   `Tls.insecure_for_tests()`, which only `test` blocks may call.
 * `Http.Retry` retries idempotent methods with exponential backoff and jitter, and is off by default.
-* `Net.Response` (D081) stays as the shortcut `net.get`'s result. `Http.Response.body` is `Bytes`, with
-  `text()` and `json<T>()` (Q35).
+* `net.get` stays the one-line shortcut, but its `Net.Response.body` becomes `Bytes`, like
+  `Http.Response.body`; both have `text()` and `json<T>()` (Q35, revises D081). `writ fix` rewrites
+  `response.body` to `response.text()?` in existing code.
 
 ### HTTP server
 
@@ -1229,9 +1243,10 @@ let user = UsersClient.get_user(net, Grpc.Target.parse("dns:///users:50051")?, G
   * The system root store; mutual TLS.
   * TLS 1.2 and 1.3 only.
   * ACME certificates are P3.
-* **Where this code comes from.** These are the modules most likely to use vetted native libraries
-  rather than Writ code (Q30). Bugs there are security bugs, and constant-time behaviour needs control
-  over the generated code.
+* **Where this code comes from.** Written in Writ (Q30), on a handful of runtime primitives that the
+  optimiser must not touch: constant-time comparison, selection and zeroing. Every algorithm is checked
+  against official test vectors (NIST CAVP, Wycheproof) in `writ test`, and its contracts are verified
+  like any other code. TLS comes after the primitives it builds on, so it moves to a later step.
 
 ## Templates, HTML, diff, mail
 
@@ -1358,15 +1373,16 @@ Benchmarks (`writ bench`) are tooling, not `std`. They are left for later.
 | Text, collections algorithms, time arithmetic, formats (JSON, YAML, TOML, INI, CSV, XML), URL, router, middleware, templates, diff, CLI, protobuf wire format | Yes: reviewable, verified, content-hashed | – |
 | `String`, `List`, `Map`, `Bytes` primitives; number formatting | – | Yes, for speed and memory layout |
 | Regex engine | Yes (compiled to an automaton) | Possibly, later, for speed |
-| Crypto, TLS | – | Yes: vetted libraries (Q30) |
-| Compression | – | Yes |
-| SQLite | – | Yes: the SQLite C amalgamation |
+| Crypto, TLS | Yes (Q30) | Constant-time primitives only |
+| Compression | Yes | – |
+| SQL database | Yes: a SQLite-compatible engine, a large project (Q30) | – |
 | HTTP/1.1, HTTP/2 framing | Yes | The I/O loop and fibers are native |
 | Time zone data, Unicode tables | Generated Writ data | – |
 
 * Only what a program reaches is compiled. Lowering already emits only reachable functions, so
   batteries do not make every binary heavy.
-* Each native library needs a line in `docs/DECISIONS.md` (project rule).
+* No native library: everything above the primitives is Writ code (Q30), reviewed and verified like user
+  code. Until the SQL engine exists, `Db.Table` (D081) is the embedded store.
 * In `writ test`, the interpreter implements the `extern fn`s first. Compiled programs get them as the
   runtime grows (codegen prototype steps 3 and 4).
 
@@ -1392,44 +1408,44 @@ flowchart LR
 | S2 | 17 | P0 | `Data`, automatic `ToData`/`FromData` (compiler support), `std.json`, `std.time` with tzdata, `std.log` | Q23, Q39 |
 | S3 | 18–19 | P0 | `Url`, HTTP/1.1 client and server, router, middleware, cookies, static files, `std.testing` | S2; runtime fibers for real serving (Q27, Q28) |
 | S4 | 20 | P1 | YAML (with comment-keeping edits), TOML, INI, CSV, `std.regex`, `std.unicode`, `std.cli`, `std.path`, `std.glob`, more `Fs` | S2; Q25 for help text |
-| S5 | 21–22 | P1 | `std.crypto`, `std.tls`, `std.uuid`, `std.compress`, `std.archive`, `std.sql` (SQLite), `std.template`, `std.diff`, `std.process`, `std.tasks`, `std.decimal`, `std.stats`, `std.collections` additions | Q30 native libraries |
-| S6 | 23–24 | P1/P2 | `std.proto` + `writ proto gen`, HTTP/2, `std.grpc` server and client, health, reflection | S5 (TLS, ALPN) |
-| S7 | 25+ | P2 | `std.xml`, `std.cbor`, `std.mail`, `std.websocket`, TCP/UDP sockets, PostgreSQL, `std.metrics`, `std.ratio`, HTML parser | Q29 scoped capabilities or resource types |
+| S5 | 21–22 | P1 | `std.crypto` (hashes, HMAC, AEAD, signatures, in Writ), `std.uuid`, `std.compress`, `std.archive`, `std.template`, `std.diff`, `std.process`, `std.tasks`, `std.decimal`, `std.stats`, `std.collections` additions | constant-time primitives in the runtime |
+| S6 | 23–25 | P1/P2 | `std.tls` (in Writ), `std.proto` + `writ proto gen`, HTTP/2, `std.grpc` server and client, health, reflection | S5 crypto |
+| S7 | 26+ | P2 | `std.sql` (SQLite-compatible engine in Writ), `std.xml`, `std.cbor`, `std.mail`, `std.websocket`, TCP/UDP sockets, PostgreSQL wire protocol, `std.metrics`, `std.ratio`, HTML parser | Q29 scoped capabilities or resource types |
 
 ## Questions
 
 | # | Question | Options | Recommended |
 |---|----------|---------|-------------|
-| Q23 | How do typed values become JSON, YAML, etc., without macros? | **A.** Only the dynamic `Data` tree; users convert by hand. **B.** `Data` plus `ToData`/`FromData` implemented automatically by the compiler for every record and enum (structural), overridable by a hand-written `impl`. **C.** Hand-written `impl`s only. | **B**: one line for the common case, and decoding checks refinements and invariants for free. |
-| Q24 | Field renames (`userId`) without attributes | **A.** Whole-document key styles (`Data.Keys.Camel`) plus a hand-written `impl` for exceptions. **B.** Add attribute syntax (`@data(name: "userId")`). | **A** now. Revisit B if hand-written `impl`s become common. |
-| Q25 | Field-level `intent` in records | **A.** Allow `intent "..."` after a field, used by CLI help, API docs and JSON Schema. **B.** No; descriptions live elsewhere. | **A**. It is a grammar change, so GRAMMAR.md is updated in the same commit. |
-| Q26 | Protobuf source of truth | **A.** `.proto` files; `writ proto gen` writes Writ code that is committed. **B.** Writ records as the schema, with field numbers (needs attributes). **C.** Import `.proto` at build time (`use proto "..."`, new syntax). | **A**: interoperable with other languages, reviewable, no new syntax. |
-| Q27 | Concurrency in user code | **A.** None: only the runtime runs requests concurrently. **B.** A `Tasks` capability with structured `all`, `first` and `within`, on runtime fibers. **C.** `async`/`await`. | **B**, which includes A. No function colouring. Should closures stored in a router count as "storing" a capability (D052)? Recommended: no, since they are created where the capability is a parameter. |
-| Q28 | Threads and memory for servers (extends codegen Q19) | **A.** One OS thread per process, fibers on it, scale with processes. **B.** Worker isolates with their own heaps; immutable captured values copied per worker. **C.** Atomic counts and a shared heap. | **A** first, **B** when one core is not enough. Both keep counts non-atomic. |
-| Q29 | Streaming and handles before linear types | **A.** Fold-style APIs (`fold_lines`, `fold_chunks`). **B.** Scoped capabilities: a handle passed to a closure that cannot return or store it (a new E04xx rule). **C.** Wait for linear resource types. | **A** and **B** now, **C** later for the remaining cases. |
-| Q30 | Native code inside `std` | **A.** Vetted libraries in the runtime for crypto, TLS, compression and SQLite, each with a decision line. **B.** Everything written in Writ. | **A**: writing TLS and crypto from scratch is a risk Writ does not need. Everything else in Writ. |
-| Q31 | Layout of the existing `std.sys` | **A.** One module per topic (`std.fs`, `std.http`, `std.time`, `std.random`). `std.sys` re-exports them for a while, then goes, with a `writ fix` rewrite. **B.** Keep the capabilities in `std.sys`. | **A**: a capability's types and helpers live together. |
-| Q32 | Printing | **A.** A `Console` capability. **B.** An ambient `print`. | **A**: output is an effect, and `writ caps main` must show it. |
-| Q33 | Arguments, environment and exit status | **A.** From the `Env` capability; `main` returns `Result` or `Env.Exit`. **B.** Arguments as a non-capability parameter of `main` (revises D056). | **A**: no change to D056. |
-| Q34 | Packages | **A.** None, ever. **B.** Content-addressed, vendored, capability-confined, no version solver, no build scripts. **C.** A conventional registry with semver ranges. | **B**, when packages come; the standard library keeps them rare. |
-| Q35 | `Net.Response.body`: `String` or `Bytes`? | **A.** Change to `Bytes` with `text()` and `json<T>()`, rewritten by `writ fix`. **B.** Keep `String`; add `Http.Response` with `Bytes`. | **B**: `Net.get` stays the simple shortcut (D081); `Http` is the full API. |
-| Q36 | A compact binary format | **A.** CBOR (RFC 8949). **B.** MessagePack. **C.** None besides protobuf. | **A**, as P2: an IETF standard, and it maps exactly onto `Data`. |
-| Q37 | Are the `ensures` of `std`'s `extern fn`s checked at runtime? | **A.** In `writ test`, not in compiled programs. **B.** Never: they are trusted facts for `writ verify`. **C.** Always. | **A**: tests catch a wrong runtime, and builds stay fast. |
-| Q38 | HTTP handler shape | **A.** `fn(Http.Request) -> Http.Response`, with `Http.respond(result)` for handlers that return `Result<Http.Response, Http.Problem>`. **B.** Handlers return `Result` directly. | **A**: the simplest type in the router; `?` still works through `Http.respond`. |
-| Q39 | Time zone data | **A.** Embed IANA tzdata in programs that use zones. **B.** Read the system's `/usr/share/zoneinfo`. | **A**: same results everywhere, including minimal containers. |
-| Q40 | Regex engine | **A.** Linear time (RE2: no backreferences, no look-around). **B.** Backtracking (PCRE features). | **A**: no catastrophic backtracking on untrusted input. |
+| Q23 | How do typed values become JSON, YAML, etc., without macros? | **A.** Only the dynamic `Data` tree; users convert by hand. **B.** `Data` plus `ToData`/`FromData` implemented automatically by the compiler for every record and enum (structural), overridable by a hand-written `impl`. **C.** Hand-written `impl`s only. | **Answered (Simon):** B. |
+| Q24 | Field renames (`userId`) without attributes | **A.** Whole-document key styles (`Data.Keys.Camel`) plus a hand-written `impl` for exceptions. **B.** Add attribute syntax (`@data(name: "userId")`). | **Answered (Simon):** B, attributes. |
+| Q25 | Field-level `intent` in records | **A.** Allow `intent "..."` after a field, used by CLI help, API docs and JSON Schema. **B.** No; descriptions live elsewhere. | **Answered (Simon):** A. |
+| Q26 | Protobuf source of truth | **A.** `.proto` files; `writ proto gen` writes Writ code that is committed. **B.** Writ records as the schema, with field numbers (needs attributes). **C.** Import `.proto` at build time (`use proto "..."`, new syntax). | **Answered (Simon):** A. |
+| Q27 | Concurrency in user code | **A.** None: only the runtime runs requests concurrently. **B.** A `Tasks` capability with structured `all`, `first` and `within`, on runtime fibers. **C.** `async`/`await`. | **Answered (Simon):** B; closures stored in a router are not storing a capability. |
+| Q28 | Threads and memory for servers (extends codegen Q19) | **A.** One OS thread per process, fibers on it, scale with processes. **B.** Worker isolates with their own heaps; immutable captured values copied per worker. **C.** Atomic counts and a shared heap. | **Answered (Simon):** A, then B. |
+| Q29 | Streaming and handles before linear types | **A.** Fold-style APIs (`fold_lines`, `fold_chunks`). **B.** Scoped capabilities: a handle passed to a closure that cannot return or store it (a new E04xx rule). **C.** Wait for linear resource types. | **Answered (Simon):** A and B now, C later. |
+| Q30 | Native code inside `std` | **A.** Vetted libraries in the runtime for crypto, TLS, compression and SQLite, each with a decision line. **B.** Everything written in Writ. | **Answered (Simon):** B, everything in Writ, on constant-time runtime primitives. |
+| Q31 | Layout of the existing `std.sys` | **A.** One module per topic (`std.fs`, `std.http`, `std.time`, `std.random`). `std.sys` re-exports them for a while, then goes, with a `writ fix` rewrite. **B.** Keep the capabilities in `std.sys`. | **Answered (Simon):** A. |
+| Q32 | Printing | **A.** A `Console` capability. **B.** An ambient `print`. | **Answered (Simon):** A. |
+| Q33 | Arguments, environment and exit status | **A.** From the `Env` capability; `main` returns `Result` or `Env.Exit`. **B.** Arguments as a non-capability parameter of `main` (revises D056). | **Answered (Simon):** A. |
+| Q34 | Packages | **A.** None, ever. **B.** Content-addressed, vendored, capability-confined, no version solver, no build scripts. **C.** A conventional registry with semver ranges. | **Answered (Simon):** B. |
+| Q35 | `Net.Response.body`: `String` or `Bytes`? | **A.** Change to `Bytes` with `text()` and `json<T>()`, rewritten by `writ fix`. **B.** Keep `String`; add `Http.Response` with `Bytes`. | **Answered (Simon):** A, `Bytes` everywhere. |
+| Q36 | A compact binary format | **A.** CBOR (RFC 8949). **B.** MessagePack. **C.** None besides protobuf. | **Answered (Simon):** A, as P2. |
+| Q37 | Are the `ensures` of `std`'s `extern fn`s checked at runtime? | **A.** In `writ test`, not in compiled programs. **B.** Never: they are trusted facts for `writ verify`. **C.** Always. | **Answered (Simon):** A. |
+| Q38 | HTTP handler shape | **A.** `fn(Http.Request) -> Http.Response`, with `Http.respond(result)` for handlers that return `Result<Http.Response, Http.Problem>`. **B.** Handlers return `Result` directly. | **Answered (Simon):** A. |
+| Q39 | Time zone data | **A.** Embed IANA tzdata in programs that use zones. **B.** Read the system's `/usr/share/zoneinfo`. | **Answered (Simon):** A. |
+| Q40 | Regex engine | **A.** Linear time (RE2: no backreferences, no look-around). **B.** Backtracking (PCRE features). | **Answered (Simon):** A. |
 
 ### Points that touch existing decisions
 
 * **D052 (no capability stored in data).** Routers and middleware store closures that capture
   capabilities. D052 already allows the capture. Q27 asks to confirm that storing such a closure in a
-  record (the router) is acceptable.
+  record (the router) is acceptable: yes (Q27).
 * **D055 / D091 (fakes).** The table of fakes extends them to every new capability. The new test-only
   controls follow E0404.
 * **D056 (`main` takes only capabilities).** It is kept: arguments come from `Env` (Q33). `main` may also
   return `Env.Exit`, which extends E0403's list.
 * **D069 (`Clock.now() -> Int`).** It is kept; `instant()` is added beside it.
-* **D081 (`Net.get`/`post`, `String` paths, `Db.Table`).** All kept. `Http` is a separate, fuller API
-  (Q35).
+* **D081 (`Net.get`/`post`, `String` paths, `Db.Table`).** Kept, except that response bodies become
+  `Bytes` (Q35). `Http` is a separate, fuller API.
 * **Codegen Q19 (non-atomic counts).** Q28 shows that it is compatible with a production HTTP server, if
   fibers share one thread per heap.

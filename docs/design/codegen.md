@@ -139,8 +139,8 @@ flowchart LR
 
 | # | Question | Options | Recommended |
 |---|----------|---------|-------------|
-| Q18 | Unbounded `Int` | **A.** Tagged word, with a big integer on overflow (exact, as the interpreter). **B.** `i64` that traps on overflow (simple and fast; differs from the interpreter beyond 64 bits). | **A**, with `i64` wherever the refinement fits: exact everywhere, fast where it matters. |
-| Q19 | Threads | **A.** None for now: non-atomic counts. **B.** Plan for them now: atomic counts, or per-thread heaps. | **A**: concurrency deserves its own design (structured, through capabilities). |
-| Q20 | A failed contract at runtime | **A.** Stop the program with the message and location. **B.** Turn it into an error value the caller can handle. | **A**: a contract failure is a bug; the reviewer reads the contracts, not error handling for them. |
-| Q21 | Generics | **A.** Monomorphise. **B.** One compiled body over boxed values. | **A**: matches the verifier; Cranelift keeps builds fast despite larger code. |
+| Q18 | Unbounded `Int` | **A.** Tagged word, with a big integer on overflow (exact, as the interpreter). **B.** `i64` that traps on overflow (simple and fast; differs from the interpreter beyond 64 bits). | **Answered (Simon):** A, exact, with `i64` wherever a refinement proves it fits. Comes with heap values; until then D097. |
+| Q19 | Threads | **A.** None for now: non-atomic counts. **B.** Plan for them now: atomic counts, or per-thread heaps. | **Answered (Simon, via Q28):** A, non-atomic counts; one thread per heap, worker isolates later. |
+| Q20 | A failed contract at runtime | **A.** Stop the program with the message and location. **B.** Turn it into an error value the caller can handle. | **Adopted (default):** A. |
+| Q21 | Generics | **A.** Monomorphise. **B.** One compiled body over boxed values. | **Adopted (default):** A. |
 | Q22 | Add Cranelift and start the prototype (steps 1–2)? | Yes / not yet | **Answered (Simon):** yes, Cranelift first, LLVM later behind `--compiler` (D095). |

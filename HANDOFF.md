@@ -323,7 +323,9 @@ keep going. Simon will confirm or overturn them in batches.
 | Q10 | Should `match` arms on enums from another module need qualification? | No (D027, approximated until types narrow it). |
 | Q11–Q16 | `Fs`, `Db` and `Net` APIs | The recommended answers (D081, `docs/design/io-capabilities.md`). |
 | Q17 | Should tests that take `Net` run by default now that its fake only answers stubs? | Yes: `--allow-net` is gone (D091). |
-| Q18–Q22 | Code generation: `Int` representation, threads, runtime contract failures, generics, adding Cranelift | Open: see `docs/design/codegen.md`. |
+| Q18–Q22 | Code generation | Exact `Int` with an `i64` fast path (D099); non-atomic counts; a failed contract stops the program; monomorphisation; Cranelift first, LLVM later (D095). See `docs/design/codegen.md`. |
+| Q23–Q40 | Standard library | Accepted (D100–D103): see `docs/design/standard-library.md`. Notably everything in Writ, crypto included (D101), and attributes for format options (D102). |
+| – | Termination, helper opacity, `binary_search` invariant | Optional `decreases`; contracts only; keep it (D104). |
 
 ## 7. Working agreement
 
