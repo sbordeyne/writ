@@ -1973,6 +1973,23 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Some(Int(i)) if i >= 0 && (i as usize) < xs.len() => xs[i as usize].clone(),
                 _ => return fail("index out of range", caller, span),
             },
+            (ty::LIST, "set", Some(List(xs))) => match arg(0) {
+                Some(Int(i)) if i >= 0 && (i as usize) < xs.len() => {
+                    let mut ys = (*xs).clone();
+                    ys[i as usize] = arg(1).unwrap_or_else(unit);
+                    List(Rc::new(ys))
+                }
+                _ => return fail("index out of range", caller, span),
+            },
+            (ty::LIST, "remove_last", Some(List(xs))) => {
+                let mut ys = (*xs).clone();
+                ys.pop();
+                List(Rc::new(ys))
+            }
+            (ty::LIST, "last", Some(List(xs))) => match xs.last() {
+                Some(x) => wrap(opt, "Some", Some(x.clone())),
+                None => wrap(opt, "None", None),
+            },
             (ty::LIST, "first", Some(List(xs))) => match xs.first() {
                 Some(x) => wrap(opt, "Some", Some(x.clone())),
                 None => wrap(opt, "None", None),
@@ -2007,6 +2024,8 @@ impl<'e, 'a> Interp<'e, 'a> {
             },
             ("std.collections::Map", "empty", None) => Map(Rc::new(Vec::new())),
             (_, "hash", Some(v)) => Int(self.hash(&v)),
+            (ty::INT, "zero", Some(_)) => Int(0),
+            (ty::FLOAT, "zero", Some(_)) => Float(0.0),
             (ty::MAP, "remove", Some(Map(entries))) => {
                 let key = arg(0).unwrap_or_else(unit);
                 Map(Rc::new(

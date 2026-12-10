@@ -950,17 +950,24 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         }
     }
 
+    /// `allowed` lists the types an operator takes; `Num` in it admits a
+    /// type parameter bound by `Num` (D122).
     fn require_op(&mut self, t: &Ty, allowed: &[&str], op: &str, span: Span) {
         let t = self.infer.zonk(t);
+        let num = DefId(ty::NUM.to_string());
         let ok = match &t {
-            Ty::Named(d, _) => allowed.contains(&d.0.as_str()),
+            Ty::Param(..) => allowed.contains(&ty::NUM) && self.env.satisfies(&t, &num),
+            Ty::Named(d, _) => d.0 != ty::NUM && allowed.contains(&d.0.as_str()),
             Ty::Var(_) | Ty::Error => true,
             _ => false,
         };
         if !ok {
             let names: Vec<String> = allowed
                 .iter()
-                .map(|a| format!("`{}`", Ty::prim(a)))
+                .map(|a| match *a {
+                    ty::NUM => "a type parameter bound by `Num`".to_string(),
+                    a => format!("`{}`", Ty::prim(a)),
+                })
                 .collect();
             let message = format!(
                 "`{op}` is not defined for `{t}`; it works on {}",
@@ -986,7 +993,12 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let t = self.infer(lhs);
                 self.check(rhs, &t);
-                self.require_op(&t, &[ty::INT, ty::FLOAT, ty::STRING], op.as_str(), span);
+                self.require_op(
+                    &t,
+                    &[ty::INT, ty::FLOAT, ty::STRING, ty::NUM],
+                    op.as_str(),
+                    span,
+                );
                 bool_ty
             }
             BinOp::Range => {
@@ -998,10 +1010,16 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             BinOp::Add => {
                 let t = self.infer(lhs);
                 self.check(rhs, &t);
-                self.require_op(&t, &[ty::INT, ty::FLOAT, ty::STRING], "+", span);
+                self.require_op(&t, &[ty::INT, ty::FLOAT, ty::STRING, ty::NUM], "+", span);
                 t
             }
-            BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+            BinOp::Sub | BinOp::Mul => {
+                let t = self.infer(lhs);
+                self.check(rhs, &t);
+                self.require_op(&t, &[ty::INT, ty::FLOAT, ty::NUM], op.as_str(), span);
+                t
+            }
+            BinOp::Div | BinOp::Rem => {
                 let t = self.infer(lhs);
                 self.check(rhs, &t);
                 self.require_op(&t, &[ty::INT, ty::FLOAT], op.as_str(), span);

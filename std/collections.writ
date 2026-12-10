@@ -64,3 +64,170 @@ impl<T> Set<T>
     pub extern fn is_subset(self, other: Set<T>) -> Bool
         intent "True if every item of self is in other."
 end impl
+
+pub record Heap<T>
+    intent "A min-heap: the smallest item first. push and pop take O(log n), peek O(1)."
+    items: List<T>
+end Heap
+
+impl<T: Ord> Heap<T>
+    pub fn empty() -> Heap<T>
+        intent "A heap with no items."
+    do
+        Heap { items: List.empty() }
+    end empty
+
+    pub fn len(self) -> Int where >= 0
+        intent "Number of items."
+    do
+        self.items.len()
+    end len
+
+    pub fn peek(self) -> Option<T>
+        intent "The smallest item, if any."
+    do
+        self.items.first()
+    end peek
+
+    pub fn push(var self, item: T)
+        intent "Adds an item. O(log n)."
+    do
+        self.items = self.items.push(item)
+        var i = self.items.len() - 1
+        while i > 0
+            decreases i
+        do
+            let parent = (i - 1) / 2
+            if self.items.at(i).compare(self.items.at(parent)) != Less then
+                break
+            end if
+            let p = self.items.at(parent)
+            self.items = self.items.set(index: parent, item: self.items.at(i))
+            self.items = self.items.set(index: i, item: p)
+            i = parent
+        end while
+    end push
+
+    pub fn pop(var self) -> Option<T>
+        intent "Removes and returns the smallest item, if any. O(log n)."
+    do
+        let n = self.items.len()
+        if n == 0 then
+            return None
+        end if
+        let top = self.items.at(0)
+        let last = self.items.at(n - 1)
+        self.items = self.items.remove_last()
+        let size = n - 1
+        if size == 0 then
+            return Some(top)
+        end if
+        self.items = self.items.set(index: 0, item: last)
+        var i = 0
+        while true
+            decreases size - i
+        do
+            let left = 2 * i + 1
+            var smallest = i
+            if left < size and self.items.at(left).compare(self.items.at(smallest)) == Less then
+                smallest = left
+            end if
+            if left + 1 < size and self.items.at(left + 1).compare(self.items.at(smallest)) == Less then
+                smallest = left + 1
+            end if
+            if smallest == i then
+                break
+            end if
+            let x = self.items.at(i)
+            self.items = self.items.set(index: i, item: self.items.at(smallest))
+            self.items = self.items.set(index: smallest, item: x)
+            i = smallest
+        end while
+        Some(top)
+    end pop
+end impl
+
+pub record Deque<T>
+    intent "A double-ended queue. Pushes take O(1); pops take O(1) amortized while they stay at one end."
+    front: List<T>
+    back: List<T>
+end Deque
+
+impl<T> Deque<T>
+    pub fn empty() -> Deque<T>
+        intent "A deque with no items."
+    do
+        Deque { front: List.empty(), back: List.empty() }
+    end empty
+
+    pub fn len(self) -> Int where >= 0
+        intent "Number of items."
+    do
+        self.front.len() + self.back.len()
+    end len
+
+    pub fn push_front(var self, item: T)
+        intent "Adds an item at the front."
+    do
+        self.front = self.front.push(item)
+    end push_front
+
+    pub fn push_back(var self, item: T)
+        intent "Adds an item at the back."
+    do
+        self.back = self.back.push(item)
+    end push_back
+
+    pub fn pop_front(var self) -> Option<T>
+        intent "Removes and returns the first item, if any."
+    do
+        if self.front.len() == 0 then
+            while self.back.len() > 0
+                decreases self.back.len()
+            do
+                self.front = self.front.push(self.back.last().unwrap())
+                self.back = self.back.remove_last()
+            end while
+        end if
+        let first = self.front.last()
+        if first.is_some() then
+            self.front = self.front.remove_last()
+        end if
+        first
+    end pop_front
+
+    pub fn pop_back(var self) -> Option<T>
+        intent "Removes and returns the last item, if any."
+    do
+        if self.back.len() == 0 then
+            while self.front.len() > 0
+                decreases self.front.len()
+            do
+                self.back = self.back.push(self.front.last().unwrap())
+                self.front = self.front.remove_last()
+            end while
+        end if
+        let last = self.back.last()
+        if last.is_some() then
+            self.back = self.back.remove_last()
+        end if
+        last
+    end pop_back
+
+    pub fn items(self) -> List<T>
+        intent "The items, front to back."
+    do
+        var out: List<T> = List.with_capacity(self.len())
+        var i = self.front.len() - 1
+        while i >= 0
+            decreases i + 1
+        do
+            out = out.push(self.front.at(i))
+            i = i - 1
+        end while
+        for x in self.back do
+            out = out.push(x)
+        end for
+        out
+    end items
+end impl

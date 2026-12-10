@@ -18,6 +18,7 @@ pub const RANGE: &str = "std.prelude::Range";
 pub const ORD: &str = "std.prelude::Ord";
 pub const EQ: &str = "std.prelude::Eq";
 pub const HASH: &str = "std.prelude::Hash";
+pub const NUM: &str = "std.prelude::Num";
 pub const MAP: &str = "std.collections::Map";
 pub const SET: &str = "std.collections::Set";
 pub const BYTES: &str = "std.prelude::Bytes";

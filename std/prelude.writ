@@ -114,6 +114,17 @@ impl<T> List<T>
     pub extern fn push(self, item: T) -> List<T>
         intent "A copy of the list with one more item at the end."
 
+    pub extern fn set(self, index: Int, item: T) -> List<T>
+        requires index >= 0 and index < self.len()
+        intent "A copy of the list with the item at index replaced."
+
+    pub extern fn remove_last(self) -> List<T>
+        requires self.len() > 0
+        intent "A copy of the list without its last item."
+
+    pub extern fn last(self) -> Option<T>
+        intent "The last item, if any."
+
     pub extern fn map<U>(self, transform: fn(T) -> U) -> List<U>
         intent "Apply transform to every item, preserving order."
 
@@ -166,6 +177,21 @@ pub interface Ord
     fn compare(self, other: Self) -> Ordering
         intent "Less, Equal or Greater: where self stands relative to other."
 end Ord
+
+pub interface Num
+    intent "Int and Float, for generic arithmetic: on a type parameter bound by Num, `+`, `-`, `*` and the comparisons work. Only the standard library implements it."
+
+    fn zero(self) -> Self
+        intent "The zero of this value's type."
+end Num
+
+impl Num for Int
+    extern fn zero(self) -> Int
+end impl
+
+impl Num for Float
+    extern fn zero(self) -> Float
+end impl
 
 pub interface Hash
     intent "Values with a hash: equal values hash alike. Records, enums and lists hash when their fields or items do."

@@ -101,6 +101,8 @@ struct Cx {
     callees: HashSet<usize>,
     /// The function being lowered and its `decreases` measure on entry.
     this: Option<(*const FnSig, Local)>,
+    /// In `x = x.m(..)`: the call's span and `x`, which the call takes over.
+    consume: Option<(Span, Local)>,
 }
 
 impl Cx {
@@ -117,6 +119,7 @@ impl Cx {
             out: vec![Vec::new()],
             callees: HashSet::new(),
             this: None,
+            consume: None,
         }
     }
 
@@ -1381,7 +1384,10 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 {
                     return Ok(());
                 }
-                let v = self.expr(cx, value)?;
+                cx.consume = self.receiver_of(cx, target, value);
+                let v = self.expr(cx, value);
+                cx.consume = None;
+                let v = v?;
                 self.assign(cx, target, v)?;
             }
             StmtKind::Return(v) => {
@@ -1467,18 +1473,22 @@ impl<'e, 'a> Lowering<'e, 'a> {
             return Ok(false);
         };
         let same = t.0.is_some() && t == r;
-        let owner = match self.checked_of(cx, base) {
-            Some(CheckedTy::Named(d, _)) => d.0,
+        let (owner, targs) = match self.checked_of(cx, base) {
+            Some(CheckedTy::Named(d, targs)) => (d, targs),
             _ => return Ok(false),
         };
-        // These have no contract to check, so the call reduces to the update.
-        let (op, params): (RtOp, &[&str]) = match (owner.as_str(), name.name.as_str()) {
-            (checked::LIST, "push") => (RtOp::ListPush, &["item"]),
-            (MAP, "insert") => (RtOp::MapInsert, &["key", "value"]),
-            (SET, "insert") => (RtOp::SetInsert, &["item"]),
+        let op = match (owner.0.as_str(), name.name.as_str()) {
+            (checked::LIST, "push") => RtOp::ListPush,
+            (checked::LIST, "set") => RtOp::ListSet,
+            (checked::LIST, "remove_last") => RtOp::ListRemoveLast,
+            (MAP, "insert") => RtOp::MapInsert,
+            (SET, "insert") => RtOp::SetInsert,
             _ => return Ok(false),
         };
-        if !same || args.len() != params.len() {
+        let Some(method) = self.find_method(&owner, &name.name) else {
+            return Ok(false);
+        };
+        if !same {
             return Ok(false);
         }
         let field = match (&target.kind, &t.1) {
@@ -1494,16 +1504,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             }
             _ => None,
         };
-        let mut ordered = vec![Operand::Unit; params.len()];
-        for (i, a) in args.iter().enumerate() {
-            let slot = match &a.label {
-                Some(label) => params.iter().position(|p| *p == label.name).unwrap_or(i),
-                None => i,
-            };
-            let v = self.expr(cx, &a.value)?;
-            let vt = Self::operand_ty(cx, &v);
-            ordered[slot] = Operand::Local(cx.hold(vt, v));
-        }
+        let values = self.args(cx, args)?;
         let l = match &field {
             Some((record, ty, index, _, _)) => {
                 let ct = self.field_ty(*ty, 0, *index);
@@ -1519,8 +1520,18 @@ impl<'e, 'a> Lowering<'e, 'a> {
             }
             None => self.place(cx, target.span)?,
         };
+        let subst: Subst = method.generics.iter().cloned().zip(targs).collect();
+        let bound = self.checks(
+            cx,
+            method.module,
+            method.sig,
+            Some(l),
+            values,
+            value.span,
+            subst,
+        )?;
         let mut all = vec![Operand::Local(l)];
-        all.extend(ordered);
+        all.extend(bound.into_iter().map(Operand::Local));
         cx.emit(Stmt::Set(l, Rvalue::Runtime { op, args: all }));
         if let Some((record, ty, index, rt, def)) = field {
             let update = Rvalue::Update {
@@ -1535,6 +1546,27 @@ impl<'e, 'a> Lowering<'e, 'a> {
             }
         }
         Ok(true)
+    }
+
+    /// `x` in `x = x.m(..)`, when `x` is a heap variable: the method can then
+    /// own the only reference and update it in place.
+    fn receiver_of(&self, cx: &Cx, target: &Expr, value: &Expr) -> Option<(Span, Local)> {
+        let m = cx.module;
+        let ExprKind::Call { callee, .. } = &value.kind else {
+            return None;
+        };
+        let ExprKind::Field { base, .. } = &callee.kind else {
+            return None;
+        };
+        let (ExprKind::Name(_), ExprKind::Name(_)) = (&target.kind, &base.kind) else {
+            return None;
+        };
+        let def = self.env.def_at(m, target.span)?;
+        if self.env.def_at(m, base.span) != Some(def) {
+            return None;
+        }
+        let l = *cx.names.get(&(m, def.0.clone()))?;
+        cx.locals[l].is_heap().then_some((value.span, l))
     }
 
     /// `x = x with { .. }`: the values first, then each field set on `x`
@@ -3004,6 +3036,13 @@ impl<'e, 'a> Lowering<'e, 'a> {
         }
         let values = self.args(cx, args)?;
         let recv_local = cx.hold(recv_ty, recv);
+        if let Some((span, l)) = cx.consume
+            && span == e.span
+            && method.body.is_some()
+        {
+            // `x` is overwritten by the result: give the method the only reference.
+            cx.emit(Stmt::Set(l, Rvalue::Use(Operand::Null)));
+        }
         let call = MethodCall {
             e,
             base,
@@ -3072,6 +3111,14 @@ impl<'e, 'a> Lowering<'e, 'a> {
             .any(|p| matches!(p, Param::VarSelf(_)));
         if var_self {
             back.push(cx.local(call.recv_ty));
+            // The receiver is written back after the call: until then, the
+            // method holds the only reference and can update it in place.
+            if matches!(call.base.kind, ExprKind::Name(_) | ExprKind::SelfRef)
+                && call.recv_ty.is_heap()
+                && let Ok(place) = self.place(cx, call.base.span)
+            {
+                cx.emit(Stmt::Set(place, Rvalue::Use(Operand::Null)));
+            }
         }
         let places = self.var_places(method.sig, call.args, &bound, cx, &mut back);
         let r = cx.set(
@@ -3307,11 +3354,17 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (SET, "difference") => rt(RtOp::SetCombine(2), args),
             (SET, "is_subset") => rt(RtOp::SetIsSubset, args),
             (_, "hash") => rt(RtOp::Hash(recv_ty), args),
+            (checked::INT, "zero") => return Ok(Operand::Int(0)),
+            (checked::FLOAT, "zero") => return Ok(Operand::Float(0.0)),
             (_, "compare") => {
                 let c = cx.set(Ty::Int, rt(RtOp::Compare(recv_ty), args));
                 return self.ordering(cx, e, c, ret);
             }
-            (checked::LIST, "first") => return self.first(cx, e, recv, recv_ty, ret),
+            (checked::LIST, "first" | "last") => {
+                return self.first(cx, e, recv, recv_ty, ret, name == "last");
+            }
+            (checked::LIST, "set") => rt(RtOp::ListSet, args),
+            (checked::LIST, "remove_last") => rt(RtOp::ListRemoveLast, args),
             (checked::LIST, "map") => {
                 let site = self.site(m, e.span);
                 let out = cx.local(ret);
@@ -3441,7 +3494,17 @@ impl<'e, 'a> Lowering<'e, 'a> {
     }
 
     /// `list.first()`: `Some` of the first item, or `None`.
-    fn first(&mut self, cx: &mut Cx, e: &Expr, list: Operand, list_ty: Ty, ret: Ty) -> R<Operand> {
+    /// `list.first()`, or `list.last()` when `last`: `Some` of the item, or `None`.
+    #[allow(clippy::too_many_arguments)]
+    fn first(
+        &mut self,
+        cx: &mut Cx,
+        e: &Expr,
+        list: Operand,
+        list_ty: Ty,
+        ret: Ty,
+        last: bool,
+    ) -> R<Operand> {
         let Ty::Obj(opt) = ret else {
             return Err(self.unsupported(cx.module, e.span, "`first` here"));
         };
@@ -3460,17 +3523,31 @@ impl<'e, 'a> Lowering<'e, 'a> {
             Rvalue::Binary {
                 op: Op::Gt,
                 ty: Ty::Int,
-                lhs: n,
+                lhs: n.clone(),
                 rhs: Operand::Int(0),
-                site,
+                site: site.clone(),
             },
         );
         let (then, ()) = cx.nested(|cx| {
+            let at = if last {
+                cx.set(
+                    Ty::Int,
+                    Rvalue::Binary {
+                        op: Op::Sub,
+                        ty: Ty::Int,
+                        lhs: n,
+                        rhs: Operand::Int(1),
+                        site,
+                    },
+                )
+            } else {
+                Operand::Int(0)
+            };
             let x = cx.set(
                 item_ty,
                 Rvalue::Runtime {
                     op: RtOp::ListAt,
-                    args: vec![list, Operand::Int(0)],
+                    args: vec![list, at],
                 },
             );
             cx.emit(Stmt::Set(

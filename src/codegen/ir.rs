@@ -175,6 +175,10 @@ pub enum RtOp {
     ListPush,
     /// An empty list of type `Program::types[n]`.
     ListNew(usize),
+    /// `list, index, item`, the index checked; in place like `ListPush`.
+    ListSet,
+    /// `list`, not empty; in place like `ListPush`.
+    ListRemoveLast,
     /// An empty map of type `Program::types[n]`.
     MapNew(usize),
     /// `map, key`: an `Option` of type `n` with the value stored under key.
@@ -373,6 +377,9 @@ pub enum Stmt {
         message: Vec<Part>,
         site: Site,
     },
+    /// Releases a local's value and clears it: nothing reads it afterwards
+    /// until it is set again (`add_releases`).
+    Release(Local),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -505,7 +512,117 @@ fn walk(stmts: &[Stmt], current: usize, loops: &mut usize, acc: &mut [Accesses])
                     }
                 }
             }
-            Stmt::Break | Stmt::Continue => {}
+            Stmt::Break | Stmt::Continue | Stmt::Release(_) => {}
         }
+    }
+}
+
+/// Every local a statement reads or writes, nested statements included.
+fn mentioned(s: &Stmt, out: &mut Vec<Local>) {
+    let operand = |o: &Operand, out: &mut Vec<Local>| {
+        if let Operand::Local(l) = o {
+            out.push(*l);
+        }
+    };
+    match s {
+        Stmt::Set(l, rv) => {
+            out.push(*l);
+            for o in rv.operands() {
+                operand(o, out);
+            }
+            if let Rvalue::Call { back, .. } = rv {
+                out.extend(back);
+            }
+        }
+        Stmt::If { cond, then, els } => {
+            operand(cond, out);
+            then.iter().chain(els).for_each(|s| mentioned(s, out));
+        }
+        Stmt::Loop { body, step } => body.iter().chain(step).for_each(|s| mentioned(s, out)),
+        Stmt::Return(o) => operand(o, out),
+        Stmt::Fail { message, .. } => {
+            for part in message {
+                if let Part::Value(o, _) = part {
+                    operand(o, out);
+                }
+            }
+        }
+        Stmt::Break | Stmt::Continue | Stmt::Release(_) => {}
+    }
+}
+
+/// Releases each counted local right after the last statement that uses it,
+/// when every use is in one statement list whose first use sets it: each run
+/// of the list sets it before reading it, so nothing reads it released. A
+/// value then becomes unique as soon as possible, and updates stay in place.
+pub fn add_releases(f: &mut Func) {
+    let mut total = vec![0usize; f.locals.len()];
+    let mut all = Vec::new();
+    for s in f.body.iter().chain(&f.post) {
+        mentioned(s, &mut all);
+    }
+    for l in all {
+        total[l] += 1;
+    }
+    let mut keep = vec![false; f.locals.len()];
+    keep[f.result] = true;
+    for l in f.params.iter().chain(&f.outs) {
+        keep[*l] = true;
+    }
+    for (l, t) in f.locals.iter().enumerate() {
+        keep[l] |= !t.is_counted();
+    }
+    release_in(&mut f.body, &total, &keep);
+}
+
+fn release_in(list: &mut Vec<Stmt>, total: &[usize], keep: &[bool]) {
+    for s in list.iter_mut() {
+        match s {
+            Stmt::If { then, els, .. } => {
+                release_in(then, total, keep);
+                release_in(els, total, keep);
+            }
+            Stmt::Loop { body, step } => {
+                release_in(body, total, keep);
+                release_in(step, total, keep);
+            }
+            _ => {}
+        }
+    }
+    let uses: Vec<Vec<Local>> = list
+        .iter()
+        .map(|s| {
+            let mut out = Vec::new();
+            mentioned(s, &mut out);
+            out
+        })
+        .collect();
+    let mut count = vec![0usize; total.len()];
+    for u in &uses {
+        for l in u {
+            count[*l] += 1;
+        }
+    }
+    let mut after: Vec<(usize, Local)> = Vec::new();
+    for l in 0..total.len() {
+        if keep[l] || count[l] == 0 || count[l] != total[l] {
+            continue;
+        }
+        let first = uses.iter().position(|u| u.contains(&l));
+        let sets_first = first.is_some_and(|i| match &list[i] {
+            Stmt::Set(x, rv) => {
+                *x == l
+                    && !rv.operands().contains(&&Operand::Local(l))
+                    && !matches!(rv, Rvalue::Call { back, .. } if back.contains(&l))
+            }
+            _ => false,
+        });
+        if let (true, Some(last)) = (sets_first, uses.iter().rposition(|u| u.contains(&l))) {
+            after.push((last, l));
+        }
+    }
+    after.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (i, l) in after {
+        list.insert(i + 1, Stmt::Release(l));
     }
 }

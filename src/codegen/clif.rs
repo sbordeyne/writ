@@ -11,8 +11,8 @@
 //! inline; anything else calls the runtime's big integer functions.
 
 use super::ir::{
-    Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty, movable,
-    unread,
+    Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty,
+    add_releases, movable, unread,
 };
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -60,6 +60,10 @@ const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_list_at", &['p', 'i'], &['i']),
     ("writ_list_push", &['p', 'i'], &['p']),
     ("writ_list_push_owned", &['p', 'i'], &['p']),
+    ("writ_list_set", &['p', 'i', 'i'], &['p']),
+    ("writ_list_set_owned", &['p', 'i', 'i'], &['p']),
+    ("writ_list_remove_last", &['p'], &['p']),
+    ("writ_list_remove_last_owned", &['p'], &['p']),
     ("writ_update", &['p', 'i', 'i'], &['p']),
     ("writ_take", &['p', 'i'], &['i']),
     ("writ_map_new", &['p'], &['p']),
@@ -538,6 +542,9 @@ impl Backend<'_> {
         fcx: &mut FunctionBuilderContext,
         f: &Func,
     ) -> Result<(), String> {
+        let mut released = f.clone();
+        add_releases(&mut released);
+        let f = &released;
         let b = FunctionBuilder::new(&mut ctx.func, fcx);
         let mut g = Gen {
             backend: self,
@@ -845,7 +852,12 @@ impl Gen<'_, '_, '_> {
             Stmt::Set(
                 l,
                 Rvalue::Runtime {
-                    op: op @ (RtOp::ListPush | RtOp::MapInsert | RtOp::SetInsert),
+                    op:
+                        op @ (RtOp::ListPush
+                        | RtOp::ListSet
+                        | RtOp::ListRemoveLast
+                        | RtOp::MapInsert
+                        | RtOp::SetInsert),
                     args,
                 },
             ) if args.first() == Some(&Operand::Local(*l)) => {
@@ -858,6 +870,8 @@ impl Gen<'_, '_, '_> {
                 }
                 let name = match op {
                     RtOp::ListPush => "writ_list_push_owned",
+                    RtOp::ListSet => "writ_list_set_owned",
+                    RtOp::ListRemoveLast => "writ_list_remove_last_owned",
                     RtOp::MapInsert => "writ_map_insert_owned",
                     _ => "writ_set_insert_owned",
                 };
@@ -950,6 +964,13 @@ impl Gen<'_, '_, '_> {
                 self.dead();
             }
             Stmt::Fail { message, site } => self.fail(message, site)?,
+            Stmt::Release(l) => {
+                let ty = self.var_tys[*l];
+                let v = self.b.use_var(self.vars[*l]);
+                self.release(v, ty);
+                let zero = self.b.ins().iconst(self.backend.clif_ty(ty), 0);
+                self.b.def_var(self.vars[*l], zero);
+            }
         }
         Ok(())
     }
@@ -1330,6 +1351,11 @@ impl Gen<'_, '_, '_> {
                 let bits = self.slot_of(values[1], item_ty);
                 self.call1("writ_list_push", &[values[0], bits])?
             }
+            RtOp::ListSet => {
+                let item = self.slot_of(values[2], self.operand_ty(&args[2]));
+                self.call1("writ_list_set", &[values[0], values[1], item])?
+            }
+            RtOp::ListRemoveLast => self.call1("writ_list_remove_last", &values)?,
             RtOp::ListNew(ty) => {
                 let desc_id = self.backend.desc(ty, 0)?;
                 let desc = self.data_addr(desc_id);

@@ -101,6 +101,15 @@ pub(crate) fn check_module(env: &Env, m: usize, diags: &mut Vec<Diagnostic>) -> 
                     .with_help("take an existing capability (`Console`, `Env`, `Db.Write`, `Net`, `Clock`, `Fs`, `Random`) as a parameter instead");
                     diags.push(d);
                 }
+                if iface.as_ref().is_some_and(|d| d.0 == crate::types::ty::NUM) && !is_std {
+                    let d = Diagnostic::error(
+                        codes::NUM_IMPL,
+                        imp.interface.as_ref().map_or(imp.target.span, |t| t.span),
+                        "only the standard library implements `Num`: its operators are those of `Int` and `Float`",
+                    )
+                    .with_help("write named methods (`add`, `times`) for your own number type");
+                    diags.push(d);
+                }
                 let owner = type_name(&imp.target);
                 for method in &imp.methods {
                     // A method of an interface keeps the interface's parameters.

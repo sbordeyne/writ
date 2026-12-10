@@ -1,0 +1,78 @@
+use std.collections.Deque
+use std.collections.Heap
+
+pub fn heap_sort(xs: List<Int>) -> List<Int>
+    ensures result.is_sorted()
+    intent "Sorts through a heap."
+do
+    var h: Heap<Int> = Heap.empty()
+    for x in xs do
+        h.push(x)
+    end for
+    var out: List<Int> = List.empty()
+    while h.len() > 0
+        decreases h.len()
+    do
+        out = out.push(h.pop().unwrap())
+    end while
+    out
+end heap_sort
+
+pub fn total<T: Num>(xs: List<T> where nonempty) -> T
+    intent "The sum, for any number type."
+do
+    var acc = xs.at(0).zero()
+    for x in xs do
+        acc = acc + x
+    end for
+    acc
+end total
+
+test "heaps" do
+    assert heap_sort([5, 3, 9, 1, 3, 7]) == [1, 3, 3, 5, 7, 9]
+    var h: Heap<String> = Heap.empty()
+    h.push("pear")
+    h.push("apple")
+    assert h.peek() == Some("apple") and h.len() == 2
+    assert h.pop() == Some("apple") and h.pop() == Some("pear") and h.pop() == None
+    var many: List<Int> = List.empty()
+    for i in 0..3_000 do
+        many = many.push(i * 7_919 % 3_001)
+    end for
+    assert heap_sort(many) == many.sort()
+end test
+
+test "deques" do
+    var d: Deque<Int> = Deque.empty()
+    d.push_back(1)
+    d.push_back(2)
+    d.push_front(0)
+    assert d.items() == [0, 1, 2] and d.len() == 3
+    assert d.pop_front() == Some(0)
+    assert d.pop_back() == Some(2)
+    assert d.pop_back() == Some(1)
+    assert d.pop_front() == None
+end test
+
+test "numbers" do
+    assert total([1, 2, 3]) == 6 and total([0.5, 0.25]) == 0.75
+end test
+
+test "lists change in place" do
+    var xs = [1, 2, 3]
+    let kept = xs
+    xs = xs.set(index: 1, item: 9)
+    xs = xs.remove_last()
+    assert kept == [1, 2, 3] and xs == [1, 9]
+    assert xs.last() == Some(9)
+end test
+
+test "set breaks its precondition" do
+    var xs = [1]
+    xs = xs.set(index: 3, item: 0)
+end test
+
+test "remove_last on an empty list" do
+    var xs: List<Int> = List.empty()
+    xs = xs.remove_last()
+end test

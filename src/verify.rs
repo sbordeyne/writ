@@ -1780,6 +1780,19 @@ impl<'e, 'a> Body<'e, 'a> {
                         _ => Ok(float_op(*op, &a, &b)),
                     };
                 }
+                let arithmetic = matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::Lt
+                        | BinOp::Le
+                        | BinOp::Gt
+                        | BinOp::Ge
+                );
+                if arithmetic && matches!(self.sort_of_expr(lhs)?, Sort::Opaque(_)) {
+                    return Err("arithmetic on a type parameter (`Num`)".to_string());
+                }
                 if strings {
                     return Ok(match op {
                         BinOp::Add => format!("(str.++ {a} {b})"),

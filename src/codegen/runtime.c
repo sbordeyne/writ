@@ -1232,6 +1232,50 @@ obj *writ_update(obj *o, int64_t index, int64_t bits) {
     return c;
 }
 
+/* `list.set(index, item)` (index a checked Int word), copied or, when the
+ * caller gives up a list no one else holds (`owned`), in place. */
+static obj *list_set(obj *l, int64_t index, int64_t item, int owned) {
+    char k = item_kind(l);
+    if (!owned || l->rc != 1) {
+        obj *m = writ_list_new(l->desc, l->slots[0]);
+        for (int64_t i = 0; i < l->slots[0]; i++) {
+            m->slots[2 + i] = l->slots[2 + i];
+            writ_retain(slot_obj(k, l->slots[2 + i]));
+        }
+        m->slots[0] = l->slots[0];
+        if (owned) writ_release(l);
+        l = m;
+    }
+    writ_retain(slot_obj(k, item));
+    writ_release(slot_obj(k, l->slots[2 + (index >> 1)]));
+    l->slots[2 + (index >> 1)] = item;
+    return l;
+}
+
+obj *writ_list_set(obj *l, int64_t index, int64_t item) { return list_set(l, index, item, 0); }
+obj *writ_list_set_owned(obj *l, int64_t index, int64_t item) { return list_set(l, index, item, 1); }
+
+static obj *list_remove_last(obj *l, int owned) {
+    char k = item_kind(l);
+    int64_t n = l->slots[0] - 1;
+    if (owned && l->rc == 1) {
+        writ_release(slot_obj(k, l->slots[2 + n]));
+        l->slots[0] = n;
+        return l;
+    }
+    obj *m = writ_list_new(l->desc, n);
+    for (int64_t i = 0; i < n; i++) {
+        m->slots[2 + i] = l->slots[2 + i];
+        writ_retain(slot_obj(k, l->slots[2 + i]));
+    }
+    m->slots[0] = n;
+    if (owned) writ_release(l);
+    return m;
+}
+
+obj *writ_list_remove_last(obj *l) { return list_remove_last(l, 0); }
+obj *writ_list_remove_last_owned(obj *l) { return list_remove_last(l, 1); }
+
 /* ------------------------------------------------------------ failures */
 
 static buf msg;
