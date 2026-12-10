@@ -24,6 +24,8 @@ const NET_ERROR: &str = "std.sys::Net::Error";
 const DB_READ: &str = "std.db::Db::Read";
 const DB_WRITE: &str = "std.db::Db::Write";
 const DB_TABLE: &str = "std.db::Db::Table";
+const CONSOLE: &str = "std.console::Console";
+const ENV: &str = "std.env::Env";
 /// The fake clock's first reading: 2024-01-01T00:00:00Z, in milliseconds.
 const CLOCK_START: i128 = 1_704_067_200_000;
 const RANDOM_SEED: u64 = 0x5eed_c10c;
@@ -227,6 +229,29 @@ pub(crate) struct Interp<'e, 'a> {
     tables: HashMap<String, Vec<(Value<'a>, Value<'a>)>>,
     /// The fake network: the response stubbed for each URL.
     stubs: Vec<(String, Value<'a>)>,
+    /// Whether capabilities are fakes (`writ test`) or act on the machine (`writ run`).
+    host: Host,
+    console: FakeConsole,
+    /// The fake environment's variables and arguments; `writ run` reads the real ones.
+    vars: std::collections::BTreeMap<String, String>,
+    args: Vec<String>,
+}
+
+/// Where capabilities act.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Host {
+    /// Deterministic fakes, reset for every test (D055).
+    Fake,
+    /// The real terminal, environment, clock, randomness and files (`writ run`).
+    Real,
+}
+
+/// What a test's `Console` printed, and the input it was fed.
+#[derive(Default)]
+struct FakeConsole {
+    out: String,
+    err: String,
+    input: std::collections::VecDeque<String>,
 }
 
 impl<'e, 'a> Interp<'e, 'a> {
@@ -244,8 +269,27 @@ impl<'e, 'a> Interp<'e, 'a> {
             files: Default::default(),
             tables: HashMap::new(),
             stubs: Vec::new(),
+            host: Host::Fake,
+            console: FakeConsole::default(),
+            vars: Default::default(),
+            args: Vec::new(),
         };
         interp.index_methods();
+        interp
+    }
+
+    /// An interpreter whose capabilities act on the machine, for `writ run`:
+    /// no step limit, a randomly seeded `Random`, and `args` as the arguments.
+    pub(crate) fn real(
+        env: &'e Env<'a>,
+        proven: &'e HashSet<(usize, Span)>,
+        args: Vec<String>,
+    ) -> Self {
+        let mut interp = Interp::new(env, proven);
+        interp.host = Host::Real;
+        interp.fuel = u64::MAX;
+        interp.random = Rng(entropy());
+        interp.args = args;
         interp
     }
 
@@ -256,6 +300,9 @@ impl<'e, 'a> Interp<'e, 'a> {
         self.files.clear();
         self.tables.clear();
         self.stubs.clear();
+        self.console = FakeConsole::default();
+        self.vars.clear();
+        self.args.clear();
     }
 
     /// True (and counted) if the obligation at `span` was proved.
@@ -1683,9 +1730,17 @@ impl<'e, 'a> Interp<'e, 'a> {
             ("std.collections::Map", "empty", None) => Map(Rc::new(Vec::new())),
             // Deterministic fakes (D069): a clock that starts at a fixed instant
             // and advances 1 ms per reading, and a seeded random generator.
+            (CLOCK, "now", Some(Cap(..))) if self.host == Host::Real => {
+                let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                Int(since.map_or(0, |d| d.as_millis() as i128))
+            }
             (CLOCK, "now", Some(Cap(..))) => {
                 self.clock += 1;
                 Int(self.clock)
+            }
+            (CONSOLE, _, Some(Cap(..))) => return self.console(name, &arg, caller, span),
+            (ENV, _, Some(Cap(_, scope))) => {
+                return self.environment(name, &scope, &arg, caller, span);
             }
             (RANDOM, "int", Some(Cap(..))) => match (arg(0), arg(1)) {
                 (Some(Int(lo)), Some(Int(hi))) if lo < hi => {
@@ -1698,6 +1753,10 @@ impl<'e, 'a> Interp<'e, 'a> {
             },
             (FS | FS_READ, _, Some(Cap(kind, scope))) => {
                 return self.fs(name, (&kind, &scope), &arg, caller, span);
+            }
+            (NET, "stub", Some(Cap(..))) => return self.net(name, &arg),
+            (NET, _, Some(Cap(..))) if self.host == Host::Real => {
+                return fail("`Net` is not available in `writ run` yet", caller, span);
             }
             (NET, _, Some(Cap(..))) => return self.net(name, &arg),
             (DB_WRITE, "read_only", Some(Cap(..))) => Cap(Rc::from(DB_READ), Rc::from("")),
@@ -1739,6 +1798,103 @@ fn fake_path(scope: &str, path: &str) -> Option<String> {
         }
     }
     Some(parts.join("/"))
+}
+
+/// How `writ run` ended.
+pub(crate) enum Ending {
+    /// `main` returned `Unit`, `Ok` or `Env.Exit`: the exit status.
+    Status(i32),
+    /// `main` returned `Err`: the error, printed.
+    Error(String),
+    /// A contract or runtime check failed.
+    Failed {
+        message: String,
+        module: usize,
+        span: Span,
+    },
+}
+
+const ENV_EXIT: &str = "std.env::Env::Exit";
+
+/// Marks an `Env` narrowed by `only`; the visible names follow, one per line.
+const ENV_ONLY: &str = "only\n";
+
+/// A seed for `Random` under `writ run`: the OS's randomness where there is
+/// some, else the time and process id.
+fn entropy() -> u64 {
+    use std::io::Read;
+    let mut bytes = [0u8; 8];
+    let from_os = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
+    let seed = match from_os {
+        Ok(()) => u64::from_le_bytes(bytes),
+        Err(_) => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            now.map_or(0, |d| d.as_nanos() as u64) ^ u64::from(std::process::id()).rotate_left(32)
+        }
+    };
+    seed | 1
+}
+
+/// The file system under `writ run`: paths are relative to the working
+/// directory, already confined to the capability's scope by `fake_path`.
+fn real_fs<'a>(
+    name: &str,
+    path: &str,
+    given: &str,
+    arg: &dyn Fn(usize) -> Option<Value<'a>>,
+    caller: usize,
+    span: Span,
+) -> R<'a, Value<'a>> {
+    use std::io::ErrorKind;
+    let at = std::path::Path::new(if path.is_empty() { "." } else { path });
+    let failure = |e: std::io::Error| {
+        let variant = match e.kind() {
+            ErrorKind::NotFound => "NotFound",
+            ErrorKind::PermissionDenied => "PermissionDenied",
+            ErrorKind::InvalidData => "NotText",
+            _ => "Io",
+        };
+        let field = if variant == "Io" {
+            ("message", text(&e.to_string()))
+        } else {
+            ("path", text(given))
+        };
+        err(error(FS_ERROR, variant, &[field]))
+    };
+    Ok(match name {
+        "read" => std::fs::read_to_string(at).map_or_else(failure, |t| ok(text(&t))),
+        "write" => {
+            let Some(Value::Str(t)) = arg(1) else {
+                return fail("`write` needs text", caller, span);
+            };
+            let parent = at.parent().filter(|p| !p.as_os_str().is_empty());
+            let written = parent
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(at, t.as_bytes()));
+            written.map_or_else(failure, |()| ok(unit()))
+        }
+        "remove" => std::fs::remove_file(at).map_or_else(failure, |()| ok(unit())),
+        "list" => match std::fs::read_dir(at) {
+            Ok(entries) => {
+                let mut names: Vec<String> = entries
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                ok(Value::List(Rc::new(
+                    names.iter().map(|n| text(n)).collect(),
+                )))
+            }
+            Err(e) => failure(e),
+        },
+        _ => {
+            return fail(
+                format!("`{name}` is not available in `writ run`"),
+                caller,
+                span,
+            );
+        }
+    })
 }
 
 fn text<'a>(s: &str) -> Value<'a> {
@@ -1790,6 +1946,9 @@ impl<'e, 'a> Interp<'e, 'a> {
             return Ok(denied());
         };
         let not_found = || err(error(FS_ERROR, "NotFound", &[("path", text(&given))]));
+        if self.host == Host::Real && name != "within" {
+            return real_fs(name, &path, &given, arg, caller, span);
+        }
         Ok(match name {
             "within" => Value::Cap(Rc::from(kind), Rc::from(path.as_str())),
             "read" => match self.files.get(&path) {
@@ -1836,6 +1995,197 @@ impl<'e, 'a> Interp<'e, 'a> {
                 );
             }
         })
+    }
+
+    /// `Console`: the terminal under `writ run`, a recorder in tests.
+    fn console(
+        &mut self,
+        name: &str,
+        arg: &dyn Fn(usize) -> Option<Value<'a>>,
+        caller: usize,
+        span: Span,
+    ) -> R<'a, Value<'a>> {
+        use std::io::Write;
+        let given = match arg(0) {
+            Some(Value::Str(t)) => t.to_string(),
+            _ => String::new(),
+        };
+        let real = self.host == Host::Real;
+        Ok(match name {
+            "print" if real => {
+                println!("{given}");
+                unit()
+            }
+            "write" if real => {
+                print!("{given}");
+                let _ = std::io::stdout().flush();
+                unit()
+            }
+            "error" if real => {
+                eprintln!("{given}");
+                unit()
+            }
+            "read_line" if real => {
+                let mut line = String::new();
+                match std::io::stdin().read_line(&mut line) {
+                    Ok(0) | Err(_) => wrap(ty::OPTION, "None", None),
+                    Ok(_) => {
+                        let line = line.strip_suffix('\n').unwrap_or(&line);
+                        let line = line.strip_suffix('\r').unwrap_or(line);
+                        wrap(ty::OPTION, "Some", Some(text(line)))
+                    }
+                }
+            }
+            "print" => {
+                self.console.out.push_str(&given);
+                self.console.out.push('\n');
+                unit()
+            }
+            "write" => {
+                self.console.out.push_str(&given);
+                unit()
+            }
+            "error" => {
+                self.console.err.push_str(&given);
+                self.console.err.push('\n');
+                unit()
+            }
+            "read_line" => match self.console.input.pop_front() {
+                Some(line) => wrap(ty::OPTION, "Some", Some(text(&line))),
+                None => wrap(ty::OPTION, "None", None),
+            },
+            "feed" => {
+                self.console.input.extend(given.lines().map(str::to_string));
+                unit()
+            }
+            "output" => text(&self.console.out),
+            "errors" => text(&self.console.err),
+            _ => {
+                return fail(
+                    format!("`{name}` is not available in the interpreter"),
+                    caller,
+                    span,
+                );
+            }
+        })
+    }
+
+    /// `Env`: the process's arguments and variables under `writ run`, a fake
+    /// in tests. A scope from `only` lists the visible variables.
+    fn environment(
+        &mut self,
+        name: &str,
+        scope: &str,
+        arg: &dyn Fn(usize) -> Option<Value<'a>>,
+        caller: usize,
+        span: Span,
+    ) -> R<'a, Value<'a>> {
+        let visible = |var: &str| match scope.strip_prefix(ENV_ONLY) {
+            Some(names) => names.split('\n').any(|n| n == var),
+            None => true,
+        };
+        let strings = |v: Option<Value<'a>>| -> Vec<String> {
+            match v {
+                Some(Value::List(items)) => items
+                    .iter()
+                    .filter_map(|i| match i {
+                        Value::Str(s) => Some(s.to_string()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            }
+        };
+        let given = match arg(0) {
+            Some(Value::Str(t)) => t.to_string(),
+            _ => String::new(),
+        };
+        let real = self.host == Host::Real;
+        Ok(match name {
+            "args" => Value::List(Rc::new(self.args.iter().map(|a| text(a)).collect())),
+            "get" => {
+                let found = match visible(&given) {
+                    true if real => std::env::var(&given).ok(),
+                    true => self.vars.get(&given).cloned(),
+                    false => None,
+                };
+                match found {
+                    Some(v) => wrap(ty::OPTION, "Some", Some(text(&v))),
+                    None => wrap(ty::OPTION, "None", None),
+                }
+            }
+            "only" => {
+                let names: Vec<String> =
+                    strings(arg(0)).into_iter().filter(|n| visible(n)).collect();
+                Value::Cap(
+                    Rc::from(ENV),
+                    Rc::from(format!("{ENV_ONLY}{}", names.join("\n")).as_str()),
+                )
+            }
+            "set" => {
+                if let Some(Value::Str(v)) = arg(1) {
+                    self.vars.insert(given, v.to_string());
+                }
+                unit()
+            }
+            "set_args" => {
+                self.args = strings(arg(0));
+                unit()
+            }
+            _ => {
+                return fail(
+                    format!("`{name}` is not available in the interpreter"),
+                    caller,
+                    span,
+                );
+            }
+        })
+    }
+
+    /// Runs `main` with the capabilities it declares, and says how it ended.
+    pub(crate) fn run_main(&mut self, def: &DefId) -> Ending {
+        let Some(Item::Fn { module, sig }) = self.env.items.get(def) else {
+            return Ending::Error("no `main` to run".to_string());
+        };
+        let (module, sig) = (*module, *sig);
+        let mut values = Vec::new();
+        for p in &sig.params {
+            if let Param::Named { ty, .. } = p {
+                let cap = match self.env.lower(module, ty) {
+                    Ty::Named(def, _) => def.0,
+                    other => other.to_string(),
+                };
+                values.push((None, Value::Cap(Rc::from(cap.as_str()), Rc::from(""))));
+            }
+        }
+        let callable = Callable {
+            module,
+            sig,
+            body: self.fn_body(def),
+            owner: String::new(),
+        };
+        let v = match self.invoke(&callable, None, values, sig.name.span, module) {
+            Ok((v, _, _)) | Err(Flow::Return(v)) => v,
+            Err(Flow::Fail(f)) => {
+                return Ending::Failed {
+                    message: f.message,
+                    module: f.module,
+                    span: f.span,
+                };
+            }
+            Err(Flow::Break | Flow::Continue) => unit(),
+        };
+        match (ctor_name(&v), &v) {
+            (Some("Err"), _) => Ending::Error(payload(&v).unwrap_or_else(unit).to_string()),
+            (_, Value::Data { owner, fields, .. }) if &**owner == ENV_EXIT => {
+                let code = fields.iter().find_map(|(n, x)| match x {
+                    Value::Int(c) if n == "code" => Some(*c as i32),
+                    _ => None,
+                });
+                Ending::Status(code.unwrap_or(0))
+            }
+            _ => Ending::Status(0),
+        }
     }
 
     /// The fake network: `stub` records a response; a request gets the

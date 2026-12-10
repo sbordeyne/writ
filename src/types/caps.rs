@@ -98,7 +98,7 @@ pub(crate) fn check_module(env: &Env, m: usize, diags: &mut Vec<Diagnostic>) -> 
                         imp.interface.as_ref().map_or(imp.target.span, |t| t.span),
                         "only the standard library can declare capabilities",
                     )
-                    .with_help("take an existing capability (`Db.Write`, `Net`, `Clock`, `Fs`, `Random`) as a parameter instead");
+                    .with_help("take an existing capability (`Console`, `Env`, `Db.Write`, `Net`, `Clock`, `Fs`, `Random`) as a parameter instead");
                     diags.push(d);
                 }
                 let owner = type_name(&imp.target);
@@ -131,14 +131,19 @@ fn stored(env: &Env, m: usize, t: &Type, place: &str, diags: &mut Vec<Diagnostic
     }
 }
 
-/// E0402 and E0403: `main` takes only capabilities and returns `Unit` or
-/// `Result<Unit, E>`, so its signature is the program's whole authority (D056).
+/// E0402 and E0403: `main` takes only capabilities and returns `Unit`,
+/// `Result<Unit, E>` or `Env.Exit`, so its signature is the program's whole
+/// authority (D056, D107).
+/// The exit status `main` may return.
+const ENV_EXIT: &str = "std.env::Env::Exit";
+
 fn check_main(env: &Env, m: usize, sig: &FnSig, diags: &mut Vec<Diagnostic>) {
     only_capabilities(env, m, &sig.params, "`main`", diags);
     let ret = sig.ret.as_ref().map(|t| env.lower(m, t));
     let ok = match &ret {
         None | Some(Ty::Error) => true,
         Some(t) if t.is(super::ty::UNIT) => true,
+        Some(t) if t.is(ENV_EXIT) => true,
         Some(Ty::Named(d, args)) => {
             d.0 == super::ty::RESULT
                 && args
@@ -152,9 +157,9 @@ fn check_main(env: &Env, m: usize, sig: &FnSig, diags: &mut Vec<Diagnostic>) {
         let d = Diagnostic::error(
             codes::ENTRY_RETURN,
             span,
-            "`main` returns `Unit` or `Result<Unit, E>`",
+            "`main` returns `Unit`, `Result<Unit, E>` or `Env.Exit`",
         )
-        .with_help("report results through a capability (a file, the network) or as the error of a `Result`");
+        .with_help("report results through a capability (the console, a file), as the error of a `Result`, or as an exit status with `Env.Exit { code: n }`");
         diags.push(d);
     }
 }
@@ -181,7 +186,7 @@ fn only_capabilities(
                 span,
                 format!("{what} can only take capabilities as parameters"),
             )
-            .with_help("the runtime supplies capabilities (`Db.Write`, `Net`, `Clock`, `Fs`, `Random`); build other values in the body");
+            .with_help("the runtime supplies capabilities (`Console`, `Env`, `Db.Write`, `Net`, `Clock`, `Fs`, `Random`); build other values in the body");
             diags.push(d);
         }
     }

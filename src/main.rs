@@ -16,6 +16,9 @@
 //!                                          --properties also calls every `pub fn` with
 //!                                          generated valid inputs; --compiled runs them as
 //!                                          native code
+//! writ run    <file|dir> [-- ARGS...]     run `main` in the interpreter, with the real terminal,
+//!                                          environment, clock, randomness and files; exits
+//!                                          with its status (101 when a contract fails)
 //! writ build  <file|dir> [--compiler cranelift|llvm] [-o OUT] [--verified]
 //!                                          compile `main` into a native executable; with
 //!                                          --verified, proved checks are left out
@@ -49,7 +52,7 @@ use writ::{
     Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
 };
 
-const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|query|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]\n       writ build <file|dir> [--compiler cranelift|llvm] [-o <out>] [--verified]\n       writ diff <old> <new> | --rev <rev> <path> [--json|--markdown]   |   writ hash <file|dir> [--json]
+const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|query|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]\n       writ build <file|dir> [--compiler cranelift|llvm] [-o <out>] [--verified]   |   writ run <file|dir> [-- <args>...]\n       writ diff <old> <new> | --rev <rev> <path> [--json|--markdown]   |   writ hash <file|dir> [--json]
        writ query <file|dir> <at|refs|callers|matches> [--at LINE:COL] [--name NAME] [--root <dir>] [--json]";
 
 fn main() -> ExitCode {
@@ -72,6 +75,11 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
+    // Everything after `--` belongs to the program `writ run` starts.
+    let (rest, program_args) = match rest.iter().position(|a| a == "--") {
+        Some(i) => (&rest[..i], rest[i + 1..].to_vec()),
+        None => (rest, Vec::new()),
+    };
     let flag = |name: &str| rest.iter().any(|a| a == name);
     let mut root: Option<&str> = None;
     let (mut at, mut name, mut rev): (Option<&str>, Option<&str>, Option<&str>) =
@@ -152,6 +160,9 @@ fn main() -> ExitCode {
     }
     if command == "verify" {
         return verify_cmd(root, path, json, flag("--smt"), flag("--no-cache"));
+    }
+    if command == "run" {
+        return run_cmd(root, path, program_args);
     }
     if command == "build" {
         return build_cmd(root, path, compiler, output, flag("--verified"));
@@ -525,6 +536,47 @@ fn test_cmd(root: Option<&str>, path: &str, json: bool, options: program::TestOp
 }
 
 /// Proves each contract with an SMT solver, or prints the SMT-LIB with `--smt`.
+fn run_cmd(root: Option<&str>, path: &str, args: Vec<String>) -> ExitCode {
+    let files = match test_files(root, path) {
+        Ok(files) => files,
+        Err(e) => {
+            eprintln!("error: cannot read {path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let (reports, outcome) = program::run(files, args);
+    let mut errors = false;
+    for r in reports.iter().filter(|r| !r.is_std) {
+        if fails(&r.diagnostics, false) {
+            print_diagnostics(&r.path, &r.src, &r.diagnostics, r.truncated);
+            errors = true;
+        }
+    }
+    match outcome {
+        Some(program::RunOutcome::Exit(code)) => ExitCode::from(code.clamp(0, 255) as u8),
+        Some(program::RunOutcome::Error(e)) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+        Some(program::RunOutcome::Failed {
+            message,
+            path,
+            src,
+            span,
+        }) => {
+            let pos = LineIndex::new(&src).position(span.lo);
+            eprintln!("error: {message}\n  --> {path}:{}:{}", pos.line, pos.col);
+            ExitCode::from(101)
+        }
+        None => {
+            if !errors {
+                eprintln!("not run: fix the errors first");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn build_cmd(
     root: Option<&str>,
     path: &str,

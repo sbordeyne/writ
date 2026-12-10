@@ -89,8 +89,8 @@ main.writ:12:9 ?todo: Int  (in scope: total, count)
 
 ## Capabilities (M3)
 
-A capability is a type that implements the marker interface `Capability`: `Db.Read`, `Db.Write` (`std.db`),
-`Net`, `Clock`, `Fs` and `Random` (`std.sys`). No Writ code can construct one, so a function can only use an
+A capability is a type that implements the marker interface `Capability`: `Console` (`std.console`), `Env`
+(`std.env`), `Db.Read`, `Db.Write` (`std.db`), `Net`, `Clock`, `Fs` and `Random` (`std.sys`). No Writ code can construct one, so a function can only use an
 effect it receives as a parameter: its signature lists every effect it can have.
 
 | Code | Severity | Rule | Fix provided |
@@ -98,8 +98,8 @@ effect it receives as a parameter: its signature lists every effect it can have.
 | `E0400` | error | A capability stored in a record field, an enum variant or a constant (also inside `List<...>` and other type arguments) | – |
 | `E0401` | error | `impl Capability for ...` outside the standard library | – |
 | `E0402` | error | A parameter of a `test` or of `main` that is not a capability: the runtime can only supply capabilities | – |
-| `E0403` | error | `main` returns something other than `Unit` or `Result<Unit, E>` | – |
-| `E0404` | error | A test-only method (`Net.stub`) called outside a `test` block | – |
+| `E0403` | error | `main` returns something other than `Unit`, `Result<Unit, E>` or `Env.Exit` | – |
+| `E0404` | error | A test-only method (`Net.stub`, `Console.feed`, `Console.output`, `Console.errors`, `Env.set`, `Env.set_args`) called outside a `test` block | – |
 | `E0500` | error | A `for` over a list whose invariant mentions the loop variable (an item): loop over positions instead | – |
 | `W0400` | warning | A capability parameter that the function never uses. Not reported for methods of an interface `impl`, which keep the interface's parameters. | – |
 | `W0500` | warning | A contract the SMT solver refuted (`writ check --verify`, and `writ lsp` on open and save), with a counterexample; its runtime check still runs | – |

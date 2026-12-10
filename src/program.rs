@@ -13,6 +13,8 @@ use std::path::Path;
 const STD: &[(&str, &str)] = &[
     ("std.prelude", include_str!("../std/prelude.writ")),
     ("std.collections", include_str!("../std/collections.writ")),
+    ("std.console", include_str!("../std/console.writ")),
+    ("std.env", include_str!("../std/env.writ")),
     ("std.db", include_str!("../std/db.writ")),
     ("std.money", include_str!("../std/money.writ")),
     ("std.sys", include_str!("../std/sys.writ")),
@@ -68,7 +70,7 @@ pub fn std_sources() -> Vec<SourceFile> {
 /// Parses and resolves `files` together with the standard library. Returns
 /// one report per user file, in order, followed by one per std module.
 pub fn check(files: Vec<SourceFile>) -> Vec<FileReport> {
-    analyze(files, None, false, None).0
+    analyze(files, Jobs::default()).0
 }
 
 /// The verification obligations of one file.
@@ -81,7 +83,14 @@ pub struct FileObligations {
 /// Checks `files`, then, if none of them has an error, builds the SMT
 /// obligations of their contracts (not solved yet: see `verify::solve`).
 pub fn verify(files: Vec<SourceFile>) -> (Vec<FileReport>, Option<Vec<FileObligations>>) {
-    let (reports, _, obligations, _) = analyze(files, None, true, None);
+    let (reports, done) = analyze(
+        files,
+        Jobs {
+            verify: true,
+            ..Jobs::default()
+        },
+    );
+    let obligations = done.obligations;
     (reports, obligations)
 }
 
@@ -239,8 +248,14 @@ pub fn run_tests_with(
     files: Vec<SourceFile>,
     options: TestOptions,
 ) -> (Vec<FileReport>, Option<TestRun>) {
-    let (reports, tests, _, _) = analyze(files, Some(options), false, None);
-    (reports, tests)
+    let (reports, done) = analyze(
+        files,
+        Jobs {
+            tests: Some(options),
+            ..Jobs::default()
+        },
+    );
+    (reports, done.tests)
 }
 
 /// Checks `files`, then, if none of them has an error, compiles their
@@ -249,24 +264,72 @@ pub fn build(
     files: Vec<SourceFile>,
     options: &BuildOptions,
 ) -> (Vec<FileReport>, Option<BuildOutcome>) {
-    let (reports, _, _, outcome) = analyze(files, None, false, Some(options));
-    (reports, outcome)
+    let (reports, done) = analyze(
+        files,
+        Jobs {
+            build: Some(options),
+            ..Jobs::default()
+        },
+    );
+    (reports, done.built)
 }
 
-/// Parses, resolves and type checks; runs the tests when `tests` is given,
-/// builds when `build` is.
-#[allow(clippy::type_complexity)]
-fn analyze(
-    files: Vec<SourceFile>,
+/// How `writ run` ended.
+#[derive(Debug, PartialEq)]
+pub enum RunOutcome {
+    /// The exit status: 0, or the code of an `Env.Exit`.
+    Exit(i32),
+    /// `main` returned `Err` with this error.
+    Error(String),
+    /// A contract or runtime check failed.
+    Failed {
+        message: String,
+        path: String,
+        src: String,
+        span: crate::span::Span,
+    },
+}
+
+/// Checks `files`, then, if none of them has an error, runs their `main` in
+/// the interpreter with real capabilities and `args` as its arguments.
+pub fn run(files: Vec<SourceFile>, args: Vec<String>) -> (Vec<FileReport>, Option<RunOutcome>) {
+    let (reports, done) = analyze(
+        files,
+        Jobs {
+            run: Some(args),
+            ..Jobs::default()
+        },
+    );
+    (reports, done.ran)
+}
+
+/// What `analyze` does after checking.
+#[derive(Default)]
+struct Jobs<'o> {
     tests: Option<TestOptions>,
     verify: bool,
-    build: Option<&BuildOptions>,
-) -> (
-    Vec<FileReport>,
-    Option<TestRun>,
-    Option<Vec<FileObligations>>,
-    Option<BuildOutcome>,
-) {
+    build: Option<&'o BuildOptions>,
+    /// Run `main` with these arguments.
+    run: Option<Vec<String>>,
+}
+
+/// What the jobs produced; each is `None` when not asked for or when the
+/// program has errors.
+struct Done {
+    tests: Option<TestRun>,
+    obligations: Option<Vec<FileObligations>>,
+    built: Option<BuildOutcome>,
+    ran: Option<RunOutcome>,
+}
+
+/// Parses, resolves and type checks, then does the `jobs`.
+fn analyze(files: Vec<SourceFile>, jobs: Jobs) -> (Vec<FileReport>, Done) {
+    let Jobs {
+        tests,
+        verify,
+        build,
+        run,
+    } = jobs;
     let user_count = files.len();
     let all: Vec<SourceFile> = files.into_iter().chain(std_sources()).collect();
     let parsed: Vec<_> = all.iter().map(|f| parse(&f.src)).collect();
@@ -421,6 +484,10 @@ fn analyze(
         }
         _ => None,
     };
+    let ran = match run {
+        Some(args) if user_ok => Some(run_main(&env, user_count, &all, args)),
+        _ => None,
+    };
     let obligations = (verify && user_ok).then(|| {
         (0..user_count)
             .map(|i| FileObligations {
@@ -478,7 +545,56 @@ fn analyze(
             }
         })
         .collect();
-    (reports, results, obligations, built)
+    let done = Done {
+        tests: results,
+        obligations,
+        built,
+        ran,
+    };
+    (reports, done)
+}
+
+/// Runs the program's `main` in the interpreter, on a thread with a deep stack.
+fn run_main(
+    env: &crate::types::env::Env,
+    user_count: usize,
+    all: &[SourceFile],
+    args: Vec<String>,
+) -> RunOutcome {
+    let mains: Vec<crate::resolve::DefId> = (0..user_count)
+        .map(|m| crate::resolve::DefId(format!("{}::main", env.module_names[m])))
+        .filter(|d| matches!(env.items.get(d), Some(crate::types::env::Item::Fn { .. })))
+        .collect();
+    let def = match mains.as_slice() {
+        [def] => def.clone(),
+        [] => return RunOutcome::Error("no `pub fn main` to run: add one".to_string()),
+        _ => return RunOutcome::Error("several modules define `main`".to_string()),
+    };
+    let proven = HashSet::new();
+    let ending = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(1 << 29)
+            .spawn_scoped(scope, || {
+                crate::interp::Interp::real(env, &proven, args).run_main(&def)
+            })
+            .expect("the program thread starts")
+            .join()
+            .expect("the interpreter does not panic")
+    });
+    match ending {
+        crate::interp::Ending::Status(code) => RunOutcome::Exit(code),
+        crate::interp::Ending::Error(e) => RunOutcome::Error(e),
+        crate::interp::Ending::Failed {
+            message,
+            module,
+            span,
+        } => RunOutcome::Failed {
+            message,
+            path: all[module].path.clone(),
+            src: all[module].src.clone(),
+            span,
+        },
+    }
 }
 
 /// Checks one source text as module `module`, with the standard library.

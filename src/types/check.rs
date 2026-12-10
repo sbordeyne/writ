@@ -16,7 +16,14 @@ use crate::suggest::closest;
 use std::collections::HashMap;
 
 /// Methods that configure a capability fake, callable only in `test` blocks (E0404).
-const TEST_ONLY_METHODS: &[&str] = &["std.sys::Net::stub"];
+const TEST_ONLY_METHODS: &[&str] = &[
+    "std.sys::Net::stub",
+    "std.console::Console::feed",
+    "std.console::Console::output",
+    "std.console::Console::errors",
+    "std.env::Env::set",
+    "std.env::Env::set_args",
+];
 
 pub(crate) fn check_module(env: &Env, m: usize) -> TypeOutput {
     let mut out = TypeOutput::default();

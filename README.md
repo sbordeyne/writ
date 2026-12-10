@@ -46,6 +46,7 @@ writ test   dir --properties            # also call every pub fn with generated 
 writ verify file.writ [--smt]           # prove contracts with z3 (--smt prints the SMT-LIB); results are cached
 writ test   dir --verified              # prove first, then skip the runtime checks of proved contracts
 writ test   dir --compiled              # run the tests as native code (Int, Float and Bool code for now)
+writ run    file.writ [-- args]         # run `main` with the real terminal, environment and files
 writ build  file.writ [-o out]          # compile `main` into an executable (Cranelift; needs `cc` to link)
 writ query  file at --at 45:20 --json   # type, name and definition at a position
 writ query  dir refs|callers|matches --name Ledger.find   # uses, calls, or `match`es over an enum

@@ -1,0 +1,28 @@
+pub extern type Console
+    intent "Capability to use the terminal: standard input, output and error."
+
+impl Capability for Console
+end impl
+
+impl Console
+    pub extern fn print(self, text: String)
+        intent "Write text and a line break to standard output."
+
+    pub extern fn write(self, text: String)
+        intent "Write text to standard output, without a line break."
+
+    pub extern fn error(self, text: String)
+        intent "Write text and a line break to standard error."
+
+    pub extern fn read_line(self) -> Option<String>
+        intent "The next line of standard input, without its line break, or None at the end of input."
+
+    pub extern fn feed(self, text: String)
+        intent "Tests only: lines that read_line returns, one per line of text."
+
+    pub extern fn output(self) -> String
+        intent "Tests only: everything written to standard output so far."
+
+    pub extern fn errors(self) -> String
+        intent "Tests only: everything written to standard error so far."
+end impl
