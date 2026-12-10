@@ -14,7 +14,7 @@
   * a CLI.
 
   It is about 21,000 lines of Rust. The dependencies are `serde`, `serde_json` and Cranelift (D095).
-* **State:** after Iteration 17, 200 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 18, 203 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and both examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
@@ -34,9 +34,11 @@
   Cranelift backend: `writ build` compiles `main` (exact `Int`, strings, records, enums, lists, maps,
   lambdas, generics, interfaces, `var` parameters, `Console`, `Env`, `Fs`, reference counted) to a native
   executable, and `writ test --compiled` runs tests compiled, failing exactly where the interpreter does;
-  both examples run compiled (`docs/design/codegen.md`). The standard library is designed
-  (`docs/design/standard-library.md`, accepted); the prelude has `Ord`, `Eq` and `List.sort`, written in
-  Writ.
+  both examples run compiled, and so do tests taking capabilities (the runtime has the interpreter's fakes).
+  Lists, maps, sets and records are updated in place when unique (`docs/design/codegen.md`). The standard
+  library is designed (`docs/design/standard-library.md`, accepted); written in Writ so far: `Ord`, `Eq`,
+  `Hash`, sorting and searching, `Set`, a hashed `Map`, `std.text` distances and `std.math`. Functions and
+  `while` loops can state a `decreases` measure, checked at runtime and proved by `writ verify`.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
   default, record it as *Provisional* in `docs/DECISIONS.md`, and report at the end of the iteration (§7).
@@ -209,8 +211,7 @@ Ranked by how much they will hurt the next milestones.
     clauses on functions and `while` loops are checked and proved (D117). Mutual recursion is not covered.*
 14. **Compiled code does not cover everything yet:** the `Net` and `Db` capabilities, interfaces
     implemented by primitives or generic types, and functions used as values (`map(f)` with a named `f`)
-    are E0600 for `writ build`; tests taking capabilities are skipped by `writ test --compiled` (no fakes
-    compiled yet). `writ run` runs any program meanwhile. Linking needs a C compiler. `Net` under `writ
+    are E0600 for `writ build`; tests taking `Net` or `Db` are skipped by `writ test --compiled`. `writ run` runs any program meanwhile. Linking needs a C compiler. `Net` under `writ
     run` speaks plain HTTP only: `https://` waits for TLS (D101, D112).
 
 ---
@@ -307,8 +308,8 @@ Each step ends green on the quality gate, with tests and docs updated.
 * Cranelift for fast debug builds; LLVM later behind `writ build --compiler llvm` (D095). Done: Writ IR,
   the Cranelift backend, `writ build`, `writ test --compiled` (D096-D098), heap values with reference
   counting and capabilities for `main` (D108), exact `Int` (D110), lambdas, generics, interfaces, `var`
-  parameters and `Map` (D111), `Fs` (D112). Next: compiled capability fakes, `Net`, in-place `with`, then
-  LLVM. See `docs/design/codegen.md`.
+  parameters and `Map` (D111), `Fs` (D112), capability fakes in tests (D114), hashed maps and sets
+  (D115), in-place records (D118). Next: `Net` and `Db`, functions as values, then LLVM. See `docs/design/codegen.md`.
 
 ---
 

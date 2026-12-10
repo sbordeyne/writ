@@ -944,7 +944,7 @@ These steps slot into the S-steps of `standard-library.md`:
 
 | Step | With | Contents |
 |---|---|---|
-| A1 | S1 (iteration 16) | Prelude interfaces `Ord`, `Eq`, `Hash`, `Num` (Q41); `List` sorting, searching and selection; `Search`; `Tree` walks; `memo`; `Levenshtein`, `hamming`; `gcd`, `mod_pow`. **Started in iteration 17 (D113):** `Self`, `Ord`, `Eq`, `sort`, `sort_by`, `is_sorted`, `lower_bound`, `upper_bound`. |
+| A1 | S1 (iteration 16) | Prelude interfaces `Ord`, `Eq`, `Hash`, `Num` (Q41); `List` sorting, searching and selection; `Search`; `Tree` walks; `memo`; `Levenshtein`, `hamming`; `gcd`, `mod_pow`. **Done in iterations 17–18 (D113, D115, D116):** `Self`, `Ord`, `Eq`, `Hash`, `sort`, `sort_by`, `is_sorted`, `lower_bound`, `upper_bound`, `Search.Position` and `binary_search`, `min`, `max`, `top`, `bottom`, `Text.levenshtein`, `Text.hamming`, `Math.gcd`, `Math.mod_pow`. **Left:** `Num`, `Tree` walks, `memo`, `select`/`median`, heap-based `top`. |
 | A2 | S2–S3 | `std.graph` P0 (BFS, DFS, topological sort, Dijkstra, A*, grid paths), `IndexedHeap`, `DisjointSet`, `Cache.lru`/`ttl`, `std.resilience` P0, `std.hash` (CRC, xxHash, SipHash), `Diff.lines`, `Glob`, deflate/gzip/zlib, zstd |
 | A3 | S4 | Rest of `std.text.*` P1, `std.parse`, `std.stats` P1, `std.numeric` P1, `std.math.number` P1, `Trie`, sketches, spatial indexes |
 | A4 | S5 | `std.graph` P1, `std.linalg`, `std.optimize` P1, Brotli, xz/LZMA, bzip2, LZ4, `std.codes` P1, `std.geometry` P1, `std.geo`, `std.signal` P1 |

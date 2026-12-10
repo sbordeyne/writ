@@ -137,7 +137,10 @@ flowchart LR
 * **Proofs pay off:** `writ build --verified` and `writ test --compiled --verified` leave proved checks out.
 * **Speed:** a Collatz loop runs about 220 times faster compiled than interpreted (132 million iterations
   in 0.42 s; 0.22 s when `Int` was 64 bits).
-* **Next:** `Fs` and the capability fakes, so tests with capabilities run compiled; then LLVM.
+* **In place:** `push`, `Map.insert`, `Set.insert`, `with` and field assignment update a value nobody else
+  holds (D111, D115, D118); the backend releases temporaries after their last read so values become
+  unique again.
+* **Next:** `Net` and `Db`, functions used as values, then LLVM.
 
 ## Questions
 
