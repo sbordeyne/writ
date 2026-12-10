@@ -49,6 +49,7 @@ const ENV_EXIT: &str = "std.env::Env::Exit";
 const CAPABILITY: &str = "std.prelude::Capability";
 const MAP: &str = "std.collections::Map";
 const SET: &str = "std.collections::Set";
+const BYTES: &str = "std.prelude::Bytes";
 const SORTED: &str = "std.prelude::sorted";
 const NONEMPTY: &str = "std.prelude::nonempty";
 
@@ -497,6 +498,9 @@ impl<'e, 'a> Lowering<'e, 'a> {
             let item = self.ir_ty(module, span, &item_checked)?;
             return Ok(Ty::Obj(self.intern(key, ObjType::List { item })));
         }
+        if def.0 == BYTES {
+            return Ok(Ty::Obj(self.intern(key, ObjType::Bytes)));
+        }
         if def.0 == SET {
             let item = self.ir_ty(
                 module,
@@ -547,6 +551,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             key,
             ObjType::Data {
                 name: name.clone(),
+                def: def.0.clone(),
                 record,
                 variants: Vec::new(),
             },
@@ -566,6 +571,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         }
         self.types[id] = ObjType::Data {
             name,
+            def: def.0.clone(),
             record,
             variants,
         };
@@ -915,10 +921,164 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 {
                     return self.refinement(cx, *am, &decl.ty, subject, ty, what, blame);
                 }
+                if let TypeKind::Named { args, .. } = &t.kind
+                    && args.iter().any(|a| self.deep_refined(module, a))
+                {
+                    self.argument_refinements(cx, module, args, subject, ty, what, blame)?;
+                }
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// True when `t` or one of its type arguments carries a refinement.
+    fn deep_refined(&self, module: usize, t: &Type) -> bool {
+        match &t.kind {
+            TypeKind::Named { args, .. } => {
+                self.refined(module, t) || args.iter().any(|a| self.deep_refined(module, a))
+            }
+            _ => self.refined(module, t),
+        }
+    }
+
+    /// The refinements of type arguments, on the parts of `subject` they
+    /// type: list and set items, map keys and values (entry by entry), and
+    /// fields of a record or variant declared as a bare type parameter.
+    #[allow(clippy::too_many_arguments)]
+    fn argument_refinements(
+        &mut self,
+        cx: &mut Cx,
+        module: usize,
+        args: &'a [Type],
+        subject: Operand,
+        ty: Ty,
+        what: &str,
+        blame: Option<(usize, Span)>,
+    ) -> R<()> {
+        let Ty::Obj(t) = ty else {
+            return Ok(());
+        };
+        let site = self.site(module, args[0].span);
+        match self.types[t].clone() {
+            ObjType::List { item } => self.each(cx, subject, item, &site, |this, cx, x| {
+                this.refinement(cx, module, &args[0], x, item, what, blame)
+            }),
+            ObjType::Set { item } => {
+                let list_ty = self.list_of(item);
+                let items = cx.set(
+                    Ty::Obj(list_ty),
+                    Rvalue::Runtime {
+                        op: RtOp::MapColumn(0, list_ty),
+                        args: vec![subject],
+                    },
+                );
+                self.each(cx, items, item, &site, |this, cx, x| {
+                    this.refinement(cx, module, &args[0], x, item, what, blame)
+                })
+            }
+            ObjType::Map { key, value } if args.len() == 2 => {
+                let (kl, vl) = (self.list_of(key), self.list_of(value));
+                let column = |which: i64, l: usize| Rvalue::Runtime {
+                    op: RtOp::MapColumn(which, l),
+                    args: vec![subject.clone()],
+                };
+                let keys = cx.set(Ty::Obj(kl), column(0, kl));
+                let values = cx.set(Ty::Obj(vl), column(1, vl));
+                let i = cx.hold(Ty::Int, Operand::Int(0));
+                self.each(cx, keys, key, &site, |this, cx, k| {
+                    this.refinement(cx, module, &args[0], k, key, what, blame)?;
+                    let v = cx.set(
+                        value,
+                        Rvalue::Runtime {
+                            op: RtOp::ListAt,
+                            args: vec![values.clone(), Operand::Local(i)],
+                        },
+                    );
+                    this.refinement(cx, module, &args[1], v, value, what, blame)?;
+                    cx.emit(Stmt::Set(
+                        i,
+                        Rvalue::Binary {
+                            op: Op::Add,
+                            ty: Ty::Int,
+                            lhs: Operand::Local(i),
+                            rhs: Operand::Int(1),
+                            site: site.clone(),
+                        },
+                    ));
+                    Ok(())
+                })
+            }
+            ObjType::Data { def, record, .. } => {
+                let owner = DefId(def);
+                let params = self.env.type_params(&owner);
+                for (v, (_, fields)) in self.declared_variants(&owner).into_iter().enumerate() {
+                    let decl_module = match self.env.items.get(&owner) {
+                        Some(Item::Record { module, .. } | Item::Enum { module, .. }) => *module,
+                        _ => module,
+                    };
+                    let checks: Vec<(usize, &'a Type)> = fields
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, (_, fty))| {
+                            let declared = self.env.lower(decl_module, fty);
+                            let at = params.iter().position(|p| *p == declared)?;
+                            args.get(at).map(|a| (i, a))
+                        })
+                        .collect();
+                    if checks.is_empty() {
+                        continue;
+                    }
+                    let (then, ()) = cx.nested(|cx| {
+                        for (i, arg) in checks {
+                            let fty = self.field_ty(t, v, i);
+                            let f = cx.set(
+                                fty,
+                                Rvalue::Field {
+                                    obj: subject.clone(),
+                                    ty: t,
+                                    variant: v,
+                                    index: i,
+                                },
+                            );
+                            self.refinement(cx, module, arg, f, fty, what, blame)?;
+                        }
+                        Ok(())
+                    })?;
+                    let is = if record {
+                        Operand::Bool(true)
+                    } else {
+                        let tag = cx.set(Ty::Int, Rvalue::Tag(subject.clone()));
+                        cx.set(
+                            Ty::Bool,
+                            Rvalue::Binary {
+                                op: Op::Eq,
+                                ty: Ty::Int,
+                                lhs: tag,
+                                rhs: Operand::Int(v as i128),
+                                site: site.clone(),
+                            },
+                        )
+                    };
+                    cx.emit(Stmt::If {
+                        cond: is,
+                        then,
+                        els: Vec::new(),
+                    });
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The `List<item>` type.
+    fn list_of(&mut self, item: Ty) -> usize {
+        let key = format!("list of {item:?}");
+        match self.type_ids.get(&key) {
+            Some(t) => *t,
+            None => self.intern(key, ObjType::List { item }),
+        }
     }
 
     /// Whether `subject` satisfies `r`, evaluated in the current module.
@@ -2631,6 +2791,32 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     },
                 ));
             }
+            if owner.0 == BYTES && matches!(name.name.as_str(), "empty" | "of") {
+                let bt = self.ty_of(cx, e)?;
+                let values = self.args(cx, args)?;
+                let (op, args) = if name.name == "empty" {
+                    (RtOp::BytesEmpty, Vec::new())
+                } else {
+                    // `of` checks its items' refinement, as the interpreter does.
+                    let method = self
+                        .find_method(owner, "of")
+                        .ok_or_else(|| self.unsupported(m, name.span, "`Bytes.of`"))?;
+                    let bound = self.checks(
+                        cx,
+                        method.module,
+                        method.sig,
+                        None,
+                        values,
+                        e.span,
+                        Subst::new(),
+                    )?;
+                    (
+                        RtOp::BytesOf,
+                        bound.into_iter().map(Operand::Local).collect(),
+                    )
+                };
+                return Ok(cx.set(bt, Rvalue::Runtime { op, args }));
+            }
             let collection = (owner.0 == MAP || owner.0 == SET) && name.name == "empty";
             if collection || (owner.0 == SET && name.name == "of") {
                 let mt = self.ty_of(cx, e)?;
@@ -3096,6 +3282,13 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (checked::STRING, "len") => rt(RtOp::StrLen, args),
             (checked::STRING, "to_int") => rt(RtOp::StrToInt(obj(ret)), args),
             (checked::STRING, "chars") => rt(RtOp::StrChars(obj(ret)), args),
+            (checked::STRING, "to_bytes") => rt(RtOp::StrToBytes, args),
+            (BYTES, "len") => rt(RtOp::BytesLen, args),
+            (BYTES, "at") => rt(RtOp::BytesAt, args),
+            (BYTES, "slice") => rt(RtOp::BytesSlice, args),
+            (BYTES, "concat") => rt(RtOp::BytesConcat, args),
+            (BYTES, "to_list") => rt(RtOp::BytesToList(obj(ret)), args),
+            (BYTES, "to_text") => rt(RtOp::BytesToText(obj(ret)), args),
             (checked::INT, "to_string") => rt(RtOp::Display(Ty::Int), args),
             (checked::LIST, "len") => rt(RtOp::ListLen, args),
             (checked::LIST, "at") => rt(RtOp::ListAt, args),

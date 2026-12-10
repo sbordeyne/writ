@@ -79,6 +79,7 @@ enum Value<'a> {
     Float(f64),
     Bool(bool),
     Str(Rc<str>),
+    Bytes(Rc<[u8]>),
     List(Rc<Vec<Value<'a>>>),
     Map(Rc<Vec<(Value<'a>, Value<'a>)>>),
     /// Distinct items in insertion order.
@@ -116,6 +117,7 @@ impl PartialEq for Value<'_> {
             (Float(a), Float(b)) => a == b,
             (Bool(a), Bool(b)) => a == b,
             (Str(a), Str(b)) => a == b,
+            (Bytes(a), Bytes(b)) => a == b,
             (List(a), List(b)) => a == b,
             (Map(a), Map(b)) => {
                 a.len() == b.len()
@@ -152,6 +154,10 @@ impl std::fmt::Display for Value<'_> {
             Value::Float(x) => write!(f, "{x}"),
             Value::Bool(b) => write!(f, "{b}"),
             Value::Str(s) => write!(f, "{s}"),
+            Value::Bytes(b) => {
+                let hex: Vec<String> = b.iter().map(|x| format!("{x:02x}")).collect();
+                write!(f, "Bytes({})", hex.join(" "))
+            }
             Value::List(items) => {
                 let parts: Vec<String> = items.iter().map(|v| v.to_string()).collect();
                 write!(f, "[{}]", parts.join(", "))
@@ -1234,6 +1240,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             Value::Float(_) => ty::FLOAT,
             Value::Bool(_) => ty::BOOL,
             Value::Str(_) => ty::STRING,
+            Value::Bytes(_) => ty::BYTES,
             Value::List(_) => ty::LIST,
             Value::Map(_) => ty::MAP,
             Value::Set(_) => ty::SET,
@@ -1303,6 +1310,11 @@ impl<'e, 'a> Interp<'e, 'a> {
                 feed(h, s.as_bytes());
             }
             Value::Bool(b) => feed(h, &[b'b', u8::from(*b)]),
+            Value::Bytes(b) => {
+                feed(h, b"y");
+                feed(h, &(b.len() as u64).to_le_bytes());
+                feed(h, b);
+            }
             Value::Float(x) => {
                 let x = if *x == 0.0 { 0.0f64 } else { *x };
                 feed(h, b"f");
@@ -1346,6 +1358,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             (Float(x), Float(y)) => x.total_cmp(y),
             (Bool(x), Bool(y)) => x.cmp(y),
             (Str(x), Str(y)) => x.as_bytes().cmp(y.as_bytes()),
+            (Bytes(x), Bytes(y)) => x.cmp(y),
             (List(xs), List(ys)) => xs
                 .iter()
                 .zip(ys.iter())
@@ -1895,6 +1908,52 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Str(Rc::from(n.to_string().as_str()))
             }
             (ty::STRING, "len", Some(Str(s))) => Int(s.chars().count() as i128),
+            (ty::STRING, "to_bytes", Some(Str(s))) => Bytes(Rc::from(s.as_bytes())),
+            (ty::BYTES, "empty", None) => Bytes(Rc::from(&[][..])),
+            (ty::BYTES, "of", None) => match arg(0) {
+                Some(List(items)) => Bytes(
+                    items
+                        .iter()
+                        .map(|v| match v {
+                            Int(n) => *n as u8,
+                            _ => 0,
+                        })
+                        .collect(),
+                ),
+                _ => return missing(),
+            },
+            (ty::BYTES, "len", Some(Bytes(b))) => Int(b.len() as i128),
+            (ty::BYTES, "at", Some(Bytes(b))) => match arg(0) {
+                Some(Int(i)) if i >= 0 && (i as usize) < b.len() => Int(i128::from(b[i as usize])),
+                _ => return fail("index out of range", caller, span),
+            },
+            (ty::BYTES, "slice", Some(Bytes(b))) => match (arg(0), arg(1)) {
+                (Some(Int(lo)), Some(Int(hi)))
+                    if 0 <= lo && lo <= hi && (hi as usize) <= b.len() =>
+                {
+                    Bytes(Rc::from(&b[lo as usize..hi as usize]))
+                }
+                _ => return fail("slice out of range", caller, span),
+            },
+            (ty::BYTES, "concat", Some(Bytes(b))) => match arg(0) {
+                Some(Bytes(c)) => Bytes(b.iter().chain(c.iter()).copied().collect()),
+                _ => return missing(),
+            },
+            (ty::BYTES, "to_list", Some(Bytes(b))) => {
+                List(Rc::new(b.iter().map(|x| Int(i128::from(*x))).collect()))
+            }
+            (ty::BYTES, "to_text", Some(Bytes(b))) => match std::str::from_utf8(&b) {
+                Ok(t) => wrap(res, "Ok", Some(text(t))),
+                Err(e) => {
+                    let at = Int(e.valid_up_to() as i128);
+                    let not = data(
+                        "std.prelude::Bytes::NotUtf8",
+                        "std.prelude::Bytes::NotUtf8",
+                        vec![("at".to_string(), at)],
+                    );
+                    wrap(res, "Err", Some(not))
+                }
+            },
             (ty::STRING, "chars", Some(Str(s))) => List(Rc::new(
                 s.chars()
                     .map(|c| text(c.encode_utf8(&mut [0; 4])))
@@ -2222,7 +2281,7 @@ fn real_net<'a>(name: &str, arg: &dyn Fn(usize) -> Option<Value<'a>>) -> Value<'
             "std.net::Net::Response",
             vec![
                 ("status".to_string(), Value::Int(i128::from(r.status))),
-                ("body".to_string(), text(&r.body)),
+                ("body".to_string(), Value::Bytes(Rc::from(r.body))),
             ],
         )),
         Err(crate::net::NetError::Timeout) => err(error(NET_ERROR, "Timeout", &[])),

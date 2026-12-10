@@ -44,6 +44,8 @@ pub enum ObjType {
     /// A record (one variant) or an enum (one per variant).
     Data {
         name: String,
+        /// The declaration's id (`std.prelude::Option`).
+        def: String,
         record: bool,
         variants: Vec<Variant>,
     },
@@ -65,6 +67,8 @@ pub enum ObjType {
     Iface {
         id: String,
     },
+    /// Bytes, laid out as a string is.
+    Bytes,
     /// A set: distinct items in insertion order, stored as a map to `Unit`.
     Set {
         item: Ty,
@@ -196,6 +200,19 @@ pub enum RtOp {
     SetIsSubset,
     /// `value.hash()` for a value of the type.
     Hash(Ty),
+    /// `Bytes.empty()`, `Bytes.of(items)` and `text.to_bytes()`.
+    BytesEmpty,
+    BytesOf,
+    StrToBytes,
+    /// `bytes.len()`; `bytes.at(i)`; `bytes.slice(from, to)`, checked before.
+    BytesLen,
+    BytesAt,
+    BytesSlice,
+    BytesConcat,
+    /// The byte values, a list of type `n`.
+    BytesToList(usize),
+    /// `bytes.to_text()`, a `Result` of type `n`.
+    BytesToText(usize),
     ConsolePrint,
     ConsoleWrite,
     ConsoleError,

@@ -4,7 +4,7 @@ pub extern type Net
 pub record Net.Response
     intent "An HTTP response."
     status: Int where 100..600
-    body: String
+    body: Bytes
 end Response
 
 pub enum Net.Error
@@ -12,9 +12,23 @@ pub enum Net.Error
     Timeout
     Unreachable { message: String }
     InvalidUrl { url: String }
+    NotText
 end Error
 
 impl Capability for Net
+end impl
+
+impl Net.Response
+    pub fn text(self) -> Result<String, Net.Error>
+        intent "The body as UTF-8 text, or NotText."
+    do
+        match self.body.to_text()
+        case Ok(text) then
+            Ok(text)
+        case Err(_) then
+            Err(Net.Error.NotText)
+        end match
+    end text
 end impl
 
 impl Net

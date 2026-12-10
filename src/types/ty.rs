@@ -20,6 +20,7 @@ pub const EQ: &str = "std.prelude::Eq";
 pub const HASH: &str = "std.prelude::Hash";
 pub const MAP: &str = "std.collections::Map";
 pub const SET: &str = "std.collections::Set";
+pub const BYTES: &str = "std.prelude::Bytes";
 pub const ORDERING: &str = "std.prelude::Ordering";
 
 #[derive(Clone, Debug, PartialEq)]

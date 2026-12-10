@@ -76,6 +76,15 @@ const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_set_combine", &['p', 'p', 'i'], &['p']),
     ("writ_set_is_subset", &['p', 'p'], &['i']),
     ("writ_hash", &['i', 'i'], &['i']),
+    ("writ_bytes_empty", &[], &['p']),
+    ("writ_bytes_of", &['p'], &['p']),
+    ("writ_str_to_bytes", &['p'], &['p']),
+    ("writ_bytes_len", &['p'], &['i']),
+    ("writ_bytes_at", &['p', 'i'], &['i']),
+    ("writ_bytes_slice", &['p', 'i', 'i'], &['p']),
+    ("writ_bytes_concat", &['p', 'p'], &['p']),
+    ("writ_bytes_to_list", &['p', 'p'], &['p']),
+    ("writ_bytes_to_text", &['p', 'p', 'p', 'p'], &['p']),
     ("writ_console_print", &['p'], &[]),
     ("writ_console_write", &['p'], &[]),
     ("writ_console_error", &['p'], &[]),
@@ -425,6 +434,7 @@ impl Backend<'_> {
                 false,
                 0,
             ),
+            ObjType::Bytes => (7, "Bytes".to_string(), Vec::new(), Vec::new(), false, 0),
             ObjType::Set { item } => (
                 6,
                 "Set".to_string(),
@@ -1345,6 +1355,37 @@ impl Gen<'_, '_, '_> {
             RtOp::SetIsSubset => {
                 let r = self.call1("writ_set_is_subset", &values)?;
                 self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0)
+            }
+            RtOp::BytesEmpty => self.call1("writ_bytes_empty", &[])?,
+            RtOp::BytesOf => self.call1("writ_bytes_of", &values)?,
+            RtOp::StrToBytes => self.call1("writ_str_to_bytes", &values)?,
+            RtOp::BytesSlice => self.call1("writ_bytes_slice", &values)?,
+            RtOp::BytesConcat => self.call1("writ_bytes_concat", &values)?,
+            RtOp::BytesLen | RtOp::BytesAt => {
+                let name = if op == RtOp::BytesLen {
+                    "writ_bytes_len"
+                } else {
+                    "writ_bytes_at"
+                };
+                let n = self.call1(name, &values)?;
+                self.b.ins().ishl_imm_u(n, 1)
+            }
+            RtOp::BytesToList(list) => {
+                let desc_id = self.backend.desc(list, 0)?;
+                let desc = self.data_addr(desc_id);
+                self.call1("writ_bytes_to_list", &[values[0], desc])?
+            }
+            RtOp::BytesToText(res) => {
+                let Some(Ty::Obj(why)) = self.backend.program.types[res].field(1, 0) else {
+                    return Err("`to_text` without `Bytes.NotUtf8`".into());
+                };
+                let (ok, err, why) = (
+                    self.backend.desc(res, 0)?,
+                    self.backend.desc(res, 1)?,
+                    self.backend.desc(why, 0)?,
+                );
+                let (ok, err, why) = (self.data_addr(ok), self.data_addr(err), self.data_addr(why));
+                self.call1("writ_bytes_to_text", &[values[0], ok, err, why])?
             }
             RtOp::Hash(ty) => {
                 let k = self.b.ins().iconst(types::I64, i64::from(kind(ty)));

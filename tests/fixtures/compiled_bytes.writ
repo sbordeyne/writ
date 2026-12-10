@@ -1,0 +1,74 @@
+use std.collections.Map
+
+pub fn checksum(data: Bytes) -> Int
+    intent "The sum of the bytes."
+do
+    data.to_list().fold(start: 0, combine: fn(acc, b) do acc + b end fn)
+end checksum
+
+test "bytes" do
+    let b = "héllo".to_bytes()
+    assert b.len() == 6
+    assert b.at(1) == 195
+    assert b.slice(from: 0, to: 1) == Bytes.of([104])
+    assert b.concat(Bytes.of([33])).to_text() == Ok("héllo!")
+    assert f"{Bytes.of([0, 15, 255])}" == "Bytes(00 0f ff)"
+    assert Bytes.empty().len() == 0
+    assert checksum(Bytes.of([1, 2, 3])) == 6
+    assert Bytes.of([1, 2]).compare(Bytes.of([1, 2, 0])) == Less
+    assert Bytes.of([7]).hash() == Bytes.of([7]).hash()
+    assert Bytes.of([104, 105, 200, 1]).to_text() == Err(Bytes.NotUtf8 { at: 2 })
+end test
+
+test "sorting and sets of bytes" do
+    let shown: Int where == 0 = Bytes.of([1, 2, 3]).hash() % 1_000
+end test
+
+test "a byte out of range" do
+    assert Bytes.of([256]).len() == 1
+end test
+
+test "an index out of range" do
+    assert Bytes.of([1]).at(1) == 0
+end test
+
+pub fn total(xs: List<Int where >= 0>) -> Int
+    intent "Sum of non-negative numbers."
+do
+    xs.fold(start: 0, combine: fn(a, b) do a + b end fn)
+end total
+
+pub fn pick(o: Option<Int where 0..10>) -> Int
+    intent "The digit, or -1."
+do
+    match o
+    case Some(d) then
+        d
+    case None then
+        -1
+    end match
+end pick
+
+pub fn prices(m: Map<String, Int where > 0>) -> Int
+    intent "How many prices."
+do
+    m.len()
+end prices
+
+test "refined type arguments that hold" do
+    assert total([1, 2]) == 3
+    assert pick(Some(3)) == 3 and pick(None) == -1
+    assert prices(Map.empty().insert(key: "a", value: 2)) == 1
+end test
+
+test "a list item breaks its refinement" do
+    assert total([1, -2]) == 0
+end test
+
+test "an option payload breaks its refinement" do
+    assert pick(Some(12)) == 0
+end test
+
+test "a map value breaks its refinement" do
+    assert prices(Map.empty().insert(key: "a", value: 2).insert(key: "b", value: 0)) == 2
+end test

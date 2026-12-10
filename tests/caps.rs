@@ -143,7 +143,7 @@ fn caps_show_where_each_capability_goes() {
 
 #[test]
 fn stubs_are_only_for_tests_and_capabilities_can_be_returned() {
-    let src = "use std.fs.Fs\nuse std.net.Net\n\nfn fake(net: Net) -> Unit\ndo\n    net.stub(url: \"u\", response: Net.Response { status: 200, body: \"\" })\nend fake\n\nfn data(fs: Fs) -> Fs\ndo\n    fs.within(\"data\")\nend data\n\ntest \"t\"(net: Net) do\n    net.stub(url: \"u\", response: Net.Response { status: 200, body: \"\" })\nend test\n";
+    let src = "use std.fs.Fs\nuse std.net.Net\n\nfn fake(net: Net) -> Unit\ndo\n    net.stub(url: \"u\", response: Net.Response { status: 200, body: \"\".to_bytes() })\nend fake\n\nfn data(fs: Fs) -> Fs\ndo\n    fs.within(\"data\")\nend data\n\ntest \"t\"(net: Net) do\n    net.stub(url: \"u\", response: Net.Response { status: 200, body: \"\".to_bytes() })\nend test\n";
     assert_eq!(codes(src), vec!["E0404"]);
 }
 
@@ -176,4 +176,14 @@ fn old_std_sys_imports_are_fixed_to_their_new_modules() {
         .filter(|c| c.starts_with('E'))
         .collect();
     assert!(codes.is_empty(), "{codes:?}");
+}
+
+#[test]
+fn a_text_body_is_fixed_to_read_the_bytes_as_text() {
+    let src = "use std.net.Net\n\nfn page(r: Net.Response) -> Result<String, Net.Error>\ndo\n    let text: String = r.body\n    Ok(text)\nend page\n";
+    assert_eq!(codes(src), vec!["E0300"]);
+    let report = check_source("main", src);
+    let fixed = writ::apply_fixes(src, &report.diagnostics);
+    assert!(fixed.contains("let text: String = r.text()?"), "{fixed}");
+    assert!(check_source("main", &fixed).diagnostics.is_empty());
 }

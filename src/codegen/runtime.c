@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { KIND_DATA = 0, KIND_LIST = 1, KIND_STRING = 2, KIND_BIG = 3, KIND_FN = 4, KIND_MAP = 5, KIND_SET = 6 };
+enum { KIND_DATA = 0, KIND_LIST = 1, KIND_STRING = 2, KIND_BIG = 3, KIND_FN = 4, KIND_MAP = 5, KIND_SET = 6, KIND_BYTES = 7 };
 /* Field kinds, one letter each in writ_desc.kinds. */
 enum { F_INT = 'i', F_FLOAT = 'f', F_BOOL = 'b', F_UNIT = 'u', F_HEAP = 'h' };
 
@@ -49,6 +49,8 @@ typedef struct obj {
 /* Maps: as lists, with a key and a value per entry; kinds are "kv". */
 
 const writ_desc writ_string_desc = {KIND_STRING, 0, "String", 6, 0, "", "", 0, -1};
+/* Bytes are laid out as strings are. */
+const writ_desc writ_bytes_desc = {KIND_BYTES, 0, "Bytes", 5, 0, "", "", 0, -1};
 
 int64_t writ_depth = 0;
 /* Objects allocated and not yet freed: a passing compiled test must end at 0. */
@@ -108,6 +110,93 @@ static obj *new_string(const char *b, size_t n) {
     s->slots[0] = (int64_t)n;
     memcpy((char *)&s->slots[1], b, n);
     return s;
+}
+
+/* How many leading bytes are strict UTF-8, as Rust's `valid_up_to`. */
+static size_t utf8_prefix(const unsigned char *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        unsigned c = s[i];
+        size_t len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+        if (!len || i + len > n) return i;
+        uint32_t cp = len == 1 ? c : c & (0x7F >> len);
+        for (size_t k = 1; k < len; k++) {
+            if ((s[i + k] & 0xC0) != 0x80) return i;
+            cp = (cp << 6) | (s[i + k] & 0x3F);
+        }
+        static const uint32_t least[] = {0, 0, 0x80, 0x800, 0x10000};
+        if (cp < least[len] || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return i;
+        i += len;
+    }
+    return n;
+}
+
+static int valid_utf8(const unsigned char *s, size_t n) { return utf8_prefix(s, n) == n; }
+
+static obj *new_bytes(const char *b, size_t n) {
+    obj *s = new_string(b, n);
+    s->desc = &writ_bytes_desc;
+    return s;
+}
+
+obj *writ_bytes_empty(void) { return new_bytes("", 0); }
+
+obj *writ_str_to_bytes(const obj *s) { return new_bytes(bytes(s), (size_t)blen(s)); }
+
+int64_t writ_bytes_len(const obj *b) { return blen(b); }
+
+/* The byte at a checked index (an Int word). */
+int64_t writ_bytes_at(const obj *b, int64_t index) {
+    return (unsigned char)bytes(b)[index >> 1];
+}
+
+/* Bytes from..to, both checked Int words. */
+obj *writ_bytes_slice(const obj *b, int64_t from, int64_t to) {
+    return new_bytes(bytes(b) + (from >> 1), (size_t)((to >> 1) - (from >> 1)));
+}
+
+obj *writ_str_concat(const obj *a, const obj *b);
+
+obj *writ_bytes_concat(const obj *a, const obj *b) {
+    obj *r = writ_str_concat(a, b);
+    r->desc = &writ_bytes_desc;
+    return r;
+}
+
+/* `Bytes.of(items)`: the items are Int words already checked in 0..256. */
+obj *writ_bytes_of(const obj *list) {
+    int64_t n = list->slots[0];
+    char *b = malloc((size_t)(n ? n : 1));
+    if (!b) out_of_memory();
+    for (int64_t i = 0; i < n; i++) b[i] = (char)(list->slots[2 + i] >> 1);
+    obj *r = new_bytes(b, (size_t)n);
+    free(b);
+    return r;
+}
+
+obj *writ_list_new(const writ_desc *desc, int64_t cap);
+
+obj *writ_bytes_to_list(const obj *b, const writ_desc *list) {
+    obj *l = writ_list_new(list, blen(b));
+    for (int64_t i = 0; i < blen(b); i++) l->slots[2 + i] = (int64_t)(unsigned char)bytes(b)[i] << 1;
+    l->slots[0] = blen(b);
+    return l;
+}
+
+/* `Ok(text)`, or `Err(Bytes.NotUtf8 { at })` where the UTF-8 stops. */
+obj *writ_bytes_to_text(const obj *b, const writ_desc *ok, const writ_desc *err,
+                        const writ_desc *not_utf8) {
+    size_t n = (size_t)blen(b), valid = utf8_prefix((const unsigned char *)bytes(b), n);
+    if (valid == n) {
+        obj *r = writ_alloc(ok, 1);
+        r->slots[0] = (int64_t)new_string(bytes(b), n);
+        return r;
+    }
+    obj *why = writ_alloc(not_utf8, 1);
+    why->slots[0] = (int64_t)valid << 1;
+    obj *r = writ_alloc(err, 1);
+    r->slots[0] = (int64_t)why;
+    return r;
 }
 
 obj *writ_str_concat(const obj *a, const obj *b) {
@@ -508,6 +597,14 @@ static void put_obj(buf *b, const obj *o) {
     const writ_desc *d = o->desc;
     if (d->kind == KIND_STRING) {
         put(b, bytes(o), (size_t)blen(o));
+    } else if (d->kind == KIND_BYTES) {
+        put(b, "Bytes(", 6);
+        for (int64_t i = 0; i < blen(o); i++) {
+            char hex[4];
+            snprintf(hex, sizeof hex, i ? " %02x" : "%02x", (unsigned char)bytes(o)[i]);
+            put(b, hex, strlen(hex));
+        }
+        put(b, ")", 1);
     } else if (d->kind == KIND_BIG) {
         put_int(b, (int64_t)o | 1);
     } else if (d->kind == KIND_FN) {
@@ -603,7 +700,7 @@ int64_t writ_eq(const obj *a, const obj *b) {
     if (a == b) return 1;
     if (!a || !b || a->desc != b->desc) return 0;
     const writ_desc *d = a->desc;
-    if (d->kind == KIND_STRING) return writ_str_cmp(a, b) == 0;
+    if (d->kind == KIND_STRING || d->kind == KIND_BYTES) return writ_str_cmp(a, b) == 0;
     if (d->kind == KIND_BIG) return writ_int_cmp((int64_t)a | 1, (int64_t)b | 1) == 0;
     if (d->kind == KIND_FN) return 0; /* closures are equal only to themselves */
     if (d->kind == KIND_MAP || d->kind == KIND_SET) return map_eq(a, b);
@@ -638,7 +735,7 @@ static int value_cmp(char kind, int64_t a, int64_t b);
 
 static int obj_cmp(const obj *a, const obj *b) {
     const writ_desc *d = a->desc;
-    if (d->kind == KIND_STRING) return (int)writ_str_cmp(a, b);
+    if (d->kind == KIND_STRING || d->kind == KIND_BYTES) return (int)writ_str_cmp(a, b);
     if (d->kind == KIND_LIST) {
         int64_t n = a->slots[0] < b->slots[0] ? a->slots[0] : b->slots[0];
         for (int64_t i = 0; i < n; i++) {
@@ -748,8 +845,8 @@ static void hash_into(char kind, int64_t bits, uint64_t *h) {
     const obj *o = (const obj *)bits;
     if (!o) return;
     const writ_desc *d = o->desc;
-    if (d->kind == KIND_STRING) {
-        fnv(h, "s", 1);
+    if (d->kind == KIND_STRING || d->kind == KIND_BYTES) {
+        fnv(h, d->kind == KIND_STRING ? "s" : "y", 1);
         fnv_word(h, blen(o));
         fnv(h, bytes(o), (size_t)blen(o));
     } else if (d->kind == KIND_LIST) {
@@ -1516,25 +1613,6 @@ static obj *fs_err(const fs_types *t, int code, const obj *given) {
     obj *r = writ_alloc(t->err, 1);
     r->slots[0] = (int64_t)e;
     return r;
-}
-
-/* Strict UTF-8, as Rust's `String` requires. */
-static int valid_utf8(const unsigned char *s, size_t n) {
-    size_t i = 0;
-    while (i < n) {
-        unsigned c = s[i];
-        size_t len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
-        if (!len || i + len > n) return 0;
-        uint32_t cp = len == 1 ? c : c & (0x7F >> len);
-        for (size_t k = 1; k < len; k++) {
-            if ((s[i + k] & 0xC0) != 0x80) return 0;
-            cp = (cp << 6) | (s[i + k] & 0x3F);
-        }
-        static const uint32_t least[] = {0, 0, 0x80, 0x800, 0x10000};
-        if (cp < least[len] || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return 0;
-        i += len;
-    }
-    return 1;
 }
 
 #ifdef WRIT_TESTS

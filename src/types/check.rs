@@ -740,9 +740,44 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             }
             _ => {
                 let t = self.infer(e);
+                if self.body_as_text(e, &t, expected) {
+                    return;
+                }
                 self.coerce(&t, expected, e.span);
             }
         }
+    }
+
+    /// `response.body` where text is expected: the body became `Bytes`
+    /// (D103), so the fix reads it as text, `response.text()?`.
+    fn body_as_text(&mut self, e: &Expr, actual: &Ty, expected: &Ty) -> bool {
+        let ExprKind::Field { base, name } = &e.kind else {
+            return false;
+        };
+        let (actual, expected) = (self.infer.zonk(actual), self.infer.zonk(expected));
+        let response = self
+            .types
+            .iter()
+            .rev()
+            .find(|(s, _)| *s == base.span)
+            .is_some_and(|(_, t)| self.infer.zonk(t).is("std.net::Net::Response"));
+        if name.name != "body" || !actual.is(ty::BYTES) || !expected.is(ty::STRING) || !response {
+            return false;
+        }
+        let base_text = &self.src()[base.span.lo..base.span.hi];
+        let d = Diagnostic::error(
+            codes::TYPE_MISMATCH,
+            e.span,
+            "mismatched types: expected `String`, found `Bytes`: a response body is bytes now",
+        )
+        .with_help("read it as text with `.text()`, which fails with `Net.Error.NotText`")
+        .with_replacement(
+            e.span,
+            format!("{base_text}.text()?"),
+            "read the body as text",
+        );
+        self.report(d);
+        true
     }
 
     fn hole(&mut self, span: Span, name: Option<String>, expected: Ty) {

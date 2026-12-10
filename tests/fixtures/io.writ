@@ -58,7 +58,7 @@ test "tables"(db: Db.Write) do
 end test
 
 test "network"(net: Net) do
-    net.stub(url: "https://example.com", response: Net.Response { status: 200, body: "ok" })
+    net.stub(url: "https://example.com", response: Net.Response { status: 200, body: "ok".to_bytes() })
     assert status(net: net, url: "https://example.com") == 200
     assert status(net: net, url: "https://other.example") == 0
 end test

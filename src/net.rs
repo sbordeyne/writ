@@ -15,11 +15,11 @@ pub enum NetError {
     InvalidUrl,
 }
 
-/// A response: its status and its body as text.
+/// A response: its status and its body.
 #[derive(Debug, PartialEq)]
 pub struct Response {
     pub status: u16,
-    pub body: String,
+    pub body: Vec<u8>,
 }
 
 struct Url<'u> {
@@ -185,7 +185,7 @@ pub fn request(
     }
     Ok(Response {
         status,
-        body: String::from_utf8_lossy(&bytes).into_owned(),
+        body: bytes,
     })
 }
 

@@ -15,6 +15,14 @@ pub enum Unit
     Unit
 end Unit
 
+pub extern type Bytes
+    intent "Immutable sequence of bytes. Prints as its bytes in hexadecimal."
+
+pub record Bytes.NotUtf8
+    intent "Why bytes are not UTF-8 text: the position of the first byte that cannot start or continue a character."
+    at: Int where >= 0
+end NotUtf8
+
 pub extern type List<T>
     intent "Immutable ordered sequence."
 
@@ -53,6 +61,37 @@ impl String
 
     pub extern fn chars(self) -> List<String>
         intent "The Unicode scalar values, each as a string of its own."
+
+    pub extern fn to_bytes(self) -> Bytes
+        intent "The UTF-8 encoding."
+end impl
+
+impl Bytes
+    pub extern fn empty() -> Bytes
+        intent "No bytes."
+
+    pub extern fn of(items: List<Int where 0..256>) -> Bytes
+        intent "The bytes with these values."
+
+    pub extern fn len(self) -> Int
+        intent "Number of bytes."
+
+    pub extern fn at(self, index: Int) -> Int
+        requires index >= 0 and index < self.len()
+        intent "The byte at a position, in 0..256."
+
+    pub extern fn slice(self, from: Int, to: Int) -> Bytes
+        requires 0 <= from and from <= to and to <= self.len()
+        intent "The bytes from position from up to, not including, position to."
+
+    pub extern fn concat(self, other: Bytes) -> Bytes
+        intent "These bytes, then other's."
+
+    pub extern fn to_list(self) -> List<Int>
+        intent "The byte values, in order."
+
+    pub extern fn to_text(self) -> Result<String, Bytes.NotUtf8>
+        intent "The text these bytes encode in UTF-8, or where they stop being UTF-8."
 end impl
 
 impl<T> List<T>
@@ -154,6 +193,18 @@ impl Eq for String
 end impl
 
 impl Eq for Bool
+end impl
+
+impl Eq for Bytes
+end impl
+
+impl Hash for Bytes
+    extern fn hash(self) -> Int
+end impl
+
+impl Ord for Bytes
+    extern fn compare(self, other: Bytes) -> Ordering
+        intent "Byte by byte; a prefix comes first."
 end impl
 
 impl Ord for Int

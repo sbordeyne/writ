@@ -71,6 +71,7 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
         "tests/fixtures/compiled_algo.writ",
         "tests/fixtures/compiled_decreases.writ",
         "tests/fixtures/compiled_inplace.writ",
+        "tests/fixtures/compiled_bytes.writ",
     ] {
         let src = std::fs::read_to_string(fixture).expect("the fixture");
         let interpreted = outcomes(&src, false);
