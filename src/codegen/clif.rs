@@ -66,6 +66,11 @@ const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_console_write", &['p'], &[]),
     ("writ_console_error", &['p'], &[]),
     ("writ_console_read_line", &['p', 'p'], &['p']),
+    ("writ_console_feed", &['p'], &[]),
+    ("writ_console_output", &[], &['p']),
+    ("writ_console_errors", &[], &['p']),
+    ("writ_env_set", &['p', 'p'], &[]),
+    ("writ_env_set_args", &['p'], &[]),
     ("writ_env_args", &['p'], &['p']),
     ("writ_env_get", &['p', 'p', 'p', 'p'], &['p']),
     ("writ_env_only", &['p', 'p'], &['p']),
@@ -1226,6 +1231,17 @@ impl Gen<'_, '_, '_> {
                 self.call(name, &rest);
                 unit(self)
             }
+            RtOp::ConsoleFeed | RtOp::EnvSet | RtOp::EnvSetArgs => {
+                let name = match op {
+                    RtOp::ConsoleFeed => "writ_console_feed",
+                    RtOp::EnvSet => "writ_env_set",
+                    _ => "writ_env_set_args",
+                };
+                self.call(name, &rest);
+                unit(self)
+            }
+            RtOp::ConsoleOutput => self.call1("writ_console_output", &[])?,
+            RtOp::ConsoleErrors => self.call1("writ_console_errors", &[])?,
             RtOp::ConsoleReadLine(opt) => {
                 let (some, none) = self.option_parts(opt)?;
                 self.call1("writ_console_read_line", &[some, none])?

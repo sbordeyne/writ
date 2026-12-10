@@ -804,14 +804,95 @@ void writ_fail(const char *where, int64_t where_len, int64_t module, int64_t lo,
 static int g_argc;
 static char **g_argv;
 
-static void write_str(FILE *f, const obj *s, int newline) {
+static inline void write_str(FILE *f, const obj *s, int newline) {
     fwrite(bytes(s), 1, (size_t)blen(s), f);
     if (newline) fputc('\n', f);
 }
 
-void writ_console_print(const obj *s) { write_str(stdout, s, 1); }
-void writ_console_write(const obj *s) { write_str(stdout, s, 0); fflush(stdout); }
-void writ_console_error(const obj *s) { fflush(stdout); write_str(stderr, s, 1); }
+/* Test fakes, as `writ test` has them (-DWRIT_TESTS): every test runs in a
+ * process of its own, so their state starts fresh. They are freed before the
+ * leak check. */
+#ifdef WRIT_TESTS
+static buf fake_out, fake_err;
+static obj **fake_input;            /* lines fed and not read yet */
+static size_t fake_input_len, fake_input_at;
+static obj *fake_args;              /* a List<String>, or none yet */
+static obj **fake_vars;             /* name, value, name, value... */
+static size_t fake_vars_len;
+static char **fake_paths;           /* sorted by bytes, as a BTreeMap */
+static obj **fake_texts;
+static size_t fake_files;
+
+static void grow(void *items, size_t n, size_t size) {
+    void **p = items;
+    *p = realloc(*p, (n + 1) * size);
+    if (!*p) out_of_memory();
+}
+
+static obj *fake_text(buf *b) { return new_string(b->data ? b->data : "", b->len); }
+#endif
+
+void writ_console_print(const obj *s) {
+#ifdef WRIT_TESTS
+    put(&fake_out, bytes(s), (size_t)blen(s));
+    put(&fake_out, "\n", 1);
+#else
+    write_str(stdout, s, 1);
+#endif
+}
+
+void writ_console_write(const obj *s) {
+#ifdef WRIT_TESTS
+    put(&fake_out, bytes(s), (size_t)blen(s));
+#else
+    write_str(stdout, s, 0);
+    fflush(stdout);
+#endif
+}
+
+void writ_console_error(const obj *s) {
+#ifdef WRIT_TESTS
+    put(&fake_err, bytes(s), (size_t)blen(s));
+    put(&fake_err, "\n", 1);
+#else
+    fflush(stdout);
+    write_str(stderr, s, 1);
+#endif
+}
+
+/* `console.feed(text)`: its lines, as Rust's `str::lines` splits them. */
+void writ_console_feed(const obj *text) {
+#ifdef WRIT_TESTS
+    const char *b = bytes(text);
+    size_t n = (size_t)blen(text), i = 0;
+    while (i < n) {
+        size_t j = i;
+        while (j < n && b[j] != '\n') j++;
+        size_t end = j < n && j > i && b[j - 1] == '\r' ? j - 1 : j;
+        grow(&fake_input, fake_input_len, sizeof(obj *));
+        fake_input[fake_input_len++] = new_string(b + i, end - i);
+        i = j + 1;
+    }
+#else
+    (void)text;
+#endif
+}
+
+obj *writ_console_output(void) {
+#ifdef WRIT_TESTS
+    return fake_text(&fake_out);
+#else
+    return new_string("", 0);
+#endif
+}
+
+obj *writ_console_errors(void) {
+#ifdef WRIT_TESTS
+    return fake_text(&fake_err);
+#else
+    return new_string("", 0);
+#endif
+}
 
 /* `Some(text)` with the descriptor given, or the static `None`. */
 static obj *some_text(const writ_desc *some, obj *none, const char *b, size_t n) {
@@ -822,6 +903,13 @@ static obj *some_text(const writ_desc *some, obj *none, const char *b, size_t n)
 }
 
 obj *writ_console_read_line(const writ_desc *some, obj *none) {
+#ifdef WRIT_TESTS
+    if (fake_input_at == fake_input_len) return none;
+    obj *fed = writ_alloc(some, 1);
+    fed->slots[0] = (int64_t)fake_input[fake_input_at];
+    fake_input[fake_input_at++] = NULL;
+    return fed;
+#endif
     fflush(stdout);
     buf line = {0};
     int c, any = 0;
@@ -839,6 +927,13 @@ obj *writ_console_read_line(const writ_desc *some, obj *none) {
 }
 
 obj *writ_env_args(const writ_desc *list) {
+#ifdef WRIT_TESTS
+    if (fake_args) {
+        writ_retain(fake_args);
+        return fake_args;
+    }
+    return writ_list_new(list, 0);
+#endif
     obj *l = writ_list_new(list, g_argc > 1 ? g_argc - 1 : 0);
     for (int i = 1; i < g_argc; i++) {
         l->slots[2 + i - 1] = (int64_t)new_string(g_argv[i], strlen(g_argv[i]));
@@ -856,6 +951,16 @@ static int visible(const obj *env, const obj *name) {
 
 obj *writ_env_get(const obj *env, const obj *name, const writ_desc *some, obj *none) {
     if (!visible(env, name)) return none;
+#ifdef WRIT_TESTS
+    for (size_t i = 0; i < fake_vars_len; i += 2) {
+        if (writ_str_cmp(fake_vars[i], name)) continue;
+        obj *o = writ_alloc(some, 1);
+        writ_retain(fake_vars[i + 1]);
+        o->slots[0] = (int64_t)fake_vars[i + 1];
+        return o;
+    }
+    return none;
+#endif
     char *key = malloc((size_t)blen(name) + 1);
     if (!key) out_of_memory();
     memcpy(key, bytes(name), (size_t)blen(name));
@@ -877,13 +982,51 @@ obj *writ_env_only(const obj *env, const obj *names) {
     return l;
 }
 
+/* `env.set(name, value)` and `env.set_args(args)`, for tests. */
+void writ_env_set(obj *name, obj *value) {
+#ifdef WRIT_TESTS
+    writ_retain(value);
+    for (size_t i = 0; i < fake_vars_len; i += 2) {
+        if (writ_str_cmp(fake_vars[i], name)) continue;
+        writ_release(fake_vars[i + 1]);
+        fake_vars[i + 1] = value;
+        return;
+    }
+    writ_retain(name);
+    grow(&fake_vars, fake_vars_len + 1, sizeof(obj *));
+    fake_vars[fake_vars_len++] = name;
+    fake_vars[fake_vars_len++] = value;
+#else
+    (void)name, (void)value;
+#endif
+}
+
+void writ_env_set_args(obj *args) {
+#ifdef WRIT_TESTS
+    writ_retain(args);
+    writ_release(fake_args);
+    fake_args = args;
+#else
+    (void)args;
+#endif
+}
+
 int64_t writ_clock_now(void) {
+#ifdef WRIT_TESTS
+    /* As `writ test`: 2024-01-01T00:00:00Z, one millisecond per reading. */
+    static int64_t fake_clock = 1704067200000;
+    return ++fake_clock;
+#endif
     struct timespec t;
     clock_gettime(CLOCK_REALTIME, &t);
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+#ifdef WRIT_TESTS
+static uint64_t rng_state = 0x5eedc10c; /* `writ test`'s seed */
+#else
 static uint64_t rng_state;
+#endif
 
 /* `low` and `high` are Int words, with low < high. */
 int64_t writ_random_int(int64_t low_word, int64_t high_word) {
@@ -1036,9 +1179,32 @@ static int valid_utf8(const unsigned char *s, size_t n) {
     return 1;
 }
 
+#ifdef WRIT_TESTS
+/* The fake file system: where `path` is, or would be inserted. */
+static size_t fake_find(const char *path, int *found) {
+    size_t lo = 0, hi = fake_files;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int c = strcmp(fake_paths[mid], path);
+        if (c == 0) { *found = 1; return mid; }
+        if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    *found = 0;
+    return lo;
+}
+#endif
+
 obj *writ_fs_read(const obj *scope, const obj *given, const fs_types *t) {
     char *p = fs_resolve(scope, given);
     if (!p) return fs_err(t, EACCES, given);
+#ifdef WRIT_TESTS
+    int found;
+    size_t at = fake_find(p, &found);
+    free(p);
+    if (!found) return fs_err(t, ENOENT, given);
+    writ_retain(fake_texts[at]);
+    return fs_ok(t, (int64_t)fake_texts[at]);
+#endif
     int fd = open(os_path(p), O_RDONLY);
     free(p);
     if (fd < 0) return fs_err(t, errno, given);
@@ -1073,6 +1239,24 @@ static int make_parents(char *path) {
 obj *writ_fs_write(const obj *scope, const obj *given, const obj *text, const fs_types *t) {
     char *p = fs_resolve(scope, given);
     if (!p) return fs_err(t, EACCES, given);
+#ifdef WRIT_TESTS
+    int found;
+    size_t at = fake_find(p, &found);
+    writ_retain((obj *)text);
+    if (found) {
+        free(p);
+        writ_release(fake_texts[at]);
+    } else {
+        grow(&fake_paths, fake_files, sizeof(char *));
+        grow(&fake_texts, fake_files, sizeof(obj *));
+        memmove(&fake_paths[at + 1], &fake_paths[at], (fake_files - at) * sizeof(char *));
+        memmove(&fake_texts[at + 1], &fake_texts[at], (fake_files - at) * sizeof(obj *));
+        fake_paths[at] = p;
+        fake_files++;
+    }
+    fake_texts[at] = (obj *)text;
+    return fs_ok(t, 0);
+#endif
     int code = make_parents(p);
     int fd = code ? -1 : open(os_path(p), O_WRONLY | O_CREAT | O_TRUNC, 0666);
     free(p);
@@ -1092,6 +1276,18 @@ obj *writ_fs_write(const obj *scope, const obj *given, const obj *text, const fs
 obj *writ_fs_remove(const obj *scope, const obj *given, const fs_types *t) {
     char *p = fs_resolve(scope, given);
     if (!p) return fs_err(t, EACCES, given);
+#ifdef WRIT_TESTS
+    int found;
+    size_t at = fake_find(p, &found);
+    free(p);
+    if (!found) return fs_err(t, ENOENT, given);
+    free(fake_paths[at]);
+    writ_release(fake_texts[at]);
+    fake_files--;
+    memmove(&fake_paths[at], &fake_paths[at + 1], (fake_files - at) * sizeof(char *));
+    memmove(&fake_texts[at], &fake_texts[at + 1], (fake_files - at) * sizeof(obj *));
+    return fs_ok(t, 0);
+#endif
     int failed = unlink(os_path(p));
     free(p);
     return failed ? fs_err(t, errno, given) : fs_ok(t, 0);
@@ -1104,6 +1300,28 @@ static int by_bytes(const void *a, const void *b) {
 obj *writ_fs_list(const obj *scope, const obj *given, const fs_types *t) {
     char *p = fs_resolve(scope, given);
     if (!p) return fs_err(t, EACCES, given);
+#ifdef WRIT_TESTS
+    /* The first part of each path under p, in path order, repeats dropped. */
+    size_t plen = strlen(p);
+    obj *names = writ_list_new(t->list, 0);
+    obj *last = NULL;
+    for (size_t i = 0; i < fake_files; i++) {
+        const char *k = fake_paths[i];
+        if (plen && (strncmp(k, p, plen) || k[plen] != '/')) continue;
+        const char *rest = plen ? k + plen + 1 : k;
+        size_t n = strcspn(rest, "/");
+        if (last && (size_t)blen(last) == n && !memcmp(bytes(last), rest, n)) continue;
+        last = new_string(rest, n);
+        names = writ_list_push_owned(names, (int64_t)last);
+        writ_release(last);
+    }
+    free(p);
+    if (names->slots[0] == 0 && plen) {
+        writ_release(names);
+        return fs_err(t, ENOENT, given);
+    }
+    return fs_ok(t, (int64_t)names);
+#endif
     DIR *d = opendir(os_path(p));
     free(p);
     if (!d) return fs_err(t, errno, given);
@@ -1123,12 +1341,25 @@ obj *writ_fs_list(const obj *scope, const obj *given, const fs_types *t) {
 
 void writ_entry(int64_t n);
 
+#ifdef WRIT_TESTS
+static void free_fakes(void) {
+    for (size_t i = fake_input_at; i < fake_input_len; i++) writ_release(fake_input[i]);
+    for (size_t i = 0; i < fake_vars_len; i++) writ_release(fake_vars[i]);
+    for (size_t i = 0; i < fake_files; i++) {
+        free(fake_paths[i]);
+        writ_release(fake_texts[i]);
+    }
+    writ_release(fake_args);
+}
+#endif
+
 int main(int argc, char **argv) {
     g_argc = argc;
     g_argv = argv;
 #ifdef WRIT_TESTS
     if (argc < 2) return 2;
     writ_entry(strtoll(argv[1], NULL, 10));
+    free_fakes();
     if (live != 0) {
         printf("LEAK\t%lld\n", (long long)live);
         return 1;

@@ -1,0 +1,43 @@
+use std.console.Console
+use std.env.Env
+use std.fs.Fs
+use std.random.Random
+use std.time.Clock
+
+test "console"(console: Console, env: Env) do
+    env.set_args(["ada"])
+    env.set(name: "HOME", value: "/h")
+    console.feed("one\r\ntwo\n")
+    console.print("hi " + env.args().at(0))
+    console.write(env.get("HOME").unwrap())
+    console.error("oops")
+    assert console.read_line() == Some("one")
+    assert console.read_line() == Some("two")
+    assert console.read_line() == None
+    assert console.output() == "hi ada\n/h"
+    assert console.errors() == "oops\n"
+    assert env.only(["X"]).get("HOME") == None
+end test
+
+test "files"(fs: Fs) do
+    assert fs.write(path: "a/b.txt", text: "x").is_ok()
+    assert fs.write(path: "a/c/d", text: "y").is_ok()
+    assert fs.write(path: "a/b.txt", text: "z").is_ok()
+    assert fs.read("a/b.txt") == Ok("z")
+    assert f"{fs.list("a")}" == "Ok([b.txt, c])"
+    assert f"{fs.list("")}" == "Ok([a])"
+    assert f"{fs.list("q")}" == "Err(NotFound { path: q })"
+    assert fs.within("a").read("c/d") == Ok("y")
+    assert fs.remove("a/b.txt").is_ok()
+    assert fs.remove("a/b.txt").is_err()
+    assert f"{fs.read("../x")}" == "Err(PermissionDenied { path: ../x })"
+end test
+
+test "clock and random"(clock: Clock, random: Random) do
+    let t = clock.now()
+    assert clock.now() == t + 1
+    assert t == 1_704_067_200_001
+    let a = random.int(low: 0, high: 1_000_000)
+    let b = random.int(low: -5, high: 5)
+    let shown: Int where == 0 = a * 100 + b
+end test

@@ -66,6 +66,7 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
         "tests/fixtures/compiled_fn.writ",
         "tests/fixtures/compiled_dyn.writ",
         "tests/fixtures/compiled_ord.writ",
+        "tests/fixtures/compiled_fakes.writ",
     ] {
         let src = std::fs::read_to_string(fixture).expect("the fixture");
         let interpreted = outcomes(&src, false);
@@ -82,7 +83,7 @@ fn tests_outside_the_compiled_subset_are_skipped_with_the_reason() {
     if !have_cc() {
         return;
     }
-    let src = "use std.time.Clock\n\ntest \"fakes\"(clock: Clock) do\n    assert clock.now() >= 0\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
+    let src = "use std.net.Net\n\ntest \"fakes\"(net: Net) do\n    assert net.get(url: \"u\", timeout_ms: 5).is_err()\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
     let compiled = outcomes(src, true);
     assert_eq!(compiled[0].0, "fakes");
     assert!(

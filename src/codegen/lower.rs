@@ -374,20 +374,18 @@ impl<'e, 'a> Lowering<'e, 'a> {
         )
     }
 
+    /// A test; its capabilities are the runtime's fakes (`-DWRIT_TESTS`).
     fn test(&mut self, module: usize, decl: &'a TestDecl) -> R<usize> {
-        if let Some(p) = decl.params.first() {
-            let span = match p {
-                Param::Named { name, .. } => name.span,
-                Param::SelfParam(s) | Param::VarSelf(s) => *s,
-            };
-            return Err(self.unsupported(
-                module,
-                span,
-                "a test with capability parameters: compiled code has no fakes yet",
-            ));
-        }
         let mut cx = Cx::new(module);
         let result = cx.local(Ty::Unit);
+        for p in &decl.params {
+            if let Param::Named { name, ty, .. } = p {
+                let t = self.declared(module, ty)?;
+                let l = cx.hold(t, Operand::Null);
+                cx.names
+                    .insert((module, format!("local:{}", name.span.lo)), l);
+            }
+        }
         self.block(&mut cx, &decl.body)?;
         cx.emit(Stmt::Return(Operand::Unit));
         let body = cx.take();
@@ -2835,6 +2833,11 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (CONSOLE, "write") => rt(RtOp::ConsoleWrite, args),
             (CONSOLE, "error") => rt(RtOp::ConsoleError, args),
             (CONSOLE, "read_line") => rt(RtOp::ConsoleReadLine(obj(ret)), Vec::new()),
+            (CONSOLE, "feed") => rt(RtOp::ConsoleFeed, args),
+            (CONSOLE, "output") => rt(RtOp::ConsoleOutput, Vec::new()),
+            (CONSOLE, "errors") => rt(RtOp::ConsoleErrors, Vec::new()),
+            (ENV, "set") => rt(RtOp::EnvSet, args),
+            (ENV, "set_args") => rt(RtOp::EnvSetArgs, args),
             (ENV, "args") => rt(RtOp::EnvArgs(obj(ret)), Vec::new()),
             (ENV, "get") => rt(RtOp::EnvGet(obj(ret)), args),
             (ENV, "only") => rt(RtOp::EnvOnly, args),

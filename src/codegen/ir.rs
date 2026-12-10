@@ -176,6 +176,13 @@ pub enum RtOp {
     ConsoleError,
     /// The next line of input as an `Option<String>` of type `n`.
     ConsoleReadLine(usize),
+    /// Tests only: `console.feed(text)`, `output()` and `errors()`.
+    ConsoleFeed,
+    ConsoleOutput,
+    ConsoleErrors,
+    /// Tests only: `env.set(name, value)` and `env.set_args(args)`.
+    EnvSet,
+    EnvSetArgs,
     /// The arguments, a `List<String>` of type `n`.
     EnvArgs(usize),
     /// `env, name`: an `Option<String>` of type `n`.
