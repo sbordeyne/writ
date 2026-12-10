@@ -164,3 +164,30 @@ test "a fold step fails" do
     end fn)
     assert total == 3
 end test
+
+pub fn double(n: Int) -> Int
+    intent "Twice n."
+do
+    n * 2
+end double
+
+pub fn shout(s: String) -> String
+    ensures result.len() > s.len()
+    intent "s with an exclamation mark; breaks its promise on empty text."
+do
+    if s == "" then s else s + "!" end if
+end shout
+
+test "named functions as values" do
+    assert [1, 2, 3].map(double) == [2, 4, 6]
+    assert twice(x: 5, f: double) == 20
+    let f = double
+    assert f(21) == 42
+    assert ["a", "b"].map(shout) == ["a!", "b!"]
+    assert ["x"].map(identity) == ["x"]
+    assert compose(f: double, g: double)(3) == 12
+end test
+
+test "a function value breaks its promise" do
+    assert [""].map(shout) == [""]
+end test

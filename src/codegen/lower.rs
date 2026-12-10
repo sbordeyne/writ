@@ -742,6 +742,13 @@ impl<'e, 'a> Lowering<'e, 'a> {
         cx.subst = subst;
         let mut params = Vec::new();
         let mut outs = Vec::new();
+        // A function used as a value takes its (empty) closure first, as a
+        // lambda does; `self_ty` is then that closure's type.
+        if let Some(t) = self_ty
+            && !sig.params.iter().any(Param::is_self)
+        {
+            params.push(cx.local(t));
+        }
         for p in &sig.params {
             match p {
                 Param::Named {
@@ -1933,6 +1940,72 @@ impl<'e, 'a> Lowering<'e, 'a> {
         Ok(r)
     }
 
+    /// A named function as a value: a closure without captures whose code is
+    /// a copy of the function taking the closure first.
+    fn fn_value(
+        &mut self,
+        cx: &mut Cx,
+        e: &'a Expr,
+        def: &DefId,
+        module: usize,
+        sig: &'a FnSig,
+        span: Span,
+    ) -> R<Operand> {
+        let m = cx.module;
+        // `writ test` checks these where the value is applied, which varies.
+        let refined = sig.params.iter().any(|p| match p {
+            Param::Named { ty, .. } => self.refined(module, ty),
+            _ => false,
+        });
+        if !sig.requires.is_empty() || refined {
+            let what = "a function with preconditions or refined parameters used as a value";
+            return Err(self.unsupported(m, span, what));
+        }
+        let Some(body) = self.body_of(module, sig) else {
+            let what = format!("the built-in function `{}` used as a value", sig.name.name);
+            return Err(self.unsupported(m, span, &what));
+        };
+        let fn_ty = self.ty_of(cx, e)?;
+        let mut subst = Subst::new();
+        if let Some(found) = self.checked_of(cx, e) {
+            let params = sig
+                .params
+                .iter()
+                .filter_map(|p| match p {
+                    Param::Named { ty, .. } => Some(self.env.lower(module, ty)),
+                    _ => None,
+                })
+                .collect();
+            let ret = sig
+                .ret
+                .as_ref()
+                .map_or(CheckedTy::prim(checked::UNIT), |r| {
+                    self.env.lower(module, r)
+                });
+            bind_params(&CheckedTy::Fn(params, Box::new(ret)), &found, &mut subst);
+        }
+        let key = format!("{}{}#value", def.0, subst_key(&subst));
+        let closure_ty = match self.type_ids.get(&key) {
+            Some(t) => *t,
+            None => self.intern(
+                key.clone(),
+                ObjType::Closure {
+                    captures: Vec::new(),
+                },
+            ),
+        };
+        let func = self.lower_fn(key, module, sig, body, Some(Ty::Obj(closure_ty)), subst);
+        cx.callees.insert(func);
+        Ok(cx.set(
+            fn_ty,
+            Rvalue::Closure {
+                ty: closure_ty,
+                func,
+                captures: Vec::new(),
+            },
+        ))
+    }
+
     /// The IR type of an operand in the current function.
     fn operand_ty(cx: &Cx, o: &Operand) -> Ty {
         match o {
@@ -2218,7 +2291,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     },
                 ))
             }
-            Some(Item::Fn { .. }) => Err(self.unsupported(m, span, "a function used as a value")),
+            Some(Item::Fn { module, sig }) => self.fn_value(cx, e, &def, *module, sig, span),
             _ => Err(self.unsupported(m, span, "this name")),
         }
     }
