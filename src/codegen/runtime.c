@@ -13,7 +13,7 @@
 #include <string.h>
 #include <time.h>
 
-enum { KIND_DATA = 0, KIND_LIST = 1, KIND_STRING = 2, KIND_BIG = 3 };
+enum { KIND_DATA = 0, KIND_LIST = 1, KIND_STRING = 2, KIND_BIG = 3, KIND_FN = 4, KIND_MAP = 5 };
 /* Field kinds, one letter each in writ_desc.kinds. */
 enum { F_INT = 'i', F_FLOAT = 'f', F_BOOL = 'b', F_UNIT = 'u', F_HEAP = 'h' };
 
@@ -26,6 +26,7 @@ typedef struct writ_desc {
     const char *kinds;  /* a field kind per field; for a list, the item kind */
     const char *names;  /* field names, each followed by a NUL */
     int64_t positional; /* displayed as Name(value) */
+    int64_t type;       /* the program's type number, for interface dispatch */
 } writ_desc;
 
 typedef struct obj {
@@ -40,8 +41,9 @@ typedef struct obj {
 
 /* Strings: slots[0] is the length in bytes, the bytes follow. */
 /* Lists: slots[0] is the length, slots[1] the capacity, items follow. */
+/* Maps: as lists, with a key and a value per entry; kinds are "kv". */
 
-const writ_desc writ_string_desc = {KIND_STRING, 0, "String", 6, 0, "", "", 0};
+const writ_desc writ_string_desc = {KIND_STRING, 0, "String", 6, 0, "", "", 0, -1};
 
 int64_t writ_depth = 0;
 /* Objects allocated and not yet freed: a passing compiled test must end at 0. */
@@ -77,11 +79,16 @@ static obj *slot_obj(char kind, int64_t bits) {
 void writ_release(obj *o) {
     if (!o || o->rc <= 0 || --o->rc > 0) return;
     const writ_desc *d = o->desc;
-    if (d->kind == KIND_DATA) {
+    if (d->kind == KIND_DATA || d->kind == KIND_FN) {
         for (int64_t i = 0; i < d->nfields; i++) writ_release(slot_obj(d->kinds[i], o->slots[i]));
     } else if (d->kind == KIND_LIST) {
         for (int64_t i = 0; i < o->slots[0]; i++)
             writ_release(slot_obj(item_kind(o), o->slots[2 + i]));
+    } else if (d->kind == KIND_MAP) {
+        for (int64_t i = 0; i < o->slots[0]; i++) {
+            writ_release(slot_obj(d->kinds[0], o->slots[2 + 2 * i]));
+            writ_release(slot_obj(d->kinds[1], o->slots[3 + 2 * i]));
+        }
     }
     live--;
     free(o);
@@ -152,7 +159,7 @@ static void put(buf *b, const char *s, size_t n) {
 
 /* Big integers: slots[0] is the limb count, negative for a negative number;
  * base 2^32 limbs follow, least significant first. */
-const writ_desc writ_big_desc = {KIND_BIG, 0, "Int", 3, 0, "", "", 0};
+const writ_desc writ_big_desc = {KIND_BIG, 0, "Int", 3, 0, "", "", 0, -1};
 
 typedef struct num {
     int neg;
@@ -483,6 +490,12 @@ static void put_obj(buf *b, const obj *o) {
         put(b, bytes(o), (size_t)blen(o));
     } else if (d->kind == KIND_BIG) {
         put_int(b, (int64_t)o | 1);
+    } else if (d->kind == KIND_FN) {
+        put(b, "<function>", 10);
+    } else if (d->kind == KIND_MAP) {
+        put(b, "Map(", 4);
+        put_int(b, o->slots[0] << 1);
+        put(b, " entries)", 9);
     } else if (d->kind == KIND_LIST) {
         put(b, "[", 1);
         for (int64_t i = 0; i < o->slots[0]; i++) {
@@ -563,6 +576,7 @@ obj *writ_str_to_int(const obj *s, const writ_desc *ok, const writ_desc *err) {
 /* ------------------------------------------------------------ equality */
 
 static int value_eq(char kind, int64_t a, int64_t b);
+static int map_eq(const obj *a, const obj *b);
 
 int64_t writ_eq(const obj *a, const obj *b) {
     if (a == b) return 1;
@@ -570,6 +584,8 @@ int64_t writ_eq(const obj *a, const obj *b) {
     const writ_desc *d = a->desc;
     if (d->kind == KIND_STRING) return writ_str_cmp(a, b) == 0;
     if (d->kind == KIND_BIG) return writ_int_cmp((int64_t)a | 1, (int64_t)b | 1) == 0;
+    if (d->kind == KIND_FN) return 0; /* closures are equal only to themselves */
+    if (d->kind == KIND_MAP) return map_eq(a, b);
     if (d->kind == KIND_LIST) {
         if (a->slots[0] != b->slots[0]) return 0;
         for (int64_t i = 0; i < a->slots[0]; i++)
@@ -590,6 +606,68 @@ static int value_eq(char kind, int64_t a, int64_t b) {
     case F_HEAP: return (int)writ_eq((const obj *)a, (const obj *)b);
     default: return a == b;
     }
+}
+
+/* Maps are equal when they hold the same entries, in any order. */
+static int map_eq(const obj *a, const obj *b) {
+    const char *k = a->desc->kinds;
+    if (a->slots[0] != b->slots[0]) return 0;
+    for (int64_t i = 0; i < a->slots[0]; i++) {
+        int found = 0;
+        for (int64_t j = 0; j < b->slots[0] && !found; j++)
+            found = value_eq(k[0], a->slots[2 + 2 * i], b->slots[2 + 2 * j]) &&
+                    value_eq(k[1], a->slots[3 + 2 * i], b->slots[3 + 2 * j]);
+        if (!found) return 0;
+    }
+    return 1;
+}
+
+/* ------------------------------------------------------------ maps */
+
+obj *writ_map_new(const writ_desc *desc) {
+    obj *m = writ_alloc(desc, 2);
+    m->slots[0] = 0;
+    m->slots[1] = 0;
+    return m;
+}
+
+/* `Some(value)` for the first entry whose key equals `key`, or `None`. */
+obj *writ_map_get(const obj *m, int64_t key, const writ_desc *some, obj *none) {
+    const char *k = m->desc->kinds;
+    for (int64_t i = 0; i < m->slots[0]; i++) {
+        if (!value_eq(k[0], m->slots[2 + 2 * i], key)) continue;
+        int64_t v = m->slots[3 + 2 * i];
+        writ_retain(slot_obj(k[1], v));
+        obj *o = writ_alloc(some, 1);
+        o->slots[0] = v;
+        return o;
+    }
+    return none;
+}
+
+/* A new map without `key`'s old entry and with (key, value) last, as the
+ * interpreter inserts. */
+obj *writ_map_insert(const obj *m, int64_t key, int64_t value) {
+    const char *k = m->desc->kinds;
+    int64_t n = m->slots[0];
+    obj *r = writ_alloc(m->desc, 2 + 2 * (n + 1));
+    int64_t len = 0;
+    for (int64_t i = 0; i < n; i++) {
+        int64_t ki = m->slots[2 + 2 * i], vi = m->slots[3 + 2 * i];
+        if (value_eq(k[0], ki, key)) continue;
+        writ_retain(slot_obj(k[0], ki));
+        writ_retain(slot_obj(k[1], vi));
+        r->slots[2 + 2 * len] = ki;
+        r->slots[3 + 2 * len] = vi;
+        len++;
+    }
+    writ_retain(slot_obj(k[0], key));
+    writ_retain(slot_obj(k[1], value));
+    r->slots[2 + 2 * len] = key;
+    r->slots[3 + 2 * len] = value;
+    r->slots[0] = len + 1;
+    r->slots[1] = n + 1;
+    return r;
 }
 
 /* ------------------------------------------------------------ lists */
@@ -621,6 +699,27 @@ obj *writ_list_push(const obj *l, int64_t item) {
     m->slots[2 + n] = item;
     m->slots[0] = n + 1;
     return m;
+}
+
+/* `list.push(item)` where the caller gives up `list`: when no one else holds
+ * it, it grows in place (amortised doubling) instead of being copied. */
+obj *writ_list_push_owned(obj *l, int64_t item) {
+    if (l->rc != 1) {
+        obj *m = writ_list_push(l, item);
+        writ_release(l);
+        return m;
+    }
+    int64_t n = l->slots[0];
+    if (n == l->slots[1]) {
+        int64_t cap = n < 4 ? 4 : n * 2;
+        l = realloc(l, sizeof(obj) + (size_t)(2 + cap) * sizeof(int64_t));
+        if (!l) out_of_memory();
+        l->slots[1] = cap;
+    }
+    writ_retain(slot_obj(item_kind(l), item));
+    l->slots[2 + n] = item;
+    l->slots[0] = n + 1;
+    return l;
 }
 
 /* ------------------------------------------------------------ failures */

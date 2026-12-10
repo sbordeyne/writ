@@ -63,6 +63,8 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
         "tests/fixtures/compiled.writ",
         "tests/fixtures/compiled_heap.writ",
         "tests/fixtures/compiled_int.writ",
+        "tests/fixtures/compiled_fn.writ",
+        "tests/fixtures/compiled_dyn.writ",
     ] {
         let src = std::fs::read_to_string(fixture).expect("the fixture");
         let interpreted = outcomes(&src, false);
@@ -79,9 +81,9 @@ fn tests_outside_the_compiled_subset_are_skipped_with_the_reason() {
     if !have_cc() {
         return;
     }
-    let src = "pub fn twice(n: Int) -> Int\n    intent \"Twice n, through a lambda.\"\ndo\n    let f = fn(x) do x * 2 end fn\n    f(n)\nend twice\n\ntest \"lambdas\" do\n    assert twice(2) == 4\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
+    let src = "use std.time.Clock\n\ntest \"fakes\"(clock: Clock) do\n    assert clock.now() >= 0\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
     let compiled = outcomes(src, true);
-    assert_eq!(compiled[0].0, "lambdas");
+    assert_eq!(compiled[0].0, "fakes");
     assert!(
         compiled[0].1.starts_with("skipped: not compiled: "),
         "{compiled:?}"
@@ -197,13 +199,13 @@ fn build_reports_what_it_cannot_compile_as_e0600() {
     if !have_cc() {
         return;
     }
-    let dir = Dir::new("lambdas");
-    let src = "pub fn main()\n    intent \"Doubles through a lambda.\"\ndo\n    let f = fn(x) do x * 2 end fn\n    assert f(2) == 4\nend main\n";
+    let dir = Dir::new("net");
+    let src = "use std.net.Net\n\npub fn main(net: Net)\n    intent \"Fetches a page.\"\ndo\n    assert net.get(url: \"http://example.com\", timeout_ms: 100).is_ok()\nend main\n";
     let out = writ_build(&dir.0, src, &[]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("error[E0600]: `writ build` cannot compile lambdas yet"),
+        stderr.contains("error[E0600]: `writ build` cannot compile the `Net` capability yet"),
         "{stderr}"
     );
     assert!(!dir.0.join("app").exists());

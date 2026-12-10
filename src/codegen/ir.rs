@@ -55,6 +55,41 @@ pub enum ObjType {
     Cap {
         id: String,
     },
+    /// A map: entries in insertion order, keys compared with `==`.
+    Map {
+        key: Ty,
+        value: Ty,
+    },
+    /// An interface. Its values are objects of the types implementing it,
+    /// told apart by their type number (`Rvalue::TypeId`).
+    Iface {
+        id: String,
+    },
+    /// A function type `fn(params) -> ret`. Its values are closures.
+    Fn {
+        params: Vec<Ty>,
+        ret: Ty,
+    },
+    /// The closure a lambda makes: the code's address in slot 0, then the
+    /// captured values. Its code takes the closure, then the arguments.
+    Closure {
+        captures: Vec<Ty>,
+    },
+}
+
+impl ObjType {
+    /// The type of field `index` of `variant`, for records, enums and closures.
+    pub fn field(&self, variant: usize, index: usize) -> Option<Ty> {
+        match self {
+            ObjType::Data { variants, .. } => variants
+                .get(variant)
+                .and_then(|v| v.fields.get(index))
+                .map(|f| f.1),
+            ObjType::Closure { captures } if index > 0 => captures.get(index - 1).copied(),
+            ObjType::Closure { .. } => Some(Ty::Unit),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -123,10 +158,17 @@ pub enum RtOp {
     ListLen,
     /// `list, index`: the item, retained. The index is checked before.
     ListAt,
-    /// `list, item`: a new list with the item added.
+    /// `list, item`: a new list with the item added. In `Set(l, ..)` with
+    /// `l` itself as the list, the list is updated in place when unique.
     ListPush,
     /// An empty list of type `Program::types[n]`.
     ListNew(usize),
+    /// An empty map of type `Program::types[n]`.
+    MapNew(usize),
+    /// `map, key`: an `Option` of type `n` with the value stored under key.
+    MapGet(usize),
+    /// `map, key, value`: a new map with key bound to value, moved last.
+    MapInsert,
     ConsolePrint,
     ConsoleWrite,
     ConsoleError,
@@ -166,11 +208,14 @@ pub enum Rvalue {
         operand: Operand,
         site: Site,
     },
-    /// A call of `Program::funcs[func]`. It fails at `site` when calls nest too deep.
+    /// A call of `Program::funcs[func]`. It fails at `site` when calls nest
+    /// too deep. `back[i]` receives the final value of the callee's i-th
+    /// `var` parameter (`Func::outs`).
     Call {
         func: usize,
         args: Vec<Operand>,
         site: Site,
+        back: Vec<Local>,
     },
     /// A new object of type `ty`, variant `variant`, owning its fields.
     New {
@@ -187,6 +232,23 @@ pub enum Rvalue {
     },
     /// The variant number of an enum value.
     Tag(Operand),
+    /// The type number (`Program::types` index) of a heap object.
+    TypeId(Operand),
+    /// A closure of type `ty` (an `ObjType::Closure`) running
+    /// `Program::funcs[func]`, owning the captured values.
+    Closure {
+        ty: usize,
+        func: usize,
+        captures: Vec<Operand>,
+    },
+    /// A call of a closure whose type is `Program::types[fn_ty]` (an
+    /// `ObjType::Fn`). It fails at `site` when calls nest too deep.
+    CallClosure {
+        closure: Operand,
+        fn_ty: usize,
+        args: Vec<Operand>,
+        site: Site,
+    },
     Runtime {
         op: RtOp,
         args: Vec<Operand>,
@@ -237,6 +299,9 @@ pub struct Func {
     pub result: Local,
     /// Checks run on every return: the result's refinement and `ensures`.
     pub post: Vec<Stmt>,
+    /// The `var` parameters (and `var self`), whose final values are
+    /// returned after the result.
+    pub outs: Vec<Local>,
 }
 
 /// What an executable runs: `main`, or one test chosen at startup.
@@ -255,12 +320,18 @@ impl Rvalue {
     /// The operands the value reads.
     pub fn operands(&self) -> Vec<&Operand> {
         match self {
-            Rvalue::Use(o) | Rvalue::Not(o) | Rvalue::Tag(o) => vec![o],
+            Rvalue::Use(o) | Rvalue::Not(o) | Rvalue::Tag(o) | Rvalue::TypeId(o) => vec![o],
             Rvalue::Neg { operand, .. } => vec![operand],
             Rvalue::Binary { lhs, rhs, .. } => vec![lhs, rhs],
             Rvalue::Field { obj, .. } => vec![obj],
             Rvalue::Call { args, .. } | Rvalue::Runtime { args, .. } => args.iter().collect(),
             Rvalue::New { fields, .. } => fields.iter().collect(),
+            Rvalue::Closure { captures, .. } => captures.iter().collect(),
+            Rvalue::CallClosure { closure, args, .. } => {
+                let mut all = vec![closure];
+                all.extend(args);
+                all
+            }
         }
     }
 }
@@ -281,6 +352,10 @@ pub fn movable(f: &Func) -> Vec<bool> {
     let mut acc: Vec<Accesses> = f.locals.iter().map(|_| Accesses::default()).collect();
     for p in &f.params {
         acc[*p].writes.push(0);
+    }
+    // `var` parameters are read again when they are returned.
+    for o in &f.outs {
+        acc[*o].reads.extend([0, 0]);
     }
     let mut loops = 0;
     walk(&f.body, 0, &mut loops, &mut acc);

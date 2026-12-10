@@ -100,8 +100,8 @@ contract is a bug, not an outcome to handle (Q20).
    checks it. Built ahead of time and run one process per test, rather than in a JIT: it tests the same
    path as `writ build`, and needs no `cranelift-jit`.
 3. ✅ Records, enums and `String` with reference counting, plus the runtime library (allocation, counts,
-   strings, lists) (D108). Next: in-place updates of unique values, exact `Int` (D099), lambdas and
-   generic functions.
+   strings, lists) (D108); exact `Int` (D110); lambdas, generic functions, `var` parameters,
+   interfaces, `Map` and in-place `push` (D111). Next: in-place `with` and `Map.insert`.
 4. ✅ `writ build`: object files, linked with the runtime into an executable running `main`, with
    `Console`, `Env`, `Clock` and `Random`. `Fs` and `Net` come next.
 5. LLVM behind `--compiler llvm`, compiling the same Writ IR.
@@ -123,10 +123,12 @@ flowchart LR
     cc --> exe[executable]
 ```
 
-* **Compiled:** `Int`, `Float`, `Bool`, `Unit`, `String`, records, enums, `List` and capabilities:
-  contracts (`requires`, `ensures`, `old`), refinements on parameters, results, fields and `let`s,
-  record invariants, `if`, `match` with nested patterns and guards, loops, `?`, methods, constants and
-  recursion (D098, D108). Not yet: lambdas, generic functions, `var` parameters, `Map`, `Fs`, `Net`.
+* **Compiled:** `Int` (exact), `Float`, `Bool`, `Unit`, `String`, records, enums, `List`, `Map`,
+  function values and capabilities: contracts (`requires`, `ensures`, `old`), refinements on
+  parameters, results, fields and `let`s, record invariants, `if`, `match` with nested patterns and
+  guards, loops, `?`, methods, `var` parameters and `var self`, interfaces, lambdas, generic functions
+  and types, constants and recursion (D098, D108, D110, D111). Not yet: `Fs`, `Net`, `Db`, and
+  capabilities in tests (their fakes).
 * **Memory:** reference counting, inserted by the backend from one ownership rule; the test runtime
   checks that every passing compiled test frees everything it allocated.
 * **Same behaviour as `writ test`:** every check the interpreter runs is compiled, in the same order, with
@@ -135,7 +137,7 @@ flowchart LR
 * **Proofs pay off:** `writ build --verified` and `writ test --compiled --verified` leave proved checks out.
 * **Speed:** a Collatz loop runs about 220 times faster compiled than interpreted (132 million iterations
   in 0.42 s; 0.22 s when `Int` was 64 bits).
-* **Next:** lambdas and generic functions, in-place updates of unique values, `Fs`, then LLVM.
+* **Next:** `Fs` and the capability fakes, so tests with capabilities run compiled; then LLVM.
 
 ## Questions
 

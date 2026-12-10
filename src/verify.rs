@@ -2461,7 +2461,7 @@ fn has_refinement(env: &Env, m: usize, t: &Type) -> bool {
 
 /// True when the type has no generic parameter, inference variable or error.
 /// Records what each generic parameter in `declared` stands for in `actual`.
-fn bind_params(declared: &ty::Ty, actual: &ty::Ty, out: &mut HashMap<String, ty::Ty>) {
+pub(crate) fn bind_params(declared: &ty::Ty, actual: &ty::Ty, out: &mut HashMap<String, ty::Ty>) {
     match (declared, actual) {
         (ty::Ty::Param(id, _), found) => {
             out.entry(id.clone()).or_insert_with(|| found.clone());

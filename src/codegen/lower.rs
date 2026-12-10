@@ -3,9 +3,10 @@
 //! compiled program fails exactly where `writ test` does. What the backend
 //! cannot compile yet is reported as `Unsupported`, never guessed.
 //!
-//! Types are monomorphised: each instantiation (`Option<Int>`,
-//! `Option<String>`) gets its own `ObjType`. Generic user functions and
-//! lambdas are not compiled yet.
+//! Types and functions are monomorphised: each instantiation (`Option<Int>`,
+//! `map` over `Int` to `String`) gets its own `ObjType` or `Func`. A lambda
+//! becomes a closure object holding the values it captures, and its body a
+//! function taking that closure first.
 
 use super::ir::{
     Func, Local, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty, Variant,
@@ -15,6 +16,7 @@ use crate::resolve::DefId;
 use crate::span::{LineIndex, Span};
 use crate::types::env::{Env, Item};
 use crate::types::ty::{self as checked, Ty as CheckedTy};
+use crate::verify::bind_params;
 use std::collections::{HashMap, HashSet};
 
 /// A construct the backend cannot compile yet.
@@ -43,6 +45,20 @@ const CLOCK: &str = "std.time::Clock";
 const RANDOM: &str = "std.random::Random";
 const ENV_EXIT: &str = "std.env::Env::Exit";
 const CAPABILITY: &str = "std.prelude::Capability";
+const MAP: &str = "std.collections::Map";
+const SORTED: &str = "std.prelude::sorted";
+const NONEMPTY: &str = "std.prelude::nonempty";
+
+type Subst = HashMap<String, CheckedTy>;
+/// An evaluated argument: its label, value and type.
+type ArgValue = (Option<String>, Operand, Ty);
+
+/// A key part naming an instantiation, stable across runs.
+fn subst_key(subst: &Subst) -> String {
+    let mut parts: Vec<String> = subst.iter().map(|(k, v)| format!("{k}={v:?}")).collect();
+    parts.sort();
+    format!("<{}>", parts.join(","))
+}
 
 pub(crate) struct Lowering<'e, 'a> {
     env: &'e Env<'a>,
@@ -137,6 +153,17 @@ fn text(s: &str) -> Part {
 
 fn short(id: &str) -> &str {
     id.rsplit("::").next().unwrap_or(id)
+}
+
+/// A method call being lowered, its receiver already evaluated.
+struct MethodCall<'a, 'o> {
+    e: &'a Expr,
+    base: &'a Expr,
+    args: &'a [Arg],
+    owner: &'o DefId,
+    recv: Local,
+    recv_ty: Ty,
+    ret: Ty,
 }
 
 /// A method found in an `impl`.
@@ -241,7 +268,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             return Err(self.unsupported(0, Span::new(0, 0), "a program without `main`"));
         };
         let (module, sig) = (*module, *sig);
-        let main = self.function(def, None)?;
+        let main = self.function(def, None, &Subst::new())?;
         let mut cx = Cx::new(module);
         let result = cx.local(Ty::Unit);
         let mut args = Vec::new();
@@ -264,6 +291,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 func: main,
                 args,
                 site,
+                back: Vec::new(),
             },
         );
         let checked_ret = sig.ret.as_ref().map(|t| self.env.lower(module, t));
@@ -338,6 +366,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 body,
                 result,
                 post: Vec::new(),
+                outs: Vec::new(),
             },
             cx.callees,
         )
@@ -369,6 +398,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 body,
                 result,
                 post: Vec::new(),
+                outs: Vec::new(),
             },
             cx.callees,
         )
@@ -417,9 +447,20 @@ impl<'e, 'a> Lowering<'e, 'a> {
     // ------------------------------------------------------------ types
 
     fn ir_ty(&mut self, module: usize, span: Span, ty: &CheckedTy) -> R<Ty> {
+        if let CheckedTy::Fn(params, ret) = ty {
+            let key = format!("{ty:?}");
+            if let Some(id) = self.type_ids.get(&key) {
+                return Ok(Ty::Obj(*id));
+            }
+            let mut ps = Vec::new();
+            for p in params {
+                ps.push(self.ir_ty(module, span, p)?);
+            }
+            let ret = self.ir_ty(module, span, ret)?;
+            return Ok(Ty::Obj(self.intern(key, ObjType::Fn { params: ps, ret })));
+        }
         let CheckedTy::Named(def, args) = ty else {
             let what = match ty {
-                CheckedTy::Fn(..) => "function values".to_string(),
                 CheckedTy::Param(..) => "generic code".to_string(),
                 _ => format!("values of type `{ty}`"),
             };
@@ -451,6 +492,35 @@ impl<'e, 'a> Lowering<'e, 'a> {
             let item_checked = args.first().cloned().unwrap_or(CheckedTy::Error);
             let item = self.ir_ty(module, span, &item_checked)?;
             return Ok(Ty::Obj(self.intern(key, ObjType::List { item })));
+        }
+        if def.0 == MAP {
+            let arg = |i: usize| args.get(i).cloned().unwrap_or(CheckedTy::Error);
+            let k = self.ir_ty(module, span, &arg(0))?;
+            let v = self.ir_ty(module, span, &arg(1))?;
+            return Ok(Ty::Obj(self.intern(key, ObjType::Map { key: k, value: v })));
+        }
+        if let Some(Item::Interface { .. }) = self.env.items.get(def) {
+            for imp in self
+                .env
+                .impls
+                .iter()
+                .filter(|i| i.iface.as_ref() == Some(def))
+            {
+                let heap = imp.target.as_ref().is_some_and(|t| {
+                    matches!(
+                        self.env.items.get(t),
+                        Some(Item::Record { .. } | Item::Enum { .. })
+                    )
+                });
+                if !heap || !imp.decl.generics.is_empty() {
+                    let by = imp.target.as_ref().map_or("?", |t| short(&t.0));
+                    let what = format!("an interface implemented by `{by}`");
+                    return Err(self.unsupported(module, span, &what));
+                }
+            }
+            return Ok(Ty::Obj(
+                self.intern(key, ObjType::Iface { id: def.0.clone() }),
+            ));
         }
         let (record, name, decl_module) = match self.env.items.get(def) {
             Some(Item::Record { module, decl }) => (true, decl.name.name.clone(), *module),
@@ -541,7 +611,12 @@ impl<'e, 'a> Lowering<'e, 'a> {
     }
 
     fn declared(&mut self, module: usize, t: &Type) -> R<Ty> {
-        let lowered = self.env.lower(module, t);
+        self.declared_in(module, t, &Subst::new())
+    }
+
+    /// A declared type, with the generic parameters of an instantiation.
+    fn declared_in(&mut self, module: usize, t: &Type, subst: &Subst) -> R<Ty> {
+        let lowered = self.env.lower(module, t).subst(subst);
         self.ir_ty(module, t.span, &lowered)
     }
 
@@ -553,7 +628,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
     }
 
     fn field_ty(&self, ty: usize, variant: usize, index: usize) -> Ty {
-        self.data(ty)[variant].fields[index].1
+        self.types[ty].field(variant, index).unwrap_or(Ty::Unit)
     }
 
     fn field_index(&self, ty: usize, name: &str) -> Option<usize> {
@@ -578,9 +653,15 @@ impl<'e, 'a> Lowering<'e, 'a> {
 
     // ------------------------------------------------------------ functions
 
-    /// The function `def`, lowered once. `site` is where it is called from.
-    fn function(&mut self, def: &DefId, site: Option<(usize, Span)>) -> R<usize> {
-        if let Some(&i) = self.by_key.get(&def.0) {
+    /// The function `def`, lowered once per instantiation. `site` is where it
+    /// is called from.
+    fn function(&mut self, def: &DefId, site: Option<(usize, Span)>, subst: &Subst) -> R<usize> {
+        let key = if subst.is_empty() {
+            def.0.clone()
+        } else {
+            format!("{}{}", def.0, subst_key(subst))
+        };
+        if let Some(&i) = self.by_key.get(&key) {
             return Ok(i);
         }
         let Some(Item::Fn { module, sig }) = self.env.items.get(def) else {
@@ -593,7 +674,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             let what = format!("the built-in function `{}`", sig.name.name);
             return Err(self.unsupported(m, span, &what));
         };
-        Ok(self.lower_fn(def.0.clone(), module, sig, body, None))
+        Ok(self.lower_fn(key, module, sig, body, None, subst.clone()))
     }
 
     /// Lowers a function body once per key; failures are kept for `reached`.
@@ -604,6 +685,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         sig: &'a FnSig,
         body: &'a Block,
         self_ty: Option<Ty>,
+        subst: Subst,
     ) -> usize {
         if let Some(&i) = self.by_key.get(&key) {
             return i;
@@ -612,7 +694,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         self.funcs.push(None);
         self.calls.push(HashSet::new());
         self.by_key.insert(key, index);
-        match self.fn_decl(module, sig, body, self_ty) {
+        match self.fn_decl(module, sig, body, self_ty, subst) {
             Ok((func, callees)) => {
                 self.funcs[index] = Some(func);
                 self.calls[index] = callees;
@@ -641,13 +723,13 @@ impl<'e, 'a> Lowering<'e, 'a> {
         sig: &'a FnSig,
         body: &'a Block,
         self_ty: Option<Ty>,
+        subst: Subst,
     ) -> R<(Func, HashSet<usize>)> {
         let name = &sig.name;
-        if let Some(g) = sig.generics.first() {
-            return Err(self.unsupported(module, g.name.span, "a generic function"));
-        }
         let mut cx = Cx::new(module);
+        cx.subst = subst;
         let mut params = Vec::new();
+        let mut outs = Vec::new();
         for p in &sig.params {
             match p {
                 Param::Named {
@@ -655,27 +737,27 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     ty,
                     mutable,
                 } => {
-                    if *mutable {
-                        return Err(self.unsupported(module, pname.span, "a `var` parameter"));
-                    }
-                    let l = cx.local(self.declared(module, ty)?);
+                    let l = cx.local(self.declared_in(module, ty, &cx.subst)?);
                     cx.names
                         .insert((module, format!("local:{}", pname.span.lo)), l);
                     params.push(l);
+                    if *mutable {
+                        outs.push(l);
+                    }
                 }
-                Param::SelfParam(s) => {
+                Param::SelfParam(s) | Param::VarSelf(s) => {
                     let t = self_ty.ok_or_else(|| self.unsupported(module, *s, "a method"))?;
                     let l = cx.local(t);
                     cx.names.insert((module, format!("local:{}", s.lo)), l);
                     params.push(l);
-                }
-                Param::VarSelf(s) => {
-                    return Err(self.unsupported(module, *s, "a `var self` method"));
+                    if matches!(p, Param::VarSelf(_)) {
+                        outs.push(l);
+                    }
                 }
             }
         }
         let ret = match &sig.ret {
-            Some(t) => self.declared(module, t)?,
+            Some(t) => self.declared_in(module, t, &cx.subst)?,
             None => Ty::Unit,
         };
         cx.ret = ret;
@@ -729,6 +811,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             body,
             result,
             post,
+            outs,
         };
         Ok((func, cx.callees))
     }
@@ -833,7 +916,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     let t = self.ty_of(cx, &a.value)?;
                     values.push((a.label.as_ref().map(|l| l.name.clone()), v, t));
                 }
-                self.call_fn(cx, &def, values, r.span, Ty::Bool)
+                self.call_fn(cx, &def, (values, &[]), r.span, Ty::Bool, Subst::new())
             }
             RefinementKind::Not(inner) => {
                 let v = self.holds(cx, inner, subject, ty)?;
@@ -1068,7 +1151,14 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 name, ty, value, ..
             } => {
                 let v = self.expr(cx, value)?;
-                let vt = self.ty_of(cx, value)?;
+                // A declared type may be wider than the value's (an interface).
+                let vt = match ty {
+                    Some(t) => match self.declared_in(m, t, &cx.subst.clone()) {
+                        Ok(t) => t,
+                        Err(_) => self.ty_of(cx, value)?,
+                    },
+                    None => self.ty_of(cx, value)?,
+                };
                 if let Some(t) = ty {
                     self.refinement(cx, m, t, v.clone(), vt, &name.name, None)?;
                 }
@@ -1076,6 +1166,9 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 cx.names.insert((m, format!("local:{}", name.span.lo)), l);
             }
             StmtKind::Assign { target, value } => {
+                if self.push_in_place(cx, target, value)? {
+                    return Ok(());
+                }
                 let v = self.expr(cx, value)?;
                 self.assign(cx, target, v)?;
             }
@@ -1130,12 +1223,43 @@ impl<'e, 'a> Lowering<'e, 'a> {
         Ok(())
     }
 
+    /// `xs = xs.push(item)`, compiled so that the list can grow in place
+    /// when nothing else holds it. False when the statement is not one.
+    fn push_in_place(&mut self, cx: &mut Cx, target: &'a Expr, value: &'a Expr) -> R<bool> {
+        let m = cx.module;
+        let ExprKind::Call { callee, args } = &value.kind else {
+            return Ok(false);
+        };
+        let (ExprKind::Name(_), ExprKind::Field { base, name }, [arg]) =
+            (&target.kind, &callee.kind, args.as_slice())
+        else {
+            return Ok(false);
+        };
+        let same = matches!(base.kind, ExprKind::Name(_))
+            && self.env.def_at(m, base.span).is_some()
+            && self.env.def_at(m, base.span) == self.env.def_at(m, target.span);
+        let is_list = matches!(self.checked_of(cx, base), Some(CheckedTy::Named(d, _)) if d.0 == checked::LIST);
+        if name.name != "push" || !same || !is_list {
+            return Ok(false);
+        }
+        let l = self.place(cx, target.span)?;
+        let item = self.expr(cx, &arg.value)?;
+        cx.emit(Stmt::Set(
+            l,
+            Rvalue::Runtime {
+                op: RtOp::ListPush,
+                args: vec![Operand::Local(l), item],
+            },
+        ));
+        Ok(true)
+    }
+
     /// Writes `v` into a place: a variable or a field of one. Changing a field
     /// rebuilds the record and checks its invariants, as the interpreter does.
     fn assign(&mut self, cx: &mut Cx, target: &'a Expr, v: Operand) -> R<()> {
         let m = cx.module;
         match &target.kind {
-            ExprKind::Name(_) => {
+            ExprKind::Name(_) | ExprKind::SelfRef => {
                 let l = self.place(cx, target.span)?;
                 cx.emit(Stmt::Set(l, Rvalue::Use(v)));
                 Ok(())
@@ -1397,24 +1521,25 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 let Ty::Obj(t) = lt else {
                     return Err(self.unsupported(m, e.span, "this list"));
                 };
-                let mut list = cx.set(
-                    lt,
+                let list = cx.local(lt);
+                cx.emit(Stmt::Set(
+                    list,
                     Rvalue::Runtime {
                         op: RtOp::ListNew(t),
                         args: Vec::new(),
                     },
-                );
+                ));
                 for item in items {
                     let v = self.expr(cx, item)?;
-                    list = cx.set(
-                        lt,
+                    cx.emit(Stmt::Set(
+                        list,
                         Rvalue::Runtime {
                             op: RtOp::ListPush,
-                            args: vec![list, v],
+                            args: vec![Operand::Local(list), v],
                         },
-                    );
+                    ));
                 }
-                Ok(list)
+                Ok(Operand::Local(list))
             }
             ExprKind::Record { ctor, fields } => self.record(cx, e, ctor, fields),
             ExprKind::With { base, fields } => {
@@ -1437,9 +1562,191 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 Ok(v)
             }
             ExprKind::Try(inner) => self.try_expr(cx, e, inner),
-            ExprKind::Lambda { .. } => Err(self.unsupported(m, e.span, "lambdas")),
+            ExprKind::Lambda { params, body, .. } => self.lambda(cx, e, params, body),
             ExprKind::Error => Err(self.unsupported(m, e.span, "a broken expression")),
         }
+    }
+
+    /// A closure: the lambda's body becomes a function taking the closure
+    /// first, which reads the captured values from it.
+    fn lambda(
+        &mut self,
+        cx: &mut Cx,
+        e: &'a Expr,
+        params: &'a [LambdaParam],
+        body: &'a Block,
+    ) -> R<Operand> {
+        let m = cx.module;
+        let fn_ty = self.ty_of(cx, e)?;
+        let Ty::Obj(fn_id) = fn_ty else {
+            return Err(self.unsupported(m, e.span, "this lambda"));
+        };
+        let ObjType::Fn { params: ptys, ret } = self.types[fn_id].clone() else {
+            return Err(self.unsupported(m, e.span, "this lambda"));
+        };
+        let mut captured: Vec<(String, Local)> = Vec::new();
+        body.walk(&mut |x: &Expr| {
+            if !matches!(x.kind, ExprKind::Name(_) | ExprKind::SelfRef) {
+                return;
+            }
+            if let Some(d) = self.env.def_at(m, x.span)
+                && let Some(l) = cx.names.get(&(m, d.0.clone()))
+                && !captured.iter().any(|(c, _)| *c == d.0)
+            {
+                captured.push((d.0.clone(), *l));
+            }
+        });
+        let capture_tys: Vec<Ty> = captured.iter().map(|(_, l)| cx.locals[*l]).collect();
+        self.types.push(ObjType::Closure {
+            captures: capture_tys,
+        });
+        let closure_ty = self.types.len() - 1;
+        let mut inner = Cx::new(m);
+        inner.subst = cx.subst.clone();
+        inner.ret = ret;
+        let env_local = inner.local(Ty::Obj(closure_ty));
+        let mut fparams = vec![env_local];
+        for (p, t) in params.iter().zip(&ptys) {
+            let l = inner.local(*t);
+            inner
+                .names
+                .insert((m, format!("local:{}", p.name.span.lo)), l);
+            fparams.push(l);
+        }
+        for (i, (d, l)) in captured.iter().enumerate() {
+            let v = inner.set(
+                cx.locals[*l],
+                Rvalue::Field {
+                    obj: Operand::Local(env_local),
+                    ty: closure_ty,
+                    variant: 0,
+                    index: i + 1,
+                },
+            );
+            if let Operand::Local(nl) = v {
+                inner.names.insert((m, d.clone()), nl);
+            }
+        }
+        let result = inner.local(ret);
+        let value = self.block(&mut inner, body)?;
+        inner.emit(Stmt::Return(value));
+        let fbody = inner.take();
+        let func = self.push(
+            Func {
+                name: "lambda".to_string(),
+                params: fparams,
+                locals: inner.locals,
+                ret,
+                body: fbody,
+                result,
+                post: Vec::new(),
+                outs: Vec::new(),
+            },
+            inner.callees,
+        )?;
+        cx.callees.insert(func);
+        let captures = captured.iter().map(|(_, l)| Operand::Local(*l)).collect();
+        Ok(cx.set(
+            fn_ty,
+            Rvalue::Closure {
+                ty: closure_ty,
+                func,
+                captures,
+            },
+        ))
+    }
+
+    /// The IR type of an operand in the current function.
+    fn operand_ty(cx: &Cx, o: &Operand) -> Ty {
+        match o {
+            Operand::Local(l) => cx.locals[*l],
+            Operand::Int(_) => Ty::Int,
+            Operand::Float(_) => Ty::Float,
+            Operand::Bool(_) => Ty::Bool,
+            Operand::Unit => Ty::Unit,
+            Operand::Str(_) => Ty::Str,
+            Operand::Null => Ty::Unit,
+        }
+    }
+
+    /// Calls the closure `f` with `args`, blaming `site` for a too deep call.
+    fn call_closure(
+        &mut self,
+        cx: &mut Cx,
+        f: Operand,
+        args: Vec<Operand>,
+        ret: Ty,
+        site: Site,
+    ) -> R<Operand> {
+        let Ty::Obj(fn_ty) = Self::operand_ty(cx, &f) else {
+            return Err(self.unsupported(site.module, site.span, "calling this value"));
+        };
+        Ok(cx.set(
+            ret,
+            Rvalue::CallClosure {
+                closure: f,
+                fn_ty,
+                args,
+                site,
+            },
+        ))
+    }
+
+    /// Runs `body` on each item of `list` in order, as a loop.
+    fn each(
+        &mut self,
+        cx: &mut Cx,
+        list: Operand,
+        item_ty: Ty,
+        site: &Site,
+        mut body: impl FnMut(&mut Self, &mut Cx, Operand) -> R<()>,
+    ) -> R<()> {
+        let list = cx.hold(Self::operand_ty(cx, &list), list);
+        let i = cx.hold(Ty::Int, Operand::Int(0));
+        let n = cx.set(
+            Ty::Int,
+            Rvalue::Runtime {
+                op: RtOp::ListLen,
+                args: vec![Operand::Local(list)],
+            },
+        );
+        let (stmts, ()) = cx.nested(|cx| {
+            let more = cx.set(
+                Ty::Bool,
+                Rvalue::Binary {
+                    op: Op::Lt,
+                    ty: Ty::Int,
+                    lhs: Operand::Local(i),
+                    rhs: n,
+                    site: site.clone(),
+                },
+            );
+            cx.emit(Stmt::If {
+                cond: more,
+                then: Vec::new(),
+                els: vec![Stmt::Break],
+            });
+            let item = cx.set(
+                item_ty,
+                Rvalue::Runtime {
+                    op: RtOp::ListAt,
+                    args: vec![Operand::Local(list), Operand::Local(i)],
+                },
+            );
+            body(self, cx, item)
+        })?;
+        let step = vec![Stmt::Set(
+            i,
+            Rvalue::Binary {
+                op: Op::Add,
+                ty: Ty::Int,
+                lhs: Operand::Local(i),
+                rhs: Operand::Int(1),
+                site: site.clone(),
+            },
+        )];
+        cx.emit(Stmt::Loop { body: stmts, step });
+        Ok(())
     }
 
     fn interpolated(&mut self, cx: &mut Cx, parts: &'a [StrPart]) -> R<Operand> {
@@ -1902,11 +2209,20 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     _ => Err(self.unsupported(m, e.span, "`old` without one argument")),
                 };
             }
+            if def.0.starts_with("local:") {
+                let f = self.place(cx, callee.span)?;
+                let ret = self.ty_of(cx, e)?;
+                let values = self.args(cx, args)?;
+                let site = self.site(m, e.span);
+                let args = values.into_iter().map(|(_, v, _)| v).collect();
+                return self.call_closure(cx, Operand::Local(f), args, ret, site);
+            }
             match self.env.items.get(&def) {
-                Some(Item::Fn { .. }) => {
+                Some(Item::Fn { module: cm, sig }) => {
+                    let subst = self.bind_generics(cx, *cm, sig, args, e);
                     let ret = self.ty_of(cx, e)?;
                     let values = self.args(cx, args)?;
-                    return self.call_fn(cx, &def, values, e.span, ret);
+                    return self.call_fn(cx, &def, (values, args), e.span, ret, subst);
                 }
                 Some(Item::Variant { index, .. }) => {
                     let index = *index;
@@ -1930,7 +2246,12 @@ impl<'e, 'a> Lowering<'e, 'a> {
             }
         }
         let ExprKind::Field { base, name } = &callee.kind else {
-            return Err(self.unsupported(m, callee.span, "calling a function value"));
+            let f = self.expr(cx, callee)?;
+            let ret = self.ty_of(cx, e)?;
+            let values = self.args(cx, args)?;
+            let site = self.site(m, e.span);
+            let args = values.into_iter().map(|(_, v, _)| v).collect();
+            return self.call_closure(cx, f, args, ret, site);
         };
         let base_def = self.env.def_at(m, base.span).cloned();
         let static_type = base_def.as_ref().filter(|d| {
@@ -1955,9 +2276,52 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     },
                 ));
             }
+            if owner.0 == MAP && name.name == "empty" {
+                let mt = self.ty_of(cx, e)?;
+                let Ty::Obj(t) = mt else {
+                    return Err(self.unsupported(m, e.span, "this map"));
+                };
+                return Ok(cx.set(
+                    mt,
+                    Rvalue::Runtime {
+                        op: RtOp::MapNew(t),
+                        args: Vec::new(),
+                    },
+                ));
+            }
             return Err(self.unsupported(m, name.span, "this static method"));
         }
         self.method_call(cx, e, base, name, args)
+    }
+
+    /// What each generic parameter of `sig` stands for at the call `e`.
+    fn bind_generics(&self, cx: &Cx, cm: usize, sig: &FnSig, args: &[Arg], e: &Expr) -> Subst {
+        let mut out = Subst::new();
+        if sig.generics.is_empty() {
+            return out;
+        }
+        if let (Some(r), Some(found)) = (&sig.ret, self.checked_of(cx, e)) {
+            bind_params(&self.env.lower(cm, r), &found, &mut out);
+        }
+        let named: Vec<(&Ident, &Type)> = sig
+            .params
+            .iter()
+            .filter_map(|p| match p {
+                Param::Named { name, ty, .. } => Some((name, ty)),
+                _ => None,
+            })
+            .collect();
+        let mut positional = 0..named.len();
+        for a in args {
+            let slot = match &a.label {
+                Some(l) => named.iter().position(|(n, _)| n.name == l.name),
+                None => positional.next(),
+            };
+            if let (Some(slot), Some(found)) = (slot, self.checked_of(cx, &a.value)) {
+                bind_params(&self.env.lower(cm, named[slot].1), &found, &mut out);
+            }
+        }
+        out
     }
 
     fn args(&mut self, cx: &mut Cx, args: &'a [Arg]) -> R<Vec<(Option<String>, Operand, Ty)>> {
@@ -2006,48 +2370,276 @@ impl<'e, 'a> Lowering<'e, 'a> {
             Some(CheckedTy::Named(d, _)) => d.clone(),
             _ => return Err(self.unsupported(m, name.span, "a method on this value")),
         };
+        if let Some(Item::Interface { .. }) = self.env.items.get(&owner) {
+            return self.dispatch(cx, e, base, name, args, recv, recv_ty, &owner);
+        }
         let Some(method) = self.find_method(&owner, &name.name) else {
-            return Err(self.unsupported(m, name.span, "this method"));
+            return self.field_call(cx, e, name, args, recv, recv_ty);
         };
         let ret = self.ty_of(cx, e)?;
-        let values = self.args(cx, args)?;
-        // A generic impl's parameters, for the method's contract.
-        let mut subst = HashMap::new();
+        // A generic impl's and the method's own parameters.
+        let mut subst = self.bind_generics(cx, method.module, method.sig, args, e);
         if let Some(CheckedTy::Named(_, targs)) = &checked_recv {
             for (id, t) in method.generics.iter().zip(targs) {
                 subst.insert(id.clone(), t.clone());
             }
         }
+        let values = self.args(cx, args)?;
         let recv_local = cx.hold(recv_ty, recv);
+        let call = MethodCall {
+            e,
+            base,
+            args,
+            owner: &owner,
+            recv: recv_local,
+            recv_ty,
+            ret,
+        };
+        self.invoke_method(cx, &call, &method, values, subst)
+    }
+
+    /// Calls `method` on a receiver already evaluated, with its checks; a
+    /// `var self` or `var` parameter is written back to its place.
+    fn invoke_method(
+        &mut self,
+        cx: &mut Cx,
+        call: &MethodCall<'a, '_>,
+        method: &MethodDecl<'a>,
+        values: Vec<(Option<String>, Operand, Ty)>,
+        subst: Subst,
+    ) -> R<Operand> {
+        let m = cx.module;
+        let e = call.e;
         let bound = self.checks(
             cx,
             method.module,
             method.sig,
-            Some(recv_local),
+            Some(call.recv),
             values,
             e.span,
-            subst,
+            subst.clone(),
         )?;
-        let mut all = vec![Operand::Local(recv_local)];
-        all.extend(bound.into_iter().map(Operand::Local));
-        if let Some(body) = method.body {
-            if !method.generics.is_empty() {
-                return Err(self.unsupported(m, name.span, "a method of a generic type"));
-            }
-            let key = format!("{}#{}", owner.0, name.name);
-            let func = self.lower_fn(key, method.module, method.sig, body, Some(recv_ty));
-            cx.callees.insert(func);
-            let site = self.site(m, e.span);
-            return Ok(cx.set(
-                ret,
-                Rvalue::Call {
-                    func,
-                    args: all,
-                    site,
-                },
-            ));
+        let mut all = vec![Operand::Local(call.recv)];
+        all.extend(bound.iter().map(|l| Operand::Local(*l)));
+        let Some(body) = method.body else {
+            return self.builtin(
+                cx,
+                e,
+                call.owner,
+                &method.sig.name.name,
+                all,
+                call.recv_ty,
+                call.ret,
+            );
+        };
+        let mut key = format!("{}#{}", call.owner.0, method.sig.name.name);
+        if !subst.is_empty() {
+            key.push_str(&subst_key(&subst));
         }
-        self.builtin(cx, e, &owner, &name.name, all, recv_ty, ret)
+        let func = self.lower_fn(
+            key,
+            method.module,
+            method.sig,
+            body,
+            Some(call.recv_ty),
+            subst,
+        );
+        cx.callees.insert(func);
+        let site = self.site(m, e.span);
+        let mut back = Vec::new();
+        let var_self = method
+            .sig
+            .params
+            .iter()
+            .any(|p| matches!(p, Param::VarSelf(_)));
+        if var_self {
+            back.push(cx.local(call.recv_ty));
+        }
+        let places = self.var_places(method.sig, call.args, &bound, cx, &mut back);
+        let r = cx.set(
+            call.ret,
+            Rvalue::Call {
+                func,
+                args: all,
+                site,
+                back: back.clone(),
+            },
+        );
+        let mut backs = back.into_iter();
+        if var_self && let Some(l) = backs.next() {
+            self.assign(cx, call.base, Operand::Local(l))?;
+        }
+        for (place, l) in places.into_iter().zip(backs) {
+            self.assign(cx, place, Operand::Local(l))?;
+        }
+        Ok(r)
+    }
+
+    /// The argument expressions passed to `sig`'s `var` parameters, in
+    /// parameter order, with a fresh local for each final value in `back`.
+    fn var_places(
+        &self,
+        sig: &FnSig,
+        args: &'a [Arg],
+        bound: &[Local],
+        cx: &mut Cx,
+        back: &mut Vec<Local>,
+    ) -> Vec<&'a Expr> {
+        let named: Vec<(&Ident, bool)> = sig
+            .params
+            .iter()
+            .filter_map(|p| match p {
+                Param::Named { name, mutable, .. } => Some((name, *mutable)),
+                _ => None,
+            })
+            .collect();
+        let mut by_slot: Vec<Option<&'a Expr>> = vec![None; named.len()];
+        let mut positional = 0..named.len();
+        for a in args {
+            let slot = match &a.label {
+                Some(l) => named.iter().position(|(n, _)| n.name == l.name),
+                None => positional.next(),
+            };
+            if let Some(slot) = slot {
+                by_slot[slot] = Some(&a.value);
+            }
+        }
+        let mut places = Vec::new();
+        for (slot, (_, mutable)) in named.iter().enumerate() {
+            if let (true, Some(place)) = (*mutable, by_slot[slot]) {
+                places.push(place);
+                back.push(cx.local(cx.locals[bound[slot]]));
+            }
+        }
+        places
+    }
+
+    /// A method call on an interface value: dispatched on the type of the
+    /// object, to the method of that type's `impl`.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch(
+        &mut self,
+        cx: &mut Cx,
+        e: &'a Expr,
+        base: &'a Expr,
+        name: &'a Ident,
+        args: &'a [Arg],
+        recv: Operand,
+        recv_ty: Ty,
+        owner: &DefId,
+    ) -> R<Operand> {
+        let m = cx.module;
+        let ret = self.ty_of(cx, e)?;
+        let values = self.args(cx, args)?;
+        let recv_local = cx.hold(recv_ty, recv);
+        let site = self.site(m, name.span);
+        let type_id = cx.set(Ty::Int, Rvalue::TypeId(Operand::Local(recv_local)));
+        let res = cx.local(ret);
+        let mut chain = vec![Stmt::Fail {
+            message: vec![
+                Part::Text(format!("no method `{}` on ", name.name)),
+                Part::Value(Operand::Local(recv_local), recv_ty),
+            ],
+            site: site.clone(),
+        }];
+        let impls: Vec<(DefId, usize, &'a ImplDecl)> = self
+            .env
+            .impls
+            .iter()
+            .filter(|i| i.iface.as_ref() == Some(owner))
+            .filter_map(|i| i.target.clone().map(|t| (t, i.module, i.decl)))
+            .collect();
+        for (target, module, decl) in impls.into_iter().rev() {
+            let Some(meth) = decl
+                .methods
+                .iter()
+                .find(|x| x.decl.sig.name.name == name.name)
+            else {
+                continue;
+            };
+            let method = MethodDecl {
+                module,
+                sig: &meth.decl.sig,
+                body: (!meth.external).then_some(&meth.decl.body),
+                generics: Vec::new(),
+            };
+            let Ty::Obj(t) =
+                self.ir_ty(m, e.span, &CheckedTy::Named(target.clone(), Vec::new()))?
+            else {
+                return Err(self.unsupported(m, e.span, "this interface"));
+            };
+            let (stmts, ()) = cx.nested(|cx| {
+                let is = cx.set(
+                    Ty::Bool,
+                    Rvalue::Binary {
+                        op: Op::Eq,
+                        ty: Ty::Int,
+                        lhs: type_id.clone(),
+                        rhs: Operand::Int(t as i128),
+                        site: site.clone(),
+                    },
+                );
+                let (then, ()) = cx.nested(|cx| {
+                    let call = MethodCall {
+                        e,
+                        base,
+                        args,
+                        owner: &target,
+                        recv: recv_local,
+                        recv_ty: Ty::Obj(t),
+                        ret,
+                    };
+                    let r = self.invoke_method(cx, &call, &method, values.clone(), Subst::new())?;
+                    cx.emit(Stmt::Set(res, Rvalue::Use(r)));
+                    Ok(())
+                })?;
+                cx.emit(Stmt::If {
+                    cond: is,
+                    then,
+                    els: std::mem::take(&mut chain),
+                });
+                Ok(())
+            })?;
+            chain = stmts;
+        }
+        for s in chain {
+            cx.emit(s);
+        }
+        Ok(Operand::Local(res))
+    }
+
+    /// `value.f(args)` where `f` is a record field holding a function.
+    fn field_call(
+        &mut self,
+        cx: &mut Cx,
+        e: &'a Expr,
+        name: &'a Ident,
+        args: &'a [Arg],
+        recv: Operand,
+        recv_ty: Ty,
+    ) -> R<Operand> {
+        let m = cx.module;
+        let index = match recv_ty {
+            Ty::Obj(t) => self.field_index(t, &name.name).map(|i| (t, i)),
+            _ => None,
+        };
+        let Some((t, i)) = index else {
+            return Err(self.unsupported(m, name.span, "this method"));
+        };
+        let f = cx.set(
+            self.field_ty(t, 0, i),
+            Rvalue::Field {
+                obj: recv,
+                ty: t,
+                variant: 0,
+                index: i,
+            },
+        );
+        let ret = self.ty_of(cx, e)?;
+        let values = self.args(cx, args)?;
+        let site = self.site(m, e.span);
+        let args = values.into_iter().map(|(_, v, _)| v).collect();
+        self.call_closure(cx, f, args, ret, site)
     }
 
     /// The standard library's `extern` methods, once their checks have run.
@@ -2076,6 +2668,48 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (checked::LIST, "len") => rt(RtOp::ListLen, args),
             (checked::LIST, "at") => rt(RtOp::ListAt, args),
             (checked::LIST, "push") => rt(RtOp::ListPush, args),
+            (MAP, "get") => rt(RtOp::MapGet(obj(ret)), args),
+            (MAP, "insert") => rt(RtOp::MapInsert, args),
+            (checked::LIST, "first") => return self.first(cx, e, recv, recv_ty, ret),
+            (checked::LIST, "map") => {
+                let site = self.site(m, e.span);
+                let out = cx.local(ret);
+                cx.emit(Stmt::Set(
+                    out,
+                    Rvalue::Runtime {
+                        op: RtOp::ListNew(obj(ret)),
+                        args: Vec::new(),
+                    },
+                ));
+                let item_ty = self.list_item(recv_ty).unwrap_or(Ty::Unit);
+                let out_item = self.list_item(ret).unwrap_or(Ty::Unit);
+                let g = args[1].clone();
+                self.each(cx, recv, item_ty, &site.clone(), |this, cx, x| {
+                    let y = this.call_closure(cx, g.clone(), vec![x], out_item, site.clone())?;
+                    cx.emit(Stmt::Set(
+                        out,
+                        Rvalue::Runtime {
+                            op: RtOp::ListPush,
+                            args: vec![Operand::Local(out), y],
+                        },
+                    ));
+                    Ok(())
+                })?;
+                return Ok(Operand::Local(out));
+            }
+            (checked::LIST, "fold") => {
+                let site = self.site(m, e.span);
+                let acc = cx.hold(ret, args[1].clone());
+                let item_ty = self.list_item(recv_ty).unwrap_or(Ty::Unit);
+                let g = args[2].clone();
+                self.each(cx, recv, item_ty, &site.clone(), |this, cx, x| {
+                    let args = vec![Operand::Local(acc), x];
+                    let next = this.call_closure(cx, g.clone(), args, ret, site.clone())?;
+                    cx.emit(Stmt::Set(acc, Rvalue::Use(next)));
+                    Ok(())
+                })?;
+                return Ok(Operand::Local(acc));
+            }
             (checked::OPTION | checked::RESULT, "is_some" | "is_ok" | "is_none" | "is_err") => {
                 let tag = cx.set(Ty::Int, Rvalue::Tag(recv));
                 let site = self.site(m, e.span);
@@ -2131,27 +2765,199 @@ impl<'e, 'a> Lowering<'e, 'a> {
         Ok(cx.set(ret, rv))
     }
 
+    /// `list.first()`: `Some` of the first item, or `None`.
+    fn first(&mut self, cx: &mut Cx, e: &Expr, list: Operand, list_ty: Ty, ret: Ty) -> R<Operand> {
+        let Ty::Obj(opt) = ret else {
+            return Err(self.unsupported(cx.module, e.span, "`first` here"));
+        };
+        let site = self.site(cx.module, e.span);
+        let item_ty = self.list_item(list_ty).unwrap_or(Ty::Unit);
+        let res = cx.local(ret);
+        let n = cx.set(
+            Ty::Int,
+            Rvalue::Runtime {
+                op: RtOp::ListLen,
+                args: vec![list.clone()],
+            },
+        );
+        let any = cx.set(
+            Ty::Bool,
+            Rvalue::Binary {
+                op: Op::Gt,
+                ty: Ty::Int,
+                lhs: n,
+                rhs: Operand::Int(0),
+                site,
+            },
+        );
+        let (then, ()) = cx.nested(|cx| {
+            let x = cx.set(
+                item_ty,
+                Rvalue::Runtime {
+                    op: RtOp::ListAt,
+                    args: vec![list, Operand::Int(0)],
+                },
+            );
+            cx.emit(Stmt::Set(
+                res,
+                Rvalue::New {
+                    ty: opt,
+                    variant: 0,
+                    fields: vec![x],
+                },
+            ));
+            Ok(())
+        })?;
+        let els = vec![Stmt::Set(
+            res,
+            Rvalue::New {
+                ty: opt,
+                variant: 1,
+                fields: Vec::new(),
+            },
+        )];
+        cx.emit(Stmt::If {
+            cond: any,
+            then,
+            els,
+        });
+        Ok(Operand::Local(res))
+    }
+
+    /// The refinement predicates `sorted` and `nonempty`, inline.
+    fn predicate(&mut self, cx: &mut Cx, def: &DefId, list: Operand, span: Span) -> R<Operand> {
+        let site = self.site(cx.module, span);
+        let n = cx.set(
+            Ty::Int,
+            Rvalue::Runtime {
+                op: RtOp::ListLen,
+                args: vec![list.clone()],
+            },
+        );
+        if def.0 == NONEMPTY {
+            return Ok(cx.set(
+                Ty::Bool,
+                Rvalue::Binary {
+                    op: Op::Gt,
+                    ty: Ty::Int,
+                    lhs: n,
+                    rhs: Operand::Int(0),
+                    site,
+                },
+            ));
+        }
+        let res = cx.hold(Ty::Bool, Operand::Bool(true));
+        let i = cx.hold(Ty::Int, Operand::Int(1));
+        let at = |k: Operand| Rvalue::Runtime {
+            op: RtOp::ListAt,
+            args: vec![list.clone(), k],
+        };
+        let (body, ()) = cx.nested(|cx| {
+            let more = cx.set(
+                Ty::Bool,
+                Rvalue::Binary {
+                    op: Op::Lt,
+                    ty: Ty::Int,
+                    lhs: Operand::Local(i),
+                    rhs: n.clone(),
+                    site: site.clone(),
+                },
+            );
+            cx.emit(Stmt::If {
+                cond: more,
+                then: Vec::new(),
+                els: vec![Stmt::Break],
+            });
+            let before = cx.set(
+                Ty::Int,
+                Rvalue::Binary {
+                    op: Op::Sub,
+                    ty: Ty::Int,
+                    lhs: Operand::Local(i),
+                    rhs: Operand::Int(1),
+                    site: site.clone(),
+                },
+            );
+            let a = cx.set(Ty::Int, at(before));
+            let b = cx.set(Ty::Int, at(Operand::Local(i)));
+            let le = cx.set(
+                Ty::Bool,
+                Rvalue::Binary {
+                    op: Op::Le,
+                    ty: Ty::Int,
+                    lhs: a,
+                    rhs: b,
+                    site: site.clone(),
+                },
+            );
+            cx.emit(Stmt::If {
+                cond: le,
+                then: Vec::new(),
+                els: vec![
+                    Stmt::Set(res, Rvalue::Use(Operand::Bool(false))),
+                    Stmt::Break,
+                ],
+            });
+            Ok(())
+        })?;
+        let step = vec![Stmt::Set(
+            i,
+            Rvalue::Binary {
+                op: Op::Add,
+                ty: Ty::Int,
+                lhs: Operand::Local(i),
+                rhs: Operand::Int(1),
+                site,
+            },
+        )];
+        cx.emit(Stmt::Loop { body, step });
+        Ok(Operand::Local(res))
+    }
+
     /// Calls `def` with evaluated arguments: checks the parameters'
     /// refinements and the preconditions here, blaming the call at `span`.
     fn call_fn(
         &mut self,
         cx: &mut Cx,
         def: &DefId,
-        values: Vec<(Option<String>, Operand, Ty)>,
+        (values, arg_exprs): (Vec<ArgValue>, &'a [Arg]),
         span: Span,
         ret: Ty,
+        subst: Subst,
     ) -> R<Operand> {
         let m = cx.module;
         let Some(Item::Fn { module: cm, sig }) = self.env.items.get(def) else {
             return Err(self.unsupported(m, span, "a call of something other than a function"));
         };
         let (cm, sig) = (*cm, *sig);
-        let func = self.function(def, Some((m, span)))?;
+        if [SORTED, NONEMPTY].contains(&def.0.as_str()) {
+            let bound = self.checks(cx, cm, sig, None, values, span, subst)?;
+            let list = bound
+                .first()
+                .map(|l| Operand::Local(*l))
+                .ok_or_else(|| self.unsupported(m, span, "a predicate without its list"))?;
+            return self.predicate(cx, def, list, span);
+        }
+        let func = self.function(def, Some((m, span)), &subst)?;
         cx.callees.insert(func);
-        let bound = self.checks(cx, cm, sig, None, values, span, HashMap::new())?;
+        let bound = self.checks(cx, cm, sig, None, values, span, subst)?;
         let site = self.site(m, span);
+        let mut back = Vec::new();
+        let places = self.var_places(sig, arg_exprs, &bound, cx, &mut back);
         let args = bound.into_iter().map(Operand::Local).collect();
-        Ok(cx.set(ret, Rvalue::Call { func, args, site }))
+        let r = cx.set(
+            ret,
+            Rvalue::Call {
+                func,
+                args,
+                site,
+                back: back.clone(),
+            },
+        );
+        for (place, l) in places.into_iter().zip(back) {
+            self.assign(cx, place, Operand::Local(l))?;
+        }
+        Ok(r)
     }
 
     /// Binds a call's arguments to the callee's parameters, then checks the
@@ -2253,7 +3059,9 @@ impl<'e, 'a> Lowering<'e, 'a> {
 fn renumber(stmts: &mut [Stmt], index: &HashMap<usize, usize>) {
     for s in stmts {
         match s {
-            Stmt::Set(_, Rvalue::Call { func, .. }) => *func = index[func],
+            Stmt::Set(_, Rvalue::Call { func, .. } | Rvalue::Closure { func, .. }) => {
+                *func = index[func];
+            }
             Stmt::If { then, els, .. } => {
                 renumber(then, index);
                 renumber(els, index);

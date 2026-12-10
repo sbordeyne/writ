@@ -57,6 +57,10 @@ const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_list_len", &['p'], &['i']),
     ("writ_list_at", &['p', 'i'], &['i']),
     ("writ_list_push", &['p', 'i'], &['p']),
+    ("writ_list_push_owned", &['p', 'i'], &['p']),
+    ("writ_map_new", &['p'], &['p']),
+    ("writ_map_get", &['p', 'i', 'p', 'p'], &['p']),
+    ("writ_map_insert", &['p', 'i', 'i'], &['p']),
     ("writ_console_print", &['p'], &[]),
     ("writ_console_write", &['p'], &[]),
     ("writ_console_error", &['p'], &[]),
@@ -223,6 +227,9 @@ impl Backend<'_> {
             sig.params.push(AbiParam::new(self.clif_ty(f.locals[*p])));
         }
         sig.returns.push(AbiParam::new(self.clif_ty(f.ret)));
+        for o in &f.outs {
+            sig.returns.push(AbiParam::new(self.clif_ty(f.locals[*o])));
+        }
         sig
     }
 
@@ -337,6 +344,30 @@ impl Backend<'_> {
                 0,
             ),
             ObjType::Cap { id } => (0, id.clone(), Vec::new(), Vec::new(), false, 0),
+            ObjType::Fn { .. } => (
+                4,
+                "<function>".to_string(),
+                Vec::new(),
+                Vec::new(),
+                false,
+                0,
+            ),
+            ObjType::Iface { id } => (0, id.clone(), Vec::new(), Vec::new(), false, 0),
+            ObjType::Map { key, value } => (
+                5,
+                "Map".to_string(),
+                vec![kind(*key), kind(*value)],
+                Vec::new(),
+                false,
+                0,
+            ),
+            ObjType::Closure { captures } => {
+                let mut kinds = vec![b'u'];
+                kinds.extend(captures.iter().map(|t| kind(*t)));
+                let names = vec![0; kinds.len()];
+                let n = kinds.len();
+                (4, "<function>".to_string(), kinds, names, false, n)
+            }
         };
         let name_id = self.bytes(name.as_bytes())?;
         let kinds_id = self.bytes(&kinds)?;
@@ -351,6 +382,7 @@ impl Backend<'_> {
             0,
             0,
             i64::from(positional),
+            ty as i64,
         ];
         for word in words {
             contents.extend(word.to_le_bytes());
@@ -432,13 +464,16 @@ impl Backend<'_> {
         g.b.switch_to_block(epilogue);
         g.stmts(&f.post)?;
         for (l, t) in f.locals.iter().enumerate() {
-            if l != f.result {
+            if l != f.result && !f.outs.contains(&l) {
                 let v = g.b.use_var(g.vars[l]);
                 g.release(v, *t);
             }
         }
-        let r = g.b.use_var(g.vars[f.result]);
-        g.b.ins().return_(&[r]);
+        let mut results = vec![g.b.use_var(g.vars[f.result])];
+        for o in &f.outs {
+            results.push(g.b.use_var(g.vars[*o]));
+        }
+        g.b.ins().return_(&results);
         g.b.seal_all_blocks();
         let config = g.backend.module.target_config();
         g.b.finalize(config);
@@ -672,6 +707,21 @@ impl Gen<'_, '_, '_> {
 
     fn stmt(&mut self, s: &Stmt) -> Result<(), String> {
         match s {
+            Stmt::Set(
+                l,
+                Rvalue::Runtime {
+                    op: RtOp::ListPush,
+                    args,
+                },
+            ) if args.first() == Some(&Operand::Local(*l)) => {
+                // `l = l.push(x)`: the list is consumed, so it can grow in place.
+                let list = self.b.use_var(self.vars[*l]);
+                let item_ty = self.operand_ty(&args[1]);
+                let item = self.operand(&args[1])?;
+                let bits = self.slot_of(item, item_ty);
+                let v = self.call1("writ_list_push_owned", &[list, bits])?;
+                self.b.def_var(self.vars[*l], v);
+            }
             Stmt::Set(l, rv) => {
                 let v = self.rvalue(rv, self.var_tys[*l])?;
                 self.assign(*l, v);
@@ -823,7 +873,12 @@ impl Gen<'_, '_, '_> {
                 let (x, y) = (self.operand(lhs)?, self.operand(rhs)?);
                 self.binary(*op, *ty, x, y, site)?
             }
-            Rvalue::Call { func, args, site } => self.user_call(*func, args, site)?,
+            Rvalue::Call {
+                func,
+                args,
+                site,
+                back,
+            } => self.user_call(*func, args, site, back)?,
             Rvalue::New {
                 ty,
                 variant,
@@ -841,10 +896,9 @@ impl Gen<'_, '_, '_> {
                     .b
                     .ins()
                     .load(types::I64, MemFlagsData::trusted(), o, offset);
-                let field_ty = match &self.backend.program.types[*ty] {
-                    ObjType::Data { variants, .. } => variants[*variant].fields[*index].1,
-                    _ => return Err("a field of something other than a record".into()),
-                };
+                let field_ty = self.backend.program.types[*ty]
+                    .field(*variant, *index)
+                    .ok_or("a field of something other than a record")?;
                 self.retain(bits, field_ty);
                 self.value_of_slot(bits, field_ty)
             }
@@ -858,7 +912,74 @@ impl Gen<'_, '_, '_> {
                     .load(types::I64, MemFlagsData::trusted(), desc, 8);
                 self.b.ins().ishl_imm_u(tag, 1)
             }
+            Rvalue::TypeId(o) => {
+                let o = self.operand(o)?;
+                let ptr = self.backend.ptr;
+                let desc = self.b.ins().load(ptr, MemFlagsData::trusted(), o, 8);
+                let ty = self
+                    .b
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), desc, 64);
+                self.b.ins().ishl_imm_u(ty, 1)
+            }
             Rvalue::Runtime { op, args } => self.runtime(*op, args, want)?,
+            Rvalue::Closure { ty, func, captures } => {
+                let desc_id = self.backend.desc(*ty, 0)?;
+                let desc = self.data_addr(desc_id);
+                let n = self.b.ins().iconst(types::I64, 1 + captures.len() as i64);
+                let o = self.call1("writ_alloc", &[desc, n])?;
+                let callee = self.func_ref(self.backend.funcs[*func]);
+                let code = self.b.ins().func_addr(self.backend.ptr, callee);
+                let flags = MemFlagsData::trusted();
+                self.b.ins().store(flags, code, o, HEADER);
+                for (i, c) in captures.iter().enumerate() {
+                    let cty = self.operand_ty(c);
+                    let v = self.owned(c)?;
+                    let bits = self.slot_of(v, cty);
+                    self.b
+                        .ins()
+                        .store(flags, bits, o, HEADER + 8 * (i as i32 + 1));
+                }
+                o
+            }
+            Rvalue::CallClosure {
+                closure,
+                fn_ty,
+                args,
+                site,
+            } => self.closure_call(closure, *fn_ty, args, site)?,
+        })
+    }
+
+    /// Calls a closure's code with the closure itself, then the arguments.
+    fn closure_call(
+        &mut self,
+        closure: &Operand,
+        fn_ty: usize,
+        args: &[Operand],
+        site: &Site,
+    ) -> Result<Value, String> {
+        let ObjType::Fn { params, ret } = &self.backend.program.types[fn_ty] else {
+            return Err("a call of something other than a function".into());
+        };
+        let mut sig = self.backend.module.make_signature();
+        sig.params.push(AbiParam::new(self.backend.ptr));
+        for p in params {
+            sig.params.push(AbiParam::new(self.backend.clif_ty(*p)));
+        }
+        sig.returns.push(AbiParam::new(self.backend.clif_ty(*ret)));
+        let mut values = vec![self.owned(closure)?];
+        for a in args {
+            values.push(self.owned(a)?);
+        }
+        let code = self
+            .b
+            .ins()
+            .load(self.backend.ptr, MemFlagsData::trusted(), values[0], HEADER);
+        let sig_ref = self.b.import_signature(sig);
+        self.nested_call(site, |g| {
+            let call = g.b.ins().call_indirect(sig_ref, code, &values);
+            g.b.inst_results(call)[0]
         })
     }
 
@@ -892,11 +1013,36 @@ impl Gen<'_, '_, '_> {
         })
     }
 
-    fn user_call(&mut self, func: usize, args: &[Operand], site: &Site) -> Result<Value, String> {
+    fn user_call(
+        &mut self,
+        func: usize,
+        args: &[Operand],
+        site: &Site,
+        back: &[usize],
+    ) -> Result<Value, String> {
         let mut values = Vec::new();
         for a in args {
             values.push(self.owned(a)?);
         }
+        let callee = self.func_ref(self.backend.funcs[func]);
+        let mut outs = Vec::new();
+        let r = self.nested_call(site, |g| {
+            let call = g.b.ins().call(callee, &values);
+            outs = g.b.inst_results(call)[1..].to_vec();
+            g.b.inst_results(call)[0]
+        })?;
+        for (l, v) in back.iter().zip(outs) {
+            self.assign(*l, v);
+        }
+        Ok(r)
+    }
+
+    /// Makes a call one level deeper, failing at `site` past `MAX_DEPTH`.
+    fn nested_call(
+        &mut self,
+        site: &Site,
+        call: impl FnOnce(&mut Self) -> Value,
+    ) -> Result<Value, String> {
         let depth = self.backend.runtime.depth;
         let addr = self.data_addr(depth);
         let flags = MemFlagsData::trusted();
@@ -908,9 +1054,7 @@ impl Gen<'_, '_, '_> {
             .icmp_imm_s(IntCC::SignedGreaterThan, deeper, MAX_DEPTH);
         self.fail_if(too_deep, "recursion too deep", site)?;
         self.b.ins().store(flags, deeper, addr, 0);
-        let callee = self.func_ref(self.backend.funcs[func]);
-        let call = self.b.ins().call(callee, &values);
-        let r = self.b.inst_results(call)[0];
+        let r = call(self);
         self.b.ins().store(flags, before, addr, 0);
         Ok(r)
     }
@@ -978,6 +1122,22 @@ impl Gen<'_, '_, '_> {
                 let desc = self.data_addr(desc_id);
                 let cap = self.b.ins().iconst(types::I64, 4);
                 self.call1("writ_list_new", &[desc, cap])?
+            }
+            RtOp::MapNew(ty) => {
+                let desc_id = self.backend.desc(ty, 0)?;
+                let desc = self.data_addr(desc_id);
+                self.call1("writ_map_new", &[desc])?
+            }
+            RtOp::MapGet(opt) => {
+                let key_ty = self.operand_ty(&args[1]);
+                let key = self.slot_of(values[1], key_ty);
+                let (some, none) = self.option_parts(opt)?;
+                self.call1("writ_map_get", &[values[0], key, some, none])?
+            }
+            RtOp::MapInsert => {
+                let key = self.slot_of(values[1], self.operand_ty(&args[1]));
+                let value = self.slot_of(values[2], self.operand_ty(&args[2]));
+                self.call1("writ_map_insert", &[values[0], key, value])?
             }
             RtOp::ConsolePrint | RtOp::ConsoleWrite | RtOp::ConsoleError => {
                 let name = match op {

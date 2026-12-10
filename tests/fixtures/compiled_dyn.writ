@@ -1,0 +1,192 @@
+use std.collections.Map
+
+pub record Tally
+    intent "A count and a label."
+    count: Int where >= 0
+    label: String
+end Tally
+
+impl Tally
+    pub fn bump(var self, by: Int where > 0)
+        ensures self.count == old(self.count) + by
+        intent "Adds to the count."
+    do
+        self.count = self.count + by
+    end bump
+
+    pub fn bad_bump(var self)
+        ensures self.count == old(self.count) + 1
+        intent "Promises one more, adds two."
+    do
+        self.count = self.count + 2
+    end bad_bump
+end impl
+
+pub interface Shape
+    intent "Something with an area."
+
+    fn area(self) -> Int
+        intent "Its area."
+
+    fn grow(var self, by: Int)
+        intent "Makes it bigger."
+end Shape
+
+pub record Square
+    intent "A square."
+    side: Int
+end Square
+
+pub enum Blob
+    intent "A shapeless shape."
+    Dot
+    Puddle { size: Int }
+end Blob
+
+impl Shape for Square
+    fn area(self) -> Int
+    do
+        self.side * self.side
+    end area
+
+    fn grow(var self, by: Int)
+    do
+        self.side = self.side + by
+    end grow
+end impl
+
+impl Shape for Blob
+    fn area(self) -> Int
+    do
+        match self
+        case Dot then
+            0
+        case Puddle { size } then
+            size
+        end match
+    end area
+
+    fn grow(var self, by: Int)
+        requires by < 100
+    do
+        self = match self
+        case Dot then
+            Puddle { size: by }
+        case Puddle { size } then
+            Puddle { size: size + by }
+        end match
+    end grow
+end impl
+
+pub fn swap(var a: String, var b: String)
+    intent "Exchanges a and b."
+do
+    let t = a
+    a = b
+    b = t
+end swap
+
+pub fn drain(var n: Int where >= 0, var log: List<Int>) -> Int
+    intent "Counts n down to zero, logging each step; returns the steps."
+do
+    var steps = 0
+    while n > 0
+        invariant steps >= 0
+    do
+        log = log.push(n)
+        n = n - 1
+        steps = steps + 1
+    end while
+    steps
+end drain
+
+pub fn total_area(shapes: List<Shape>) -> Int
+    intent "The sum of the areas."
+do
+    shapes.fold(start: 0, combine: fn(acc, s) do acc + s.area() end fn)
+end total_area
+
+pub fn grow_all(var shape: Shape, times: Int)
+    intent "Grows a shape by one, times times."
+do
+    for _ in 0..times do
+        shape.grow(1)
+    end for
+end grow_all
+
+pub fn word_counts(words: List<String>) -> Map<String, Int>
+    intent "How often each word appears."
+do
+    var counts: Map<String, Int> = Map.empty()
+    for w in words do
+        let before = match counts.get(w)
+        case Some(n) then
+            n
+        case None then
+            0
+        end match
+        counts = counts.insert(key: w, value: before + 1)
+    end for
+    counts
+end word_counts
+
+test "var parameters" do
+    var x = "left"
+    var y = "right"
+    swap(a: x, b: y)
+    assert x == "right" and y == "left"
+    var n = 3
+    var log: List<Int> = List.empty()
+    assert drain(n: n, log: log) == 3
+    assert n == 0
+    assert log == [3, 2, 1]
+    var t = Tally { count: 1, label: "t" }
+    t.bump(4)
+    t.bump(by: 1)
+    assert t == Tally { count: 6, label: "t" }
+end test
+
+test "interfaces" do
+    var s: Shape = Square { side: 3 }
+    assert s.area() == 9
+    s.grow(2)
+    assert s.area() == 25
+    var b: Shape = Dot
+    b.grow(4)
+    b.grow(1)
+    assert b.area() == 5
+    assert f"{b}" == "Puddle { size: 5 }"
+    let shapes: List<Shape> = [s, b, Square { side: 1 }]
+    assert total_area(shapes) == 31
+    grow_all(shape: b, times: 3)
+    assert b.area() == 8
+    assert b == Puddle { size: 8 }
+end test
+
+test "maps" do
+    let counts = word_counts(["a", "b", "a", "c", "a"])
+    assert counts.get("a") == Some(3)
+    assert counts.get("z") == None
+    assert f"{counts}" == "Map(3 entries)"
+    let other = Map.empty().insert(key: "c", value: 1).insert(key: "a", value: 3).insert(key: "b", value: 1)
+    assert counts == other
+    assert counts != other.insert(key: "b", value: 2)
+    let big = Map.empty().insert(key: 100_000_000_000_000_000_000, value: [1, 2])
+    assert big.get(100_000_000_000_000_000_000) == Some([1, 2])
+end test
+
+test "a var self method breaks its promise" do
+    var t = Tally { count: 0, label: "t" }
+    t.bad_bump()
+end test
+
+test "an impl precondition through an interface" do
+    var b: Shape = Dot
+    b.grow(500)
+end test
+
+test "a var parameter breaks a refinement" do
+    var n = -1
+    var log: List<Int> = List.empty()
+    assert drain(n: n, log: log) == 0
+end test
