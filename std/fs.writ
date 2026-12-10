@@ -1,0 +1,50 @@
+pub extern type Fs
+    intent "Capability to read and write files."
+
+pub extern type Fs.Read
+    intent "Capability to read files."
+
+pub enum Fs.Error
+    intent "Why a file operation failed."
+    NotFound { path: String }
+    PermissionDenied { path: String }
+    NotText { path: String }
+    Io { message: String }
+end Error
+
+impl Capability for Fs
+end impl
+
+impl Capability for Fs.Read
+end impl
+
+impl Fs
+    pub extern fn read(self, path: String) -> Result<String, Fs.Error>
+        intent "The whole text of a file."
+
+    pub extern fn write(self, path: String, text: String) -> Result<Unit, Fs.Error>
+        intent "Replace the whole text of a file, creating it and its directories if needed."
+
+    pub extern fn list(self, dir: String) -> Result<List<String>, Fs.Error>
+        intent "The names in a directory, sorted."
+
+    pub extern fn remove(self, path: String) -> Result<Unit, Fs.Error>
+        intent "Delete a file."
+
+    pub extern fn read_only(self) -> Fs.Read
+        intent "The same files, for reading only: give a callee no more than it needs."
+
+    pub extern fn within(self, dir: String) -> Fs
+        intent "Only the files under dir; paths are relative to it and cannot leave it."
+end impl
+
+impl Fs.Read
+    pub extern fn read(self, path: String) -> Result<String, Fs.Error>
+        intent "The whole text of a file."
+
+    pub extern fn list(self, dir: String) -> Result<List<String>, Fs.Error>
+        intent "The names in a directory, sorted."
+
+    pub extern fn within(self, dir: String) -> Fs.Read
+        intent "Only the files under dir; paths are relative to it and cannot leave it."
+end impl

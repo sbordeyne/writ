@@ -90,7 +90,8 @@ main.writ:12:9 ?todo: Int  (in scope: total, count)
 ## Capabilities (M3)
 
 A capability is a type that implements the marker interface `Capability`: `Console` (`std.console`), `Env`
-(`std.env`), `Db.Read`, `Db.Write` (`std.db`), `Net`, `Clock`, `Fs` and `Random` (`std.sys`). No Writ code can construct one, so a function can only use an
+(`std.env`), `Db.Read`, `Db.Write` (`std.db`), `Fs` (`std.fs`), `Net` (`std.net`), `Clock` (`std.time`) and `Random`
+(`std.random`). No Writ code can construct one, so a function can only use an
 effect it receives as a parameter: its signature lists every effect it can have.
 
 | Code | Severity | Rule | Fix provided |

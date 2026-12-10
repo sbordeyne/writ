@@ -1,0 +1,10 @@
+pub extern type Clock
+    intent "Capability to read the current time."
+
+impl Capability for Clock
+end impl
+
+impl Clock
+    pub extern fn now(self) -> Int
+        intent "Milliseconds since 1970-01-01 UTC. Test fakes start at a fixed instant and advance 1 ms per reading."
+end impl

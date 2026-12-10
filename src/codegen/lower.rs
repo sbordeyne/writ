@@ -39,8 +39,8 @@ pub(crate) enum EntryPoint<'a> {
 
 const CONSOLE: &str = "std.console::Console";
 const ENV: &str = "std.env::Env";
-const CLOCK: &str = "std.sys::Clock";
-const RANDOM: &str = "std.sys::Random";
+const CLOCK: &str = "std.time::Clock";
+const RANDOM: &str = "std.random::Random";
 const ENV_EXIT: &str = "std.env::Env::Exit";
 const CAPABILITY: &str = "std.prelude::Capability";
 

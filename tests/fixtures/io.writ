@@ -1,6 +1,6 @@
 use std.db.Db
-use std.sys.Fs
-use std.sys.Net
+use std.fs.Fs
+use std.net.Net
 
 record Order
     id: Int where > 0

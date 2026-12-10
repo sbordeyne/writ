@@ -1,0 +1,29 @@
+pub extern type Net
+    intent "Capability to use the network."
+
+pub record Net.Response
+    intent "An HTTP response."
+    status: Int where 100..600
+    body: String
+end Response
+
+pub enum Net.Error
+    intent "Why a request failed."
+    Timeout
+    Unreachable { message: String }
+    InvalidUrl { url: String }
+end Error
+
+impl Capability for Net
+end impl
+
+impl Net
+    pub extern fn get(self, url: String, timeout_ms: Int where > 0) -> Result<Net.Response, Net.Error>
+        intent "Send an HTTP GET request and wait at most timeout_ms for the response."
+
+    pub extern fn post(self, url: String, body: String, timeout_ms: Int where > 0) -> Result<Net.Response, Net.Error>
+        intent "Send an HTTP POST request and wait at most timeout_ms for the response."
+
+    pub extern fn stub(self, url: String, response: Net.Response)
+        intent "Tests only: answer requests to url with response. Unstubbed URLs are unreachable."
+end impl

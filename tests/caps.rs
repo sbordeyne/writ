@@ -11,7 +11,7 @@ fn codes(src: &str) -> Vec<&'static str> {
         .collect()
 }
 
-const IMPORTS: &str = "use std.db.Db\nuse std.sys.Clock\n\n";
+const IMPORTS: &str = "use std.db.Db\nuse std.time.Clock\n\n";
 
 #[test]
 fn capabilities_cannot_be_stored() {
@@ -114,7 +114,7 @@ fn tests_and_main_take_only_capabilities() {
         vec!["W0200", "W0400"]
     );
 
-    let main_ok = "use std.sys.Clock\n\npub fn main(clock: Clock) -> Result<Unit, String>\n    intent \"Entry point.\"\ndo\n    let c = clock\n    Ok(Unit)\nend main\n";
+    let main_ok = "use std.time.Clock\n\npub fn main(clock: Clock) -> Result<Unit, String>\n    intent \"Entry point.\"\ndo\n    let c = clock\n    Ok(Unit)\nend main\n";
     assert!(
         check_source("main", main_ok).is_ok(),
         "{:?}",
@@ -143,6 +143,37 @@ fn caps_show_where_each_capability_goes() {
 
 #[test]
 fn stubs_are_only_for_tests_and_capabilities_can_be_returned() {
-    let src = "use std.sys.Fs\nuse std.sys.Net\n\nfn fake(net: Net) -> Unit\ndo\n    net.stub(url: \"u\", response: Net.Response { status: 200, body: \"\" })\nend fake\n\nfn data(fs: Fs) -> Fs\ndo\n    fs.within(\"data\")\nend data\n\ntest \"t\"(net: Net) do\n    net.stub(url: \"u\", response: Net.Response { status: 200, body: \"\" })\nend test\n";
+    let src = "use std.fs.Fs\nuse std.net.Net\n\nfn fake(net: Net) -> Unit\ndo\n    net.stub(url: \"u\", response: Net.Response { status: 200, body: \"\" })\nend fake\n\nfn data(fs: Fs) -> Fs\ndo\n    fs.within(\"data\")\nend data\n\ntest \"t\"(net: Net) do\n    net.stub(url: \"u\", response: Net.Response { status: 200, body: \"\" })\nend test\n";
     assert_eq!(codes(src), vec!["E0404"]);
+}
+
+#[test]
+fn old_std_sys_imports_are_fixed_to_their_new_modules() {
+    let src = "use std.sys.Fs\nuse std.sys.Random\n\nfn f(fs: Fs, random: Random) -> Int\ndo\n    let files = fs\n    random.int(low: 1, high: 3)\nend f\n";
+    let report = check_source("main", src);
+    let messages: Vec<&str> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E0200")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        vec![
+            "`std.sys.Fs` moved to `std.fs.Fs`",
+            "`std.sys.Random` moved to `std.random.Random`"
+        ]
+    );
+    let fixed = writ::apply_fixes(src, &report.diagnostics);
+    assert!(
+        fixed.starts_with("use std.fs.Fs\nuse std.random.Random\n"),
+        "{fixed}"
+    );
+    let codes: Vec<_> = check_source("main", &fixed)
+        .diagnostics
+        .iter()
+        .map(|d| d.code)
+        .filter(|c| c.starts_with('E'))
+        .collect();
+    assert!(codes.is_empty(), "{codes:?}");
 }

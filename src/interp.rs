@@ -14,13 +14,13 @@ use crate::types::ty::{self, Ty};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-const NET: &str = "std.sys::Net";
-const CLOCK: &str = "std.sys::Clock";
-const RANDOM: &str = "std.sys::Random";
-const FS: &str = "std.sys::Fs";
-const FS_READ: &str = "std.sys::Fs::Read";
-const FS_ERROR: &str = "std.sys::Fs::Error";
-const NET_ERROR: &str = "std.sys::Net::Error";
+const NET: &str = "std.net::Net";
+const CLOCK: &str = "std.time::Clock";
+const RANDOM: &str = "std.random::Random";
+const FS: &str = "std.fs::Fs";
+const FS_READ: &str = "std.fs::Fs::Read";
+const FS_ERROR: &str = "std.fs::Fs::Error";
+const NET_ERROR: &str = "std.net::Net::Error";
 const DB_READ: &str = "std.db::Db::Read";
 const DB_WRITE: &str = "std.db::Db::Write";
 const DB_TABLE: &str = "std.db::Db::Table";
@@ -92,7 +92,7 @@ enum Value<'a> {
     Closure(Rc<Closure<'a>>),
     FnItem(DefId),
     Ctor(DefId),
-    /// A capability fake: the DefId of its type (`std.sys::Clock`), and the
+    /// A capability fake: the DefId of its type (`std.time::Clock`), and the
     /// directory it is limited to (`Fs.within`), empty for the whole fake.
     Cap(Rc<str>, Rc<str>),
 }

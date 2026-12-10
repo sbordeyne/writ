@@ -19,7 +19,7 @@ fn changes(old: &str, new: &str) -> Vec<Change> {
     diff(&reports(old), &reports(new))
 }
 
-const BASE: &str = "use std.sys.Clock\n\nfn clamp(x: Int, hi: Int where >= 0) -> Int where >= 0\n    requires hi < 100\n    intent \"Bound x.\"\ndo\n    let y = if x < 0 then 0 else x end if\n    if y > hi then hi else y end if\nend clamp\n\nrecord Point\n    x: Int\n    invariant self.x >= 0\nend Point\n";
+const BASE: &str = "use std.time.Clock\n\nfn clamp(x: Int, hi: Int where >= 0) -> Int where >= 0\n    requires hi < 100\n    intent \"Bound x.\"\ndo\n    let y = if x < 0 then 0 else x end if\n    if y > hi then hi else y end if\nend clamp\n\nrecord Point\n    x: Int\n    invariant self.x >= 0\nend Point\n";
 
 #[test]
 fn hashes_ignore_layout_and_local_names() {

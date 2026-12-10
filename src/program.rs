@@ -17,6 +17,11 @@ const STD: &[(&str, &str)] = &[
     ("std.env", include_str!("../std/env.writ")),
     ("std.db", include_str!("../std/db.writ")),
     ("std.money", include_str!("../std/money.writ")),
+    ("std.fs", include_str!("../std/fs.writ")),
+    ("std.net", include_str!("../std/net.writ")),
+    ("std.random", include_str!("../std/random.writ")),
+    ("std.time", include_str!("../std/time.writ")),
+    // Empty since its capabilities moved; `use std.sys.X` gets a fix (Q31).
     ("std.sys", include_str!("../std/sys.writ")),
 ];
 

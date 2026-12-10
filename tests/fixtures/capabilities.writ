@@ -1,4 +1,4 @@
-use std.sys.Random
+use std.random.Random
 
 fn roll(random: Random) -> Int where 1..7
 do

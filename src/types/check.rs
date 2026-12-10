@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 /// Methods that configure a capability fake, callable only in `test` blocks (E0404).
 const TEST_ONLY_METHODS: &[&str] = &[
-    "std.sys::Net::stub",
+    "std.net::Net::stub",
     "std.console::Console::feed",
     "std.console::Console::output",
     "std.console::Console::errors",

@@ -195,10 +195,45 @@ fn resolve_use<'a>(
             diags.push(d);
             return UseTarget::Unknown;
         }
+        if let Some(moved) = moved_from_sys(module, &u.path[..=k], all, diags) {
+            return import_item(moved, &u.path[k], me, diags);
+        }
         return import_item(module, &u.path[k], me, diags);
     }
     unknown_module(u, all, diags);
     UseTarget::Unknown
+}
+
+/// Where each item of the old `std.sys` lives now (Q31).
+const MOVED_FROM_SYS: &[(&str, &str)] = &[
+    ("Clock", "std.time"),
+    ("Fs", "std.fs"),
+    ("Net", "std.net"),
+    ("Random", "std.random"),
+];
+
+/// E0200 with a fix for `use std.sys.Fs`: the item moved to its own module.
+/// Returns that module, so the import still resolves.
+fn moved_from_sys<'a>(
+    module: &ModuleItems,
+    path: &[Ident],
+    all: &'a HashMap<String, ModuleItems>,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<&'a ModuleItems> {
+    let (name, prefix) = path.split_last()?;
+    if module.name != "std.sys" || prefix.is_empty() {
+        return None;
+    }
+    let (_, target) = MOVED_FROM_SYS.iter().find(|(n, _)| *n == name.name)?;
+    let span = prefix[0].span.to(prefix[prefix.len() - 1].span);
+    let d = Diagnostic::error(
+        codes::UNKNOWN_NAME,
+        span,
+        format!("`std.sys.{}` moved to `{target}.{}`", name.name, name.name),
+    )
+    .with_replacement(span, *target, format!("import it from `{target}`"));
+    diags.push(d);
+    all.get(*target)
 }
 
 fn import_item<'a>(

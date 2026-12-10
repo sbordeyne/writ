@@ -161,7 +161,7 @@ fn run_reports_errors_and_broken_contracts() {
 #[test]
 fn run_reads_and_writes_real_files_within_the_capability() {
     let dir = Dir::new("files");
-    let src = "use std.console.Console\nuse std.sys.Fs\n\npub fn main(console: Console, fs: Fs) -> Result<Unit, Fs.Error>\n    intent \"Copy a file inside out/, and show that the capability cannot leave it.\"\ndo\n    let text = fs.read(\"in.txt\")?\n    let out = fs.within(\"out\")\n    out.write(path: \"copy.txt\", text: text)?\n    console.print(out.read(\"copy.txt\")?)\n    let escaped = out.read(\"../in.txt\")\n    console.print(if escaped.is_err() then \"confined\" else \"escaped\" end if)\n    Ok(Unit)\nend main\n";
+    let src = "use std.console.Console\nuse std.fs.Fs\n\npub fn main(console: Console, fs: Fs) -> Result<Unit, Fs.Error>\n    intent \"Copy a file inside out/, and show that the capability cannot leave it.\"\ndo\n    let text = fs.read(\"in.txt\")?\n    let out = fs.within(\"out\")\n    out.write(path: \"copy.txt\", text: text)?\n    console.print(out.read(\"copy.txt\")?)\n    let escaped = out.read(\"../in.txt\")\n    console.print(if escaped.is_err() then \"confined\" else \"escaped\" end if)\n    Ok(Unit)\nend main\n";
     std::fs::write(dir.0.join("in.txt"), "data").expect("input file");
     let out = writ_run(&dir.0, src, &[], "");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));

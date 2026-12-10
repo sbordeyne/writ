@@ -148,7 +148,7 @@ fn runaway_tests_are_stopped() {
 
 #[test]
 fn tests_get_capability_fakes() {
-    let src = "use std.sys.Net\nuse std.sys.Clock\n\ntest \"clock\"(clock: Clock) do\n    let c = clock\n    assert true\nend test\n\ntest \"net\"(net: Net) do\n    let n = net\n    assert true\nend test\n";
+    let src = "use std.net.Net\nuse std.time.Clock\n\ntest \"clock\"(clock: Clock) do\n    let c = clock\n    assert true\nend test\n\ntest \"net\"(net: Net) do\n    let n = net\n    assert true\nend test\n";
     assert_eq!(
         run(src),
         vec![
@@ -266,7 +266,7 @@ fn loop_invariants_are_checked_at_runtime() {
 
 #[test]
 fn clock_and_random_fakes_are_deterministic() {
-    let src = "use std.sys.Clock\nuse std.sys.Random\n\nfn elapsed(clock: Clock) -> Int\ndo\n    let start = clock.now()\n    clock.now() - start\nend elapsed\n\ntest \"clock\"(clock: Clock) do\n    assert clock.now() == 1_704_067_200_001\n    assert elapsed(clock) == 1\nend test\n\ntest \"random\"(random: Random) do\n    let a = random.int(low: 0, high: 10)\n    let b = random.int(low: 0, high: 10)\n    assert a >= 0 and a < 10 and b >= 0 and b < 10\nend test\n\ntest \"bad range\"(random: Random) do\n    let x = random.int(low: 5, high: 5)\nend test\n";
+    let src = "use std.time.Clock\nuse std.random.Random\n\nfn elapsed(clock: Clock) -> Int\ndo\n    let start = clock.now()\n    clock.now() - start\nend elapsed\n\ntest \"clock\"(clock: Clock) do\n    assert clock.now() == 1_704_067_200_001\n    assert elapsed(clock) == 1\nend test\n\ntest \"random\"(random: Random) do\n    let a = random.int(low: 0, high: 10)\n    let b = random.int(low: 0, high: 10)\n    assert a >= 0 and a < 10 and b >= 0 and b < 10\nend test\n\ntest \"bad range\"(random: Random) do\n    let x = random.int(low: 5, high: 5)\nend test\n";
     let results = run(src);
     assert_eq!(results[0].1, "ok");
     assert_eq!(results[1].1, "ok");
