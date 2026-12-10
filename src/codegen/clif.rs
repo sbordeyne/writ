@@ -5,9 +5,13 @@
 //! A heap value is a pointer to `{ count, descriptor, slots... }`. Every field
 //! takes one 64-bit slot. Descriptors, string literals and unit variants are
 //! static data in the object. Reference counts follow the rule in `ir.rs`.
+//!
+//! An `Int` is a word: `n << 1` for a small integer (-2^62 <= n < 2^62), or a
+//! big integer object's address plus 1. Arithmetic on small integers is
+//! inline; anything else calls the runtime's big integer functions.
 
 use super::ir::{
-    Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty,
+    Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty, movable,
 };
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -21,7 +25,6 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::collections::HashMap;
 
-const OVERFLOW: &str = "integer overflow: compiled `Int` is 64 bits for now";
 /// Bytes before an object's first slot: the count and the descriptor.
 const HEADER: i32 = 16;
 
@@ -30,6 +33,7 @@ struct Runtime {
     funcs: HashMap<&'static str, FuncId>,
     depth: DataId,
     string_desc: DataId,
+    big_desc: DataId,
 }
 
 /// Name, parameter kinds and result kinds: `i` is i64, `f` f64, `p` a pointer.
@@ -63,6 +67,16 @@ const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_clock_now", &[], &['i']),
     ("writ_random_int", &['i', 'i'], &['i']),
     ("writ_exit", &['i'], &[]),
+    ("writ_int_add", &['i', 'i'], &['i']),
+    ("writ_int_sub", &['i', 'i'], &['i']),
+    ("writ_int_mul", &['i', 'i'], &['i']),
+    ("writ_int_div", &['i', 'i'], &['i']),
+    ("writ_int_rem", &['i', 'i'], &['i']),
+    ("writ_int_neg", &['i'], &['i']),
+    ("writ_int_cmp", &['i', 'i'], &['i']),
+    ("writ_int_retain", &['i'], &[]),
+    ("writ_int_release", &['i'], &[]),
+    ("writ_str_to_int", &['p', 'p', 'p'], &['p']),
     ("writ_main_error", &['i', 'i'], &[]),
 ];
 
@@ -79,6 +93,8 @@ struct Backend<'p> {
     descs: HashMap<(usize, usize), DataId>,
     /// Static objects of variants without fields, by (type, variant).
     units: HashMap<(usize, usize), DataId>,
+    /// Static big integers for literals that do not fit a word.
+    bigs: HashMap<i128, DataId>,
     ptr: Type,
 }
 
@@ -110,6 +126,7 @@ pub fn object(program: &Program) -> Result<Vec<u8>, String> {
         strings: HashMap::new(),
         descs: HashMap::new(),
         units: HashMap::new(),
+        bigs: HashMap::new(),
         ptr,
     };
     for (i, f) in program.funcs.iter().enumerate() {
@@ -175,6 +192,7 @@ fn declare_runtime(module: &mut ObjectModule, ptr: Type) -> Result<Runtime, Stri
         funcs,
         depth: data(module, "writ_depth")?,
         string_desc: data(module, "writ_string_desc")?,
+        big_desc: data(module, "writ_big_desc")?,
     })
 }
 
@@ -256,6 +274,40 @@ impl Backend<'_> {
         d.write_data_addr(8, desc, 0);
         let id = self.data(format!("writ_string_{}", self.strings.len()), d)?;
         self.strings.insert(s.to_string(), id);
+        Ok(id)
+    }
+
+    /// A static big integer object for a literal beyond a word.
+    fn big(&mut self, n: i128) -> Result<DataId, String> {
+        if let Some(id) = self.bigs.get(&n) {
+            return Ok(*id);
+        }
+        let mut mag = n.unsigned_abs();
+        let mut limbs = Vec::new();
+        while mag > 0 {
+            limbs.push(mag as u32);
+            mag >>= 32;
+        }
+        let count = limbs.len() as i64;
+        let mut contents = Vec::new();
+        contents.extend((-1i64).to_le_bytes());
+        contents.extend(0i64.to_le_bytes());
+        contents.extend((if n < 0 { -count } else { count }).to_le_bytes());
+        for l in limbs {
+            contents.extend(l.to_le_bytes());
+        }
+        while contents.len() % 8 != 0 {
+            contents.push(0);
+        }
+        let mut d = DataDescription::new();
+        d.define(contents.into_boxed_slice());
+        d.set_align(8);
+        let desc = self
+            .module
+            .declare_data_in_data(self.runtime.big_desc, &mut d);
+        d.write_data_addr(8, desc, 0);
+        let id = self.data(format!("writ_big_{}", self.bigs.len()), d)?;
+        self.bigs.insert(n, id);
         Ok(id)
     }
 
@@ -350,6 +402,7 @@ impl Backend<'_> {
             epilogue: None,
             result: f.result,
             refs: HashMap::new(),
+            movable: movable(f),
         };
         g.vars = f
             .locals
@@ -363,9 +416,9 @@ impl Backend<'_> {
         g.b.append_block_params_for_function_params(entry);
         g.b.switch_to_block(entry);
         for (l, t) in f.locals.iter().enumerate() {
-            if t.is_heap() && !f.params.contains(&l) {
-                let null = g.b.ins().iconst(g.backend.ptr, 0);
-                g.b.def_var(g.vars[l], null);
+            if t.is_counted() && !f.params.contains(&l) {
+                let zero = g.b.ins().iconst(g.backend.clif_ty(*t), 0);
+                g.b.def_var(g.vars[l], zero);
             }
         }
         for (i, p) in f.params.iter().enumerate() {
@@ -379,9 +432,9 @@ impl Backend<'_> {
         g.b.switch_to_block(epilogue);
         g.stmts(&f.post)?;
         for (l, t) in f.locals.iter().enumerate() {
-            if t.is_heap() && l != f.result {
+            if l != f.result {
                 let v = g.b.use_var(g.vars[l]);
-                g.call("writ_release", &[v]);
+                g.release(v, *t);
             }
         }
         let r = g.b.use_var(g.vars[f.result]);
@@ -447,6 +500,8 @@ struct Gen<'b, 'p, 'f> {
     epilogue: Option<Block>,
     result: usize,
     refs: HashMap<FuncId, FuncRef>,
+    /// Locals read once, moved out of rather than copied (`ir::movable`).
+    movable: Vec<bool>,
 }
 
 impl Gen<'_, '_, '_> {
@@ -487,7 +542,7 @@ impl Gen<'_, '_, '_> {
     fn operand(&mut self, o: &Operand) -> Result<Value, String> {
         Ok(match o {
             Operand::Local(l) => self.b.use_var(self.vars[*l]),
-            Operand::Int(n) => self.b.ins().iconst(types::I64, *n),
+            Operand::Int(n) => self.int_const(*n)?,
             Operand::Float(x) => self.b.ins().f64const(*x),
             Operand::Bool(v) => self.b.ins().iconst(types::I8, i64::from(*v)),
             Operand::Unit => self.b.ins().iconst(types::I8, 0),
@@ -499,15 +554,62 @@ impl Gen<'_, '_, '_> {
         })
     }
 
-    /// An operand as an owned value: a heap local is retained (copied).
+    /// An integer constant as a word.
+    fn int_const(&mut self, n: i128) -> Result<Value, String> {
+        if (-(1i128 << 62)..(1i128 << 62)).contains(&n) {
+            return Ok(self.b.ins().iconst(types::I64, (n as i64) << 1));
+        }
+        let id = self.backend.big(n)?;
+        let addr = self.data_addr(id);
+        Ok(self.b.ins().iadd_imm_s(addr, 1))
+    }
+
+    /// An operand as an owned value: a counted local is retained (copied),
+    /// or moved out of when this is its only read.
     fn owned(&mut self, o: &Operand) -> Result<Value, String> {
         let v = self.operand(o)?;
-        if let Operand::Local(l) = o
-            && self.var_tys[*l].is_heap()
-        {
-            self.call("writ_retain", &[v]);
+        if let Operand::Local(l) = o {
+            let ty = self.var_tys[*l];
+            if self.movable[*l] && ty.is_counted() {
+                let zero = self.b.ins().iconst(self.backend.clif_ty(ty), 0);
+                self.b.def_var(self.vars[*l], zero);
+            } else {
+                self.retain(v, ty);
+            }
         }
         Ok(v)
+    }
+
+    fn retain(&mut self, v: Value, ty: Ty) {
+        match ty {
+            Ty::Int => self.if_big(v, "writ_int_retain"),
+            t if t.is_heap() => {
+                self.call("writ_retain", &[v]);
+            }
+            _ => {}
+        }
+    }
+
+    fn release(&mut self, v: Value, ty: Ty) {
+        match ty {
+            Ty::Int => self.if_big(v, "writ_int_release"),
+            t if t.is_heap() => {
+                self.call("writ_release", &[v]);
+            }
+            _ => {}
+        }
+    }
+
+    /// Calls the runtime's `name` on an `Int` word when it is a big integer.
+    fn if_big(&mut self, v: Value, name: &str) {
+        let (slow, done) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(slow);
+        let big = self.b.ins().band_imm_u(v, 1);
+        self.b.ins().brif(big, slow, &[], done, &[]);
+        self.b.switch_to_block(slow);
+        self.call(name, &[v]);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
     }
 
     fn operand_ty(&self, o: &Operand) -> Ty {
@@ -552,10 +654,10 @@ impl Gen<'_, '_, '_> {
         } else {
             self.b.ins().iconst(want, 0)
         };
-        if ty.is_heap() {
+        if ty.is_counted() {
             let old = self.b.use_var(self.vars[l]);
             self.b.def_var(self.vars[l], v);
-            self.call("writ_release", &[old]);
+            self.release(old, ty);
         } else {
             self.b.def_var(self.vars[l], v);
         }
@@ -695,10 +797,21 @@ impl Gen<'_, '_, '_> {
                 if *ty == Ty::Float {
                     self.b.ins().fneg(v)
                 } else {
-                    let min = self.b.ins().icmp_imm_s(IntCC::Equal, v, i64::MIN);
-                    self.fail_if(min, OVERFLOW, site)?;
-                    self.b.ins().ineg(v)
+                    let _ = site;
+                    let zero = self.b.ins().iconst(types::I64, 0);
+                    self.int_arith(Op::Sub, (zero, Some(0)), (v, None), "writ_int_neg")?
                 }
+            }
+            Rvalue::Binary {
+                op,
+                ty: Ty::Int,
+                lhs,
+                rhs,
+                site,
+            } => {
+                let x = (self.operand(lhs)?, small(lhs));
+                let y = (self.operand(rhs)?, small(rhs));
+                self.int_op(*op, x, y, site)?
             }
             Rvalue::Binary {
                 op,
@@ -732,18 +845,18 @@ impl Gen<'_, '_, '_> {
                     ObjType::Data { variants, .. } => variants[*variant].fields[*index].1,
                     _ => return Err("a field of something other than a record".into()),
                 };
-                if field_ty.is_heap() {
-                    self.call("writ_retain", &[bits]);
-                }
+                self.retain(bits, field_ty);
                 self.value_of_slot(bits, field_ty)
             }
             Rvalue::Tag(o) => {
                 let o = self.operand(o)?;
                 let ptr = self.backend.ptr;
                 let desc = self.b.ins().load(ptr, MemFlagsData::trusted(), o, 8);
-                self.b
+                let tag = self
+                    .b
                     .ins()
-                    .load(types::I64, MemFlagsData::trusted(), desc, 8)
+                    .load(types::I64, MemFlagsData::trusted(), desc, 8);
+                self.b.ins().ishl_imm_u(tag, 1)
             }
             Rvalue::Runtime { op, args } => self.runtime(*op, args, want)?,
         })
@@ -751,7 +864,7 @@ impl Gen<'_, '_, '_> {
 
     fn binary(&mut self, op: Op, ty: Ty, x: Value, y: Value, site: &Site) -> Result<Value, String> {
         Ok(match ty {
-            Ty::Int => self.int_op(op, x, y, site)?,
+            Ty::Int => self.int_op(op, (x, None), (y, None), site)?,
             Ty::Float => self.float_op(op, x, y)?,
             Ty::Bool | Ty::Unit => {
                 let cc = if op == Op::Eq {
@@ -830,15 +943,29 @@ impl Gen<'_, '_, '_> {
         let rest: Vec<Value> = values.get(1..).unwrap_or(&[]).to_vec();
         let unit = |g: &mut Self| g.b.ins().iconst(types::I8, 0);
         Ok(match op {
-            RtOp::StrLen => self.call1("writ_str_len", &values)?,
+            RtOp::StrLen => {
+                let n = self.call1("writ_str_len", &values)?;
+                self.b.ins().ishl_imm_u(n, 1)
+            }
+            RtOp::StrToInt(res) => {
+                let ok = self.backend.desc(res, 0)?;
+                let err = self.backend.desc(res, 1)?;
+                let (ok, err) = (self.data_addr(ok), self.data_addr(err));
+                self.call1("writ_str_to_int", &[values[0], ok, err])?
+            }
             RtOp::Display(ty) => {
                 let k = self.b.ins().iconst(types::I64, i64::from(kind(ty)));
                 let bits = self.slot_of(values[0], ty);
                 self.call1("writ_display", &[k, bits])?
             }
-            RtOp::ListLen => self.call1("writ_list_len", &values)?,
+            RtOp::ListLen => {
+                let n = self.call1("writ_list_len", &values)?;
+                self.b.ins().ishl_imm_u(n, 1)
+            }
             RtOp::ListAt => {
-                let bits = self.call1("writ_list_at", &values)?;
+                // The index was checked to be in range, so it is a small Int.
+                let index = self.b.ins().sshr_imm_u(values[1], 1);
+                let bits = self.call1("writ_list_at", &[values[0], index])?;
                 self.value_of_slot(bits, want)
             }
             RtOp::ListPush => {
@@ -875,7 +1002,10 @@ impl Gen<'_, '_, '_> {
                 self.call1("writ_env_get", &[values[0], values[1], some, none])?
             }
             RtOp::EnvOnly => self.call1("writ_env_only", &values)?,
-            RtOp::ClockNow => self.call1("writ_clock_now", &[])?,
+            RtOp::ClockNow => {
+                let ms = self.call1("writ_clock_now", &[])?;
+                self.b.ins().ishl_imm_u(ms, 1)
+            }
             RtOp::RandomInt => self.call1("writ_random_int", &rest)?,
             RtOp::Exit => {
                 self.call("writ_exit", &values);
@@ -897,34 +1027,113 @@ impl Gen<'_, '_, '_> {
         Ok((self.data_addr(some), self.data_addr(none)))
     }
 
-    fn int_op(&mut self, op: Op, x: Value, y: Value, site: &Site) -> Result<Value, String> {
+    fn int_op(&mut self, op: Op, x: IntArg, y: IntArg, site: &Site) -> Result<Value, String> {
         match op {
-            Op::Add | Op::Sub | Op::Mul => {
-                let (r, overflow) = match op {
-                    Op::Add => self.b.ins().sadd_overflow(x, y),
-                    Op::Sub => self.b.ins().ssub_overflow(x, y),
-                    _ => self.b.ins().smul_overflow(x, y),
-                };
-                self.fail_if(overflow, OVERFLOW, site)?;
-                Ok(r)
-            }
+            Op::Add => self.int_arith(op, x, y, "writ_int_add"),
+            Op::Sub => self.int_arith(op, x, y, "writ_int_sub"),
+            Op::Mul => self.int_arith(op, x, y, "writ_int_mul"),
             Op::Div | Op::Rem => {
-                let zero = self.b.ins().icmp_imm_s(IntCC::Equal, y, 0);
-                self.fail_if(zero, "division by zero", site)?;
-                let minus_one = self.b.ins().icmp_imm_s(IntCC::Equal, y, -1);
-                if op == Op::Div {
-                    let min = self.b.ins().icmp_imm_s(IntCC::Equal, x, i64::MIN);
-                    let both = self.b.ins().band(min, minus_one);
-                    self.fail_if(both, OVERFLOW, site)?;
-                    return Ok(self.b.ins().sdiv(x, y));
+                if y.1.is_none_or(|n| n == 0) {
+                    let zero = self.b.ins().icmp_imm_s(IntCC::Equal, y.0, 0);
+                    self.fail_if(zero, "division by zero", site)?;
                 }
-                // x % -1 is 0, but the hardware may trap on i64::MIN % -1.
-                let one = self.b.ins().iconst(types::I64, 1);
-                let y = self.b.ins().select(minus_one, one, y);
-                Ok(self.b.ins().srem(x, y))
+                let slow = if op == Op::Div {
+                    "writ_int_div"
+                } else {
+                    "writ_int_rem"
+                };
+                self.int_arith(op, x, y, slow)
             }
-            _ => Ok(self.b.ins().icmp(int_cc(op), x, y)),
+            _ => self.int_compare(op, x, y),
         }
+    }
+
+    /// The low bit of the words that may be big integers: nonzero when the
+    /// fast path cannot be taken. A small constant is never big.
+    fn big_bit(&mut self, x: IntArg, y: IntArg, both: bool) -> Value {
+        let tags = match (x.1, y.1) {
+            (Some(_), _) => y.0,
+            (_, Some(_)) => x.0,
+            _ if both => self.b.ins().band(x.0, y.0),
+            _ => self.b.ins().bor(x.0, y.0),
+        };
+        self.b.ins().band_imm_u(tags, 1)
+    }
+
+    /// Integer arithmetic: inline on two small integers when the result fits
+    /// a word, otherwise the runtime's `slow` function. The divisor of `Div`
+    /// and `Rem` is not zero.
+    fn int_arith(&mut self, op: Op, x: IntArg, y: IntArg, slow: &str) -> Result<Value, String> {
+        let (fast, slow_block, done) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.set_cold_block(slow_block);
+        let r = self.b.append_block_param(done, types::I64);
+        let big = self.big_bit(x, y, false);
+        self.b.ins().brif(big, slow_block, &[], fast, &[]);
+        self.b.switch_to_block(fast);
+        let (x, y) = (x.0, y.0);
+        // On words 2n and 2m: 2n + 2m = 2(n + m), (2n >> 1) * 2m = 2nm,
+        // 2n / 2m = n / m (then doubled) and 2n % 2m = 2(n % m).
+        let (v, overflow) = match op {
+            Op::Add => self.b.ins().sadd_overflow(x, y),
+            Op::Sub => self.b.ins().ssub_overflow(x, y),
+            Op::Mul => {
+                let n = self.b.ins().sshr_imm_u(x, 1);
+                self.b.ins().smul_overflow(n, y)
+            }
+            Op::Div => {
+                let q = self.b.ins().sdiv(x, y);
+                self.b.ins().sadd_overflow(q, q)
+            }
+            _ => {
+                let r = self.b.ins().srem(x, y);
+                let no = self.b.ins().iconst(types::I8, 0);
+                (r, no)
+            }
+        };
+        self.b
+            .ins()
+            .brif(overflow, slow_block, &[], done, &[v.into()]);
+        self.b.switch_to_block(slow_block);
+        let v = if slow == "writ_int_neg" {
+            self.call1(slow, &[y])?
+        } else {
+            self.call1(slow, &[x, y])?
+        };
+        self.b.ins().jump(done, &[v.into()]);
+        self.b.switch_to_block(done);
+        Ok(r)
+    }
+
+    /// An integer comparison: of the words directly unless both (for an
+    /// equality) or either (for an order) are big integers. Values are
+    /// normalised, so a big integer never equals a small one.
+    fn int_compare(&mut self, op: Op, x: IntArg, y: IntArg) -> Result<Value, String> {
+        let equality = matches!(op, Op::Eq | Op::Ne);
+        if equality && (x.1.is_some() || y.1.is_some()) {
+            return Ok(self.b.ins().icmp(int_cc(op), x.0, y.0));
+        }
+        let (fast, slow, done) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.set_cold_block(slow);
+        let r = self.b.append_block_param(done, types::I8);
+        let big = self.big_bit(x, y, equality);
+        self.b.ins().brif(big, slow, &[], fast, &[]);
+        self.b.switch_to_block(fast);
+        let v = self.b.ins().icmp(int_cc(op), x.0, y.0);
+        self.b.ins().jump(done, &[v.into()]);
+        self.b.switch_to_block(slow);
+        let c = self.call1("writ_int_cmp", &[x.0, y.0])?;
+        let v = self.b.ins().icmp_imm_s(int_cc(op), c, 0);
+        self.b.ins().jump(done, &[v.into()]);
+        self.b.switch_to_block(done);
+        Ok(r)
     }
 
     fn float_op(&mut self, op: Op, x: Value, y: Value) -> Result<Value, String> {
@@ -942,6 +1151,16 @@ impl Gen<'_, '_, '_> {
             Op::Ge => FloatCC::GreaterThanOrEqual,
         };
         Ok(self.b.ins().fcmp(cc, x, y))
+    }
+}
+
+/// An `Int` word, and its value when it is a constant small enough for one.
+type IntArg = (Value, Option<i128>);
+
+fn small(o: &Operand) -> Option<i128> {
+    match o {
+        Operand::Int(n) if (-(1i128 << 62)..(1i128 << 62)).contains(n) => Some(*n),
+        _ => None,
     }
 }
 

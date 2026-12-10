@@ -20,8 +20,18 @@ impl Rng {
 }
 
 pub fn atom(rng: &mut Rng, vars: &[&str]) -> String {
-    match rng.below(3) {
-        0 => (rng.below(7) as i64 - 3).to_string(),
+    match rng.below(10) {
+        0..=2 => (rng.below(7) as i64 - 3).to_string(),
+        // Around the edges of a machine word, where exact `Int` must carry on.
+        3 => rng
+            .pick(&[
+                "4611686018427387903",
+                "4611686018427387904",
+                "9223372036854775807",
+                "(0 - 9223372036854775807 - 1)",
+                "100000000000000000000",
+            ])
+            .to_string(),
         _ => rng.pick(vars).to_string(),
     }
 }

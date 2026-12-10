@@ -208,7 +208,7 @@ Ranked by how much they will hurt the next milestones.
     and depth limits). Termination measures (`decreases`) would close this.
 14. **Compiled code does not cover everything yet:** lambdas, generic functions, `var` parameters, `Map`,
     and the `Fs`, `Net` and `Db` capabilities are E0600 for `writ build` (a skipped test for `writ test
-    --compiled`); `Int` is 64 bits there (D097). `writ run` runs any program meanwhile. Linking needs a C
+    --compiled`). `writ run` runs any program meanwhile. Linking needs a C
     compiler.
 
 ---

@@ -73,7 +73,7 @@ flowchart TD
 
 | Writ type | Representation |
 |-----------|----------------|
-| `Int` | When its refinement fits in 64 bits (`Int where 0..65_536`, proved or checked on entry), an `i64`. Otherwise a tagged word: a 63-bit integer, or a pointer to a big integer on overflow (D057). |
+| `Int` | A tagged word: `n << 1` for a 63-bit integer, or a counted big integer's address plus 1 (D110). Later, a plain `i64` where a refinement proves it fits. |
 | `Bool`, `Float` | `i8`, `f64` (IEEE, as at runtime and in the verifier) |
 | `String` | counted, immutable UTF-8 buffer |
 | `List<T>` | counted vector, updated in place when unique |
@@ -131,12 +131,11 @@ flowchart LR
   checks that every passing compiled test frees everything it allocated.
 * **Same behaviour as `writ test`:** every check the interpreter runs is compiled, in the same order, with
   the same message and location. Floats print as the interpreter prints them; NaN fails `cannot compare`;
-  calls nested deeper than 2,000 fail. The only difference is `Int` overflow past 64 bits (D097).
+  calls nested deeper than 2,000 fail. `Int` is exact, as in the interpreter (D110).
 * **Proofs pay off:** `writ build --verified` and `writ test --compiled --verified` leave proved checks out.
-* **Speed:** a Collatz loop runs about 380 times faster compiled than interpreted (132 million iterations
-  in 0.25 s).
-* **Next:** step 3 (heap values with reference counting), then capabilities for `main` (with a `Console`,
-  see `standard-library.md` Q32), then LLVM.
+* **Speed:** a Collatz loop runs about 220 times faster compiled than interpreted (132 million iterations
+  in 0.42 s; 0.22 s when `Int` was 64 bits).
+* **Next:** lambdas and generic functions, in-place updates of unique values, `Fs`, then LLVM.
 
 ## Questions
 

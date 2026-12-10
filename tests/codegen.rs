@@ -62,6 +62,7 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
     for fixture in [
         "tests/fixtures/compiled.writ",
         "tests/fixtures/compiled_heap.writ",
+        "tests/fixtures/compiled_int.writ",
     ] {
         let src = std::fs::read_to_string(fixture).expect("the fixture");
         let interpreted = outcomes(&src, false);

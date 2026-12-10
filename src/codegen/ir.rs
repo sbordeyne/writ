@@ -8,6 +8,9 @@
 //! rule. Every heap local owns its value, copying a local retains it,
 //! assigning releases the old value, a callee owns its arguments, and a
 //! function releases its locals when it returns.
+//!
+//! `Int` is exact (D099): a backend keeps small integers in a word and
+//! switches to a counted big integer when one outgrows it.
 
 use crate::span::Span;
 
@@ -26,6 +29,12 @@ impl Ty {
     /// True for values that live on the heap and are reference counted.
     pub fn is_heap(self) -> bool {
         matches!(self, Ty::Str | Ty::Obj(_))
+    }
+
+    /// True for values that may hold a counted object: heap values, and an
+    /// `Int` that outgrew a word (a big integer).
+    pub fn is_counted(self) -> bool {
+        self.is_heap() || self == Ty::Int
     }
 }
 
@@ -61,7 +70,7 @@ pub type Local = usize;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operand {
     Local(Local),
-    Int(i64),
+    Int(i128),
     Float(f64),
     Bool(bool),
     Unit,
@@ -107,6 +116,8 @@ pub struct Site {
 pub enum RtOp {
     /// Unicode scalar values in a string.
     StrLen,
+    /// `text.to_int()`, a `Result<Int, String>` of type `n`.
+    StrToInt(usize),
     /// A value as the interpreter prints it, as a string.
     Display(Ty),
     ListLen,
@@ -239,3 +250,83 @@ pub struct Program {
 
 /// Calls nested deeper than this fail, as in the interpreter.
 pub const MAX_DEPTH: i64 = 2_000;
+
+impl Rvalue {
+    /// The operands the value reads.
+    pub fn operands(&self) -> Vec<&Operand> {
+        match self {
+            Rvalue::Use(o) | Rvalue::Not(o) | Rvalue::Tag(o) => vec![o],
+            Rvalue::Neg { operand, .. } => vec![operand],
+            Rvalue::Binary { lhs, rhs, .. } => vec![lhs, rhs],
+            Rvalue::Field { obj, .. } => vec![obj],
+            Rvalue::Call { args, .. } | Rvalue::Runtime { args, .. } => args.iter().collect(),
+            Rvalue::New { fields, .. } => fields.iter().collect(),
+        }
+    }
+}
+
+/// Where a local is read and written: the innermost loop of each access
+/// (0 outside loops).
+#[derive(Default)]
+struct Accesses {
+    reads: Vec<usize>,
+    writes: Vec<usize>,
+}
+
+/// The locals a backend may move out of instead of copying: read once, by a
+/// `Use`, `Return` or another owning operand, and written only in the loop
+/// that reads them, so no second read can see the moved-out value. The
+/// backend clears a local it moves out of.
+pub fn movable(f: &Func) -> Vec<bool> {
+    let mut acc: Vec<Accesses> = f.locals.iter().map(|_| Accesses::default()).collect();
+    for p in &f.params {
+        acc[*p].writes.push(0);
+    }
+    let mut loops = 0;
+    walk(&f.body, 0, &mut loops, &mut acc);
+    walk(&f.post, 0, &mut loops, &mut acc);
+    acc.iter()
+        .enumerate()
+        .map(|(l, a)| {
+            l != f.result && a.reads.len() == 1 && a.writes.iter().all(|w| *w == a.reads[0])
+        })
+        .collect()
+}
+
+fn walk(stmts: &[Stmt], current: usize, loops: &mut usize, acc: &mut [Accesses]) {
+    let read = |o: &Operand, acc: &mut [Accesses]| {
+        if let Operand::Local(l) = o {
+            acc[*l].reads.push(current);
+        }
+    };
+    for s in stmts {
+        match s {
+            Stmt::Set(l, rv) => {
+                for o in rv.operands() {
+                    read(o, acc);
+                }
+                acc[*l].writes.push(current);
+            }
+            Stmt::If { cond, then, els } => {
+                read(cond, acc);
+                walk(then, current, loops, acc);
+                walk(els, current, loops, acc);
+            }
+            Stmt::Loop { body, step } => {
+                *loops += 1;
+                let inner = *loops;
+                walk(body, inner, loops, acc);
+                walk(step, inner, loops, acc);
+            }
+            Stmt::Return(o) => read(o, acc),
+            Stmt::Fail { message, .. } => {
+                for part in message {
+                    if let Part::Value(o, _) = part {
+                        read(o, acc);
+                    }
+                }
+            }
+            Stmt::Break | Stmt::Continue => {}
+        }
+    }
+}

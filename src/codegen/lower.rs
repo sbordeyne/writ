@@ -1293,9 +1293,9 @@ impl<'e, 'a> Lowering<'e, 'a> {
     fn expr(&mut self, cx: &mut Cx, e: &'a Expr) -> R<Operand> {
         let m = cx.module;
         match &e.kind {
-            ExprKind::Lit(Lit::Int(t)) => match crate::interp::parse_int(t).map(i64::try_from) {
-                Some(Ok(n)) => Ok(Operand::Int(n)),
-                _ => Err(self.unsupported(m, e.span, "an integer literal beyond 64 bits")),
+            ExprKind::Lit(Lit::Int(t)) => match crate::interp::parse_int(t) {
+                Some(n) => Ok(Operand::Int(n)),
+                None => Err(self.unsupported(m, e.span, "an integer literal beyond 128 bits")),
             },
             ExprKind::Lit(Lit::Float(t)) => Ok(Operand::Float(
                 t.replace('_', "").parse().unwrap_or(f64::NAN),
@@ -1758,13 +1758,11 @@ impl<'e, 'a> Lowering<'e, 'a> {
             }
             PatternKind::Lit { negative, lit } => match lit {
                 Lit::Int(t) => {
-                    let n = crate::interp::parse_int(t)
-                        .map(|n| if *negative { -n } else { n })
-                        .and_then(|n| i64::try_from(n).ok());
+                    let n = crate::interp::parse_int(t).map(|n| if *negative { -n } else { n });
                     match n {
                         Some(n) => Operand::Int(n),
                         None => {
-                            return Err(self.unsupported(m, p.span, "an integer beyond 64 bits"));
+                            return Err(self.unsupported(m, p.span, "an integer beyond 128 bits"));
                         }
                     }
                 }
@@ -1821,7 +1819,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     op: Op::Eq,
                     ty: Ty::Int,
                     lhs: tag,
-                    rhs: Operand::Int(variant as i64),
+                    rhs: Operand::Int(variant as i128),
                     site,
                 },
             )
@@ -2073,6 +2071,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         };
         let rv = match (owner.0.as_str(), name) {
             (checked::STRING, "len") => rt(RtOp::StrLen, args),
+            (checked::STRING, "to_int") => rt(RtOp::StrToInt(obj(ret)), args),
             (checked::INT, "to_string") => rt(RtOp::Display(Ty::Int), args),
             (checked::LIST, "len") => rt(RtOp::ListLen, args),
             (checked::LIST, "at") => rt(RtOp::ListAt, args),
@@ -2080,7 +2079,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (checked::OPTION | checked::RESULT, "is_some" | "is_ok" | "is_none" | "is_err") => {
                 let tag = cx.set(Ty::Int, Rvalue::Tag(recv));
                 let site = self.site(m, e.span);
-                let want = i64::from(matches!(name, "is_none" | "is_err"));
+                let want = i128::from(matches!(name, "is_none" | "is_err"));
                 Rvalue::Binary {
                     op: Op::Eq,
                     ty: Ty::Int,

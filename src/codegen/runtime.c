@@ -13,7 +13,7 @@
 #include <string.h>
 #include <time.h>
 
-enum { KIND_DATA = 0, KIND_LIST = 1, KIND_STRING = 2 };
+enum { KIND_DATA = 0, KIND_LIST = 1, KIND_STRING = 2, KIND_BIG = 3 };
 /* Field kinds, one letter each in writ_desc.kinds. */
 enum { F_INT = 'i', F_FLOAT = 'f', F_BOOL = 'b', F_UNIT = 'u', F_HEAP = 'h' };
 
@@ -33,6 +33,10 @@ typedef struct obj {
     const writ_desc *desc;
     int64_t slots[];
 } obj;
+
+/* An Int word holding a big integer (see "integers"). */
+#define IS_BIG(w) ((w) & 1)
+#define BIG(w) ((obj *)((w) ^ 1))
 
 /* Strings: slots[0] is the length in bytes, the bytes follow. */
 /* Lists: slots[0] is the length, slots[1] the capacity, items follow. */
@@ -63,14 +67,21 @@ void writ_retain(obj *o) {
 
 static char item_kind(const obj *list) { return list->desc->kinds[0]; }
 
+/* The object a slot of this kind holds, if any. */
+static obj *slot_obj(char kind, int64_t bits) {
+    if (kind == F_HEAP) return (obj *)bits;
+    if (kind == F_INT && IS_BIG(bits)) return BIG(bits);
+    return NULL;
+}
+
 void writ_release(obj *o) {
     if (!o || o->rc <= 0 || --o->rc > 0) return;
     const writ_desc *d = o->desc;
     if (d->kind == KIND_DATA) {
-        for (int64_t i = 0; i < d->nfields; i++)
-            if (d->kinds[i] == F_HEAP) writ_release((obj *)o->slots[i]);
-    } else if (d->kind == KIND_LIST && item_kind(o) == F_HEAP) {
-        for (int64_t i = 0; i < o->slots[0]; i++) writ_release((obj *)o->slots[2 + i]);
+        for (int64_t i = 0; i < d->nfields; i++) writ_release(slot_obj(d->kinds[i], o->slots[i]));
+    } else if (d->kind == KIND_LIST) {
+        for (int64_t i = 0; i < o->slots[0]; i++)
+            writ_release(slot_obj(item_kind(o), o->slots[2 + i]));
     }
     live--;
     free(o);
@@ -131,10 +142,303 @@ static void put(buf *b, const char *s, size_t n) {
     b->len += n;
 }
 
-static void put_int(buf *b, int64_t v) {
-    char s[32];
-    int n = snprintf(s, sizeof s, "%lld", (long long)v);
-    put(b, s, (size_t)n);
+
+/* ------------------------------------------------------------ integers */
+
+/* An Int is one word. A small integer n (-2^62 <= n < 2^62) is n << 1, so its
+ * low bit is 0; a bigger one is a pointer to a big integer object, plus 1.
+ * Values are normalised: a big object never holds a number that fits. */
+#define LIMBS(o) ((uint32_t *)&(o)->slots[1])
+
+/* Big integers: slots[0] is the limb count, negative for a negative number;
+ * base 2^32 limbs follow, least significant first. */
+const writ_desc writ_big_desc = {KIND_BIG, 0, "Int", 3, 0, "", "", 0};
+
+typedef struct num {
+    int neg;
+    size_t n;
+    const uint32_t *d;
+    uint32_t small[2];
+} num;
+
+static void unpack(int64_t w, num *x) {
+    if (IS_BIG(w)) {
+        int64_t c = BIG(w)->slots[0];
+        x->neg = c < 0;
+        x->n = (size_t)(c < 0 ? -c : c);
+        x->d = LIMBS(BIG(w));
+        return;
+    }
+    int64_t v = w >> 1;
+    uint64_t m = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+    x->neg = v < 0;
+    x->small[0] = (uint32_t)m;
+    x->small[1] = (uint32_t)(m >> 32);
+    x->n = m == 0 ? 0 : (m >> 32 ? 2 : 1);
+    x->d = x->small;
+}
+
+/* The word for sign and magnitude `d[0..n]`. */
+static int64_t pack(int neg, const uint32_t *d, size_t n) {
+    while (n && !d[n - 1]) n--;
+    if (n == 0) return 0;
+    if (n <= 2) {
+        uint64_t m = d[0] | (n == 2 ? (uint64_t)d[1] << 32 : 0);
+        uint64_t limit = (uint64_t)1 << 62;
+        if (!neg && m < limit) return (int64_t)(m << 1);
+        if (neg && m <= limit) return (int64_t)(0 - (m << 1));
+    }
+    obj *o = writ_alloc(&writ_big_desc, 1 + (int64_t)((n + 1) / 2));
+    o->slots[0] = neg ? -(int64_t)n : (int64_t)n;
+    o->slots[(n + 1) / 2] = 0;
+    memcpy(LIMBS(o), d, n * sizeof(uint32_t));
+    return (int64_t)o | 1;
+}
+
+static uint32_t *limbs(size_t n) {
+    uint32_t *d = calloc(n ? n : 1, sizeof(uint32_t));
+    if (!d) out_of_memory();
+    return d;
+}
+
+static int cmp_mag(const num *x, const num *y) {
+    if (x->n != y->n) return x->n < y->n ? -1 : 1;
+    for (size_t i = x->n; i-- > 0;)
+        if (x->d[i] != y->d[i]) return x->d[i] < y->d[i] ? -1 : 1;
+    return 0;
+}
+
+/* x + y with y's sign flipped when `minus`. */
+static int64_t add_signed(const num *x, const num *y, int minus) {
+    int yneg = y->neg != minus;
+    size_t n = (x->n > y->n ? x->n : y->n) + 1;
+    uint32_t *r = limbs(n);
+    int neg;
+    if (x->neg == yneg) {
+        uint64_t carry = 0;
+        for (size_t i = 0; i < n; i++) {
+            uint64_t s = carry + (i < x->n ? x->d[i] : 0) + (i < y->n ? y->d[i] : 0);
+            r[i] = (uint32_t)s;
+            carry = s >> 32;
+        }
+        neg = x->neg;
+    } else {
+        const num *a = x, *b = y;
+        neg = x->neg;
+        if (cmp_mag(x, y) < 0) { a = y; b = x; neg = yneg; }
+        int64_t borrow = 0;
+        for (size_t i = 0; i < a->n; i++) {
+            int64_t d = (int64_t)a->d[i] - (i < b->n ? b->d[i] : 0) - borrow;
+            borrow = d < 0;
+            r[i] = (uint32_t)(d + (borrow ? (int64_t)1 << 32 : 0));
+        }
+    }
+    int64_t w = pack(neg, r, n);
+    free(r);
+    return w;
+}
+
+int64_t writ_int_add(int64_t a, int64_t b) {
+    num x, y;
+    unpack(a, &x);
+    unpack(b, &y);
+    return add_signed(&x, &y, 0);
+}
+
+int64_t writ_int_sub(int64_t a, int64_t b) {
+    num x, y;
+    unpack(a, &x);
+    unpack(b, &y);
+    return add_signed(&x, &y, 1);
+}
+
+int64_t writ_int_neg(int64_t a) {
+    num x, zero = {0, 0, NULL, {0, 0}};
+    unpack(a, &x);
+    return add_signed(&zero, &x, 1);
+}
+
+int64_t writ_int_mul(int64_t a, int64_t b) {
+    num x, y;
+    unpack(a, &x);
+    unpack(b, &y);
+    size_t n = x.n + y.n;
+    uint32_t *r = limbs(n);
+    for (size_t i = 0; i < x.n; i++) {
+        uint64_t carry = 0;
+        for (size_t j = 0; j < y.n; j++) {
+            uint64_t t = (uint64_t)x.d[i] * y.d[j] + r[i + j] + carry;
+            r[i + j] = (uint32_t)t;
+            carry = t >> 32;
+        }
+        r[i + y.n] = (uint32_t)carry;
+    }
+    int64_t w = pack(x.neg != y.neg, r, n);
+    free(r);
+    return w;
+}
+
+/* Magnitude division, u = q * v + r, with v->n >= 1 and v's top limb set:
+ * Knuth's algorithm D, as in Hacker's Delight (divmnu). */
+static void divrem_mag(const num *u, const num *v, uint32_t *q, uint32_t *r) {
+    size_t m = u->n, n = v->n;
+    if (n == 1) {
+        uint64_t rem = 0;
+        for (size_t i = m; i-- > 0;) {
+            uint64_t cur = (rem << 32) | u->d[i];
+            q[i] = (uint32_t)(cur / v->d[0]);
+            rem = cur % v->d[0];
+        }
+        r[0] = (uint32_t)rem;
+        return;
+    }
+    const uint64_t b = (uint64_t)1 << 32;
+    int s = __builtin_clz(v->d[n - 1]);
+    uint32_t *vn = limbs(n), *un = limbs(m + 1);
+    for (size_t i = n - 1; i > 0; i--)
+        vn[i] = (v->d[i] << s) | (uint32_t)((uint64_t)v->d[i - 1] >> (32 - s));
+    vn[0] = v->d[0] << s;
+    un[m] = (uint32_t)((uint64_t)u->d[m - 1] >> (32 - s));
+    for (size_t i = m - 1; i > 0; i--)
+        un[i] = (u->d[i] << s) | (uint32_t)((uint64_t)u->d[i - 1] >> (32 - s));
+    un[0] = u->d[0] << s;
+    for (size_t j = m - n + 1; j-- > 0;) {
+        uint64_t top = ((uint64_t)un[j + n] << 32) | un[j + n - 1];
+        uint64_t qhat = top / vn[n - 1], rhat = top % vn[n - 1];
+        while (qhat >= b || qhat * vn[n - 2] > ((rhat << 32) | un[j + n - 2])) {
+            qhat--;
+            rhat += vn[n - 1];
+            if (rhat >= b) break;
+        }
+        int64_t k = 0, t;
+        for (size_t i = 0; i < n; i++) {
+            uint64_t p = qhat * vn[i];
+            t = (int64_t)un[i + j] - k - (int64_t)(p & 0xFFFFFFFF);
+            un[i + j] = (uint32_t)t;
+            k = (int64_t)(p >> 32) - (t >> 32);
+        }
+        t = (int64_t)un[j + n] - k;
+        un[j + n] = (uint32_t)t;
+        q[j] = (uint32_t)qhat;
+        if (t < 0) {
+            q[j]--;
+            uint64_t c = 0;
+            for (size_t i = 0; i < n; i++) {
+                uint64_t sum = (uint64_t)un[i + j] + vn[i] + c;
+                un[i + j] = (uint32_t)sum;
+                c = sum >> 32;
+            }
+            un[j + n] += (uint32_t)c;
+        }
+    }
+    for (size_t i = 0; i < n - 1; i++)
+        r[i] = (un[i] >> s) | (uint32_t)((uint64_t)un[i + 1] << (32 - s));
+    r[n - 1] = un[n - 1] >> s;
+    free(vn);
+    free(un);
+}
+
+/* Truncating division (`rem` 0) or remainder (`rem` 1), as Rust's `/` and
+ * `%`; the divisor is not zero. */
+static int64_t divide(int64_t a, int64_t b, int rem) {
+    num x, y;
+    unpack(a, &x);
+    unpack(b, &y);
+    if (cmp_mag(&x, &y) < 0) {
+        if (!rem) return 0;
+        writ_retain(IS_BIG(a) ? BIG(a) : NULL);
+        return a;
+    }
+    uint32_t *q = limbs(x.n), *r = limbs(y.n);
+    divrem_mag(&x, &y, q, r);
+    int64_t w = rem ? pack(x.neg, r, y.n) : pack(x.neg != y.neg, q, x.n);
+    free(q);
+    free(r);
+    return w;
+}
+
+int64_t writ_int_div(int64_t a, int64_t b) { return divide(a, b, 0); }
+int64_t writ_int_rem(int64_t a, int64_t b) { return divide(a, b, 1); }
+
+int64_t writ_int_cmp(int64_t a, int64_t b) {
+    num x, y;
+    unpack(a, &x);
+    unpack(b, &y);
+    if (x.neg != y.neg) return x.neg ? -1 : 1;
+    int c = cmp_mag(&x, &y);
+    return x.neg ? -c : c;
+}
+
+void writ_int_retain(int64_t w) {
+    if (IS_BIG(w)) writ_retain(BIG(w));
+}
+
+void writ_int_release(int64_t w) {
+    if (IS_BIG(w)) writ_release(BIG(w));
+}
+
+/* The value as an i128 when it fits in 64 bits of magnitude plus sign. */
+static int small_enough(int64_t w, __int128 *out) {
+    num x;
+    unpack(w, &x);
+    if (x.n > 2) return 0;
+    uint64_t m = x.n == 0 ? 0 : x.d[0] | (x.n == 2 ? (uint64_t)x.d[1] << 32 : 0);
+    *out = x.neg ? -(__int128)m : (__int128)m;
+    return 1;
+}
+
+static void put_int(buf *b, int64_t w) {
+    if (!IS_BIG(w)) {
+        char s[32];
+        int n = snprintf(s, sizeof s, "%lld", (long long)(w >> 1));
+        put(b, s, (size_t)n);
+        return;
+    }
+    num x;
+    unpack(w, &x);
+    uint32_t *d = limbs(x.n);
+    memcpy(d, x.d, x.n * sizeof(uint32_t));
+    size_t n = x.n, k = 0;
+    uint32_t *chunks = limbs(x.n * 2 + 1);
+    while (n) {
+        uint64_t rem = 0;
+        for (size_t i = n; i-- > 0;) {
+            uint64_t cur = (rem << 32) | d[i];
+            d[i] = (uint32_t)(cur / 1000000000);
+            rem = cur % 1000000000;
+        }
+        chunks[k++] = (uint32_t)rem;
+        while (n && !d[n - 1]) n--;
+    }
+    char s[16];
+    if (x.neg) put(b, "-", 1);
+    put(b, s, (size_t)snprintf(s, sizeof s, "%u", chunks[k - 1]));
+    while (--k > 0) put(b, s, (size_t)snprintf(s, sizeof s, "%09u", chunks[k - 1]));
+    free(d);
+    free(chunks);
+}
+
+/* An optionally negative decimal number, or -1 (an odd word that is not a
+ * valid pointer) when the text is not one. */
+static int64_t parse_int(const char *s, size_t len) {
+    size_t i = 0;
+    int neg = 0;
+    if (i < len && s[i] == '-') { neg = 1; i++; }
+    if (i == len) return -1;
+    uint32_t *d = limbs(len), n = 0;
+    for (; i < len; i++) {
+        if (s[i] < '0' || s[i] > '9') { free(d); return -1; }
+        uint64_t carry = (uint64_t)(s[i] - '0');
+        for (uint32_t j = 0; j < n; j++) {
+            uint64_t t = (uint64_t)d[j] * 10 + carry;
+            d[j] = (uint32_t)t;
+            carry = t >> 32;
+        }
+        if (carry) d[n++] = (uint32_t)carry;
+    }
+    int64_t w = pack(neg, d, n);
+    free(d);
+    return w;
 }
 
 /* As Rust prints an f64 (the interpreter's format): the shortest digits that
@@ -177,6 +481,8 @@ static void put_obj(buf *b, const obj *o) {
     const writ_desc *d = o->desc;
     if (d->kind == KIND_STRING) {
         put(b, bytes(o), (size_t)blen(o));
+    } else if (d->kind == KIND_BIG) {
+        put_int(b, (int64_t)o | 1);
     } else if (d->kind == KIND_LIST) {
         put(b, "[", 1);
         for (int64_t i = 0; i < o->slots[0]; i++) {
@@ -231,6 +537,29 @@ obj *writ_display(int64_t kind, int64_t bits) {
     return finish(&b);
 }
 
+static int space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
+/* `text.to_int()`: `Ok(n)` or `Err("not an integer: <text>")`, built with
+ * the descriptors of the result type's two variants. */
+obj *writ_str_to_int(const obj *s, const writ_desc *ok, const writ_desc *err) {
+    const char *b = bytes(s);
+    size_t lo = 0, hi = (size_t)blen(s);
+    while (lo < hi && space(b[lo])) lo++;
+    while (hi > lo && space(b[hi - 1])) hi--;
+    int64_t w = parse_int(b + lo, hi - lo);
+    if (w != -1) {
+        obj *r = writ_alloc(ok, 1);
+        r->slots[0] = w;
+        return r;
+    }
+    buf m = {0};
+    put(&m, "not an integer: ", 16);
+    put(&m, b, (size_t)blen(s));
+    obj *r = writ_alloc(err, 1);
+    r->slots[0] = (int64_t)finish(&m);
+    return r;
+}
+
 /* ------------------------------------------------------------ equality */
 
 static int value_eq(char kind, int64_t a, int64_t b);
@@ -240,6 +569,7 @@ int64_t writ_eq(const obj *a, const obj *b) {
     if (!a || !b || a->desc != b->desc) return 0;
     const writ_desc *d = a->desc;
     if (d->kind == KIND_STRING) return writ_str_cmp(a, b) == 0;
+    if (d->kind == KIND_BIG) return writ_int_cmp((int64_t)a | 1, (int64_t)b | 1) == 0;
     if (d->kind == KIND_LIST) {
         if (a->slots[0] != b->slots[0]) return 0;
         for (int64_t i = 0; i < a->slots[0]; i++)
@@ -256,6 +586,7 @@ static int value_eq(char kind, int64_t a, int64_t b) {
     switch (kind) {
     case F_FLOAT: memcpy(&x, &a, sizeof x); memcpy(&y, &b, sizeof y); return x == y;
     case F_UNIT: return 1;
+    case F_INT: return IS_BIG(a) && IS_BIG(b) ? writ_int_cmp(a, b) == 0 : a == b;
     case F_HEAP: return (int)writ_eq((const obj *)a, (const obj *)b);
     default: return a == b;
     }
@@ -274,7 +605,7 @@ int64_t writ_list_len(const obj *l) { return l->slots[0]; }
 
 int64_t writ_list_at(const obj *l, int64_t i) {
     int64_t v = l->slots[2 + i];
-    if (item_kind(l) == F_HEAP) writ_retain((obj *)v);
+    writ_retain(slot_obj(item_kind(l), v));
     return v;
 }
 
@@ -284,9 +615,9 @@ obj *writ_list_push(const obj *l, int64_t item) {
     obj *m = writ_list_new(l->desc, n + 1 > 4 ? n + 1 : 4);
     for (int64_t i = 0; i < n; i++) {
         m->slots[2 + i] = l->slots[2 + i];
-        if (item_kind(l) == F_HEAP) writ_retain((obj *)l->slots[2 + i]);
+        writ_retain(slot_obj(item_kind(l), l->slots[2 + i]));
     }
-    if (item_kind(l) == F_HEAP) writ_retain((obj *)item);
+    writ_retain(slot_obj(item_kind(l), item));
     m->slots[2 + n] = item;
     m->slots[0] = n + 1;
     return m;
@@ -404,7 +735,14 @@ int64_t writ_clock_now(void) {
 
 static uint64_t rng_state;
 
-int64_t writ_random_int(int64_t low, int64_t high) {
+/* `low` and `high` are Int words, with low < high. */
+int64_t writ_random_int(int64_t low_word, int64_t high_word) {
+    __int128 low, high;
+    if (!small_enough(low_word, &low) || !small_enough(high_word, &high) || high - low > (__int128)UINT64_MAX) {
+        fflush(stdout);
+        fputs("error: `int` needs `low < high`, within 64 bits in compiled code\n", stderr);
+        exit(101);
+    }
     if (!rng_state) {
         FILE *f = fopen("/dev/urandom", "rb");
         if (!f || fread(&rng_state, sizeof rng_state, 1, f) != 1)
@@ -415,13 +753,17 @@ int64_t writ_random_int(int64_t low, int64_t high) {
     rng_state ^= rng_state << 13;
     rng_state ^= rng_state >> 7;
     rng_state ^= rng_state << 17;
-    uint64_t span = (uint64_t)high - (uint64_t)low;
-    return (int64_t)((uint64_t)low + rng_state % span);
+    __int128 n = low + (__int128)(rng_state % (uint64_t)(high - low));
+    uint32_t d[4];
+    uint64_t m = n < 0 ? (uint64_t)-n : (uint64_t)n;
+    d[0] = (uint32_t)m, d[1] = (uint32_t)(m >> 32), d[2] = d[3] = 0;
+    return pack(n < 0, d, 2);
 }
 
+/* `code` is a small Int word (refined to 0..256). */
 void writ_exit(int64_t code) {
     fflush(stdout);
-    exit((int)code);
+    exit((int)(code >> 1));
 }
 
 void writ_main_error(int64_t kind, int64_t bits) {
