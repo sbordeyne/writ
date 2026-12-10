@@ -169,3 +169,72 @@ fn run_reads_and_writes_real_files_within_the_capability() {
     let copied = std::fs::read_to_string(dir.0.join("out/copy.txt")).expect("the copy");
     assert_eq!(copied, "data");
 }
+
+/// Serves `responses` in order, one connection each, and returns what each
+/// request said.
+fn serve(responses: Vec<&'static str>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{BufRead, BufReader, Read};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port");
+    let port = listener.local_addr().expect("an address").port();
+    let handle = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for response in responses {
+            let (stream, _) = listener.accept().expect("a connection");
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.strip_prefix("Content-Length: ") {
+                    length = n.trim().parse().unwrap_or(0);
+                }
+                request.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).expect("the request body");
+            request.push_str(&String::from_utf8_lossy(&body));
+            if !response.is_empty() {
+                reader
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .expect("a response");
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+            }
+            seen.push(request);
+        }
+        seen
+    });
+    (port, handle)
+}
+
+#[test]
+fn run_sends_http_requests_through_net() {
+    let dir = Dir::new("net");
+    let (port, server) = serve(vec![
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+        "HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n",
+        "HTTP/1.1 404 Not Found\r\n\r\ngone",
+        "",
+    ]);
+    let src = format!(
+        "use std.console.Console\nuse std.net.Net\n\nfn show(r: Result<Net.Response, Net.Error>) -> String\n    intent \"A response, as text.\"\ndo\n    match r\n    case Ok(response) then\n        f\"{{response.status}} {{response.body}}\"\n    case Err(e) then\n        f\"{{e}}\"\n    end match\nend show\n\npub fn main(console: Console, net: Net)\n    intent \"Talks to a local server.\"\ndo\n    let base = \"http://127.0.0.1:{port}\"\n    console.print(show(net.get(url: base + \"/a?x=1\", timeout_ms: 2_000)))\n    console.print(show(net.post(url: base + \"/b\", body: \"ping\", timeout_ms: 2_000)))\n    console.print(show(net.get(url: base + \"/c\", timeout_ms: 2_000)))\n    console.print(show(net.get(url: base + \"/slow\", timeout_ms: 200)))\n    console.print(show(net.get(url: \"ftp://x\", timeout_ms: 100)))\nend main\n"
+    );
+    let out = writ_run(&dir.0, &src, &[], "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "200 hello\n201 abcde\n404 gone\nTimeout\nInvalidUrl { url: ftp://x }\n"
+    );
+    let seen = server.join().expect("the server");
+    assert!(
+        seen[0].starts_with("GET /a?x=1 HTTP/1.1\r\n"),
+        "{}",
+        seen[0]
+    );
+    assert!(seen[0].contains(&format!("Host: 127.0.0.1:{port}\r\n")));
+    assert!(seen[1].starts_with("POST /b HTTP/1.1\r\n") && seen[1].ends_with("ping"));
+}

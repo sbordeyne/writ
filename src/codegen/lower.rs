@@ -43,6 +43,8 @@ const CONSOLE: &str = "std.console::Console";
 const ENV: &str = "std.env::Env";
 const CLOCK: &str = "std.time::Clock";
 const RANDOM: &str = "std.random::Random";
+const FS: &str = "std.fs::Fs";
+const FS_READ: &str = "std.fs::Fs::Read";
 const ENV_EXIT: &str = "std.env::Env::Exit";
 const CAPABILITY: &str = "std.prelude::Capability";
 const MAP: &str = "std.collections::Map";
@@ -480,7 +482,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         }
         let capability = DefId(CAPABILITY.to_string());
         if self.env.implements(def, &capability) {
-            if ![CONSOLE, ENV, CLOCK, RANDOM].contains(&def.0.as_str()) {
+            if ![CONSOLE, ENV, CLOCK, RANDOM, FS, FS_READ].contains(&def.0.as_str()) {
                 let what = format!("the `{}` capability", short(&def.0));
                 return Err(self.unsupported(module, span, &what));
             }
@@ -1777,6 +1779,11 @@ impl<'e, 'a> Lowering<'e, 'a> {
 
     /// A value as a string, as the interpreter prints it.
     fn display(&mut self, cx: &mut Cx, v: Operand, t: Ty) -> Operand {
+        if let Ty::Obj(n) = t
+            && let ObjType::Cap { id } = &self.types[n]
+        {
+            return Operand::Str(format!("<{}>", short(id)));
+        }
         match t {
             Ty::Str => v,
             Ty::Unit => Operand::Str("Unit".to_string()),
@@ -2756,6 +2763,27 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (ENV, "get") => rt(RtOp::EnvGet(obj(ret)), args),
             (ENV, "only") => rt(RtOp::EnvOnly, args),
             (CLOCK, "now") => rt(RtOp::ClockNow, Vec::new()),
+            (FS | FS_READ, "read") => rt(RtOp::FsRead(obj(ret)), args),
+            (FS, "write") => rt(RtOp::FsWrite(obj(ret)), args),
+            (FS | FS_READ, "list") => rt(RtOp::FsList(obj(ret)), args),
+            (FS, "remove") => rt(RtOp::FsRemove(obj(ret)), args),
+            (FS, "read_only") => Rvalue::Use(recv),
+            (FS | FS_READ, "within") => {
+                let inside = cx.set(
+                    Ty::Bool,
+                    Rvalue::Runtime {
+                        op: RtOp::FsInside,
+                        args: args.clone(),
+                    },
+                );
+                let message = vec![
+                    text("`within` cannot leave its directory: "),
+                    Part::Value(args[1].clone(), Ty::Str),
+                ];
+                let site = self.site(m, e.span);
+                self.check(cx, inside, message, site);
+                rt(RtOp::FsWithin, args)
+            }
             (RANDOM, "int") => rt(RtOp::RandomInt, args),
             _ => {
                 let what = format!("the built-in method `{}.{name}`", short(&owner.0));

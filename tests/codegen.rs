@@ -265,3 +265,88 @@ fn built_programs_do_io_like_writ_run() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&out.stderr), "error: no names\n");
 }
+
+#[test]
+fn built_programs_use_files_like_writ_run() {
+    if !have_cc() {
+        return;
+    }
+    let src = r#"use std.console.Console
+use std.fs.Fs
+
+fn show(r: Result<String, Fs.Error>) -> String
+    intent "A read, as text."
+do
+    match r
+    case Ok(text) then
+        "ok " + text
+    case Err(e) then
+        f"err {e}"
+    end match
+end show
+
+pub fn main(console: Console, fs: Fs) -> Result<Unit, Fs.Error>
+    intent "Writes, reads, lists and removes files."
+do
+    fs.write(path: "notes/a.txt", text: "first")?
+    fs.write(path: "notes/deep/b.txt", text: "second")?
+    console.print(show(fs.read("notes/a.txt")))
+    console.print(show(fs.read("/notes/./deep/../a.txt")))
+    console.print(show(fs.read("missing.txt")))
+    console.print(show(fs.read("notes")))
+    console.print(show(fs.read("bin.dat")))
+    console.print(show(fs.read("../outside.txt")))
+    let notes = fs.within("notes")
+    console.print(show(notes.read("a.txt")))
+    console.print(show(notes.read("../bin.dat")))
+    console.print(f"{fs.list("notes")}")
+    console.print(f"{notes.read_only().list("deep")}")
+    console.print(f"{fs.list("nowhere")}")
+    fs.remove("notes/a.txt")?
+    console.print(f"{fs.remove("notes/a.txt")}")
+    notes.within("..")
+    Ok(Unit)
+end main
+"#;
+    let build_dir = Dir::new("files");
+    let out = writ_build(&build_dir.0, src, &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = |cmd: &mut Command, name: &str| {
+        let dir = Dir::new(name);
+        std::fs::write(dir.0.join("bin.dat"), [0xff, 0xfe]).expect("a binary file");
+        let out = cmd.current_dir(&dir.0).output().expect("the program runs");
+        let listed = std::fs::read_dir(dir.0.join("notes/deep"))
+            .map(|d| d.count())
+            .unwrap_or(0);
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            listed,
+        )
+    };
+    let app = build_dir.0.join("app");
+    let compiled = run(&mut Command::new(&app), "files-compiled");
+    let source = build_dir.0.join("app.writ");
+    let interpreted = run(
+        Command::new(env!("CARGO_BIN_EXE_writ"))
+            .arg("run")
+            .arg(&source),
+        "files-interpreted",
+    );
+    assert_eq!(compiled.0, Some(101), "{compiled:?}");
+    assert_eq!(compiled.1, interpreted.1);
+    assert_eq!(compiled.3, 1);
+    assert_eq!(compiled.0, interpreted.0, "{interpreted:?}");
+    let first_line = |s: &str| s.lines().next().unwrap_or("").to_string();
+    assert_eq!(first_line(&compiled.2), first_line(&interpreted.2));
+    assert!(
+        compiled.1.contains("err NotText { path: bin.dat }"),
+        "{}",
+        compiled.1
+    );
+}

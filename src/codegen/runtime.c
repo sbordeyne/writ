@@ -12,6 +12,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 enum { KIND_DATA = 0, KIND_LIST = 1, KIND_STRING = 2, KIND_BIG = 3, KIND_FN = 4, KIND_MAP = 5 };
 /* Field kinds, one letter each in writ_desc.kinds. */
@@ -871,6 +876,201 @@ void writ_main_error(int64_t kind, int64_t bits) {
     fflush(stdout);
     fprintf(stderr, "error: %.*s\n", (int)b.len, b.data ? b.data : "");
     exit(1);
+}
+
+/* ------------------------------------------------------------ files */
+
+/* An `Fs` or `Fs.Read` is its directory, relative to the working directory:
+ * a string, or null for the working directory itself. Paths resolve inside
+ * it as the interpreter resolves them: `..` cannot leave it, and a leading
+ * `/` is ignored. */
+
+/* The descriptors an `Fs` method builds its result with. */
+typedef struct fs_types {
+    const writ_desc *ok, *err, *not_found, *denied, *not_text, *io, *list;
+} fs_types;
+
+enum { NOT_TEXT = -1 };
+
+/* `given` resolved inside `scope` (malloc'd), or NULL when it leaves it. */
+static char *fs_resolve(const obj *scope, const obj *given) {
+    size_t cap = (scope ? (size_t)blen(scope) : 0) + (size_t)blen(given) + 2;
+    char *out = malloc(cap);
+    if (!out) out_of_memory();
+    size_t len = 0, floor;
+    const obj *parts[2] = {scope, given};
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 1) floor = len;
+        const obj *p = parts[pass];
+        if (!p) continue;
+        const char *b = bytes(p);
+        size_t n = (size_t)blen(p), i = 0;
+        while (i <= n) {
+            size_t j = i;
+            while (j < n && b[j] != '/') j++;
+            size_t k = j - i;
+            if (k == 0 || (k == 1 && b[i] == '.')) {
+            } else if (pass == 1 && k == 2 && b[i] == '.' && b[i + 1] == '.') {
+                if (len == floor) { free(out); return NULL; }
+                while (len > floor && out[len - 1] != '/') len--;
+                if (len > floor) len--;
+            } else {
+                if (len) out[len++] = '/';
+                memcpy(out + len, b + i, k);
+                len += k;
+            }
+            i = j + 1;
+        }
+    }
+    out[len] = 0;
+    return out;
+}
+
+/* The path as the OS sees it: "." for the working directory. */
+static const char *os_path(const char *p) { return *p ? p : "."; }
+
+int64_t writ_fs_inside(const obj *scope, const obj *dir) {
+    char *p = fs_resolve(scope, dir);
+    free(p);
+    return p != NULL;
+}
+
+obj *writ_fs_within(const obj *scope, const obj *dir) {
+    char *p = fs_resolve(scope, dir);
+    obj *s = new_string(p, strlen(p));
+    free(p);
+    return s;
+}
+
+static obj *fs_ok(const fs_types *t, int64_t payload) {
+    obj *r = writ_alloc(t->ok, 1);
+    r->slots[0] = payload;
+    return r;
+}
+
+/* `Err(Fs.Error...)` for an errno value, as Rust's `io::ErrorKind` sorts it. */
+static obj *fs_err(const fs_types *t, int code, const obj *given) {
+    const writ_desc *d = t->io;
+    if (code == ENOENT) d = t->not_found;
+    else if (code == EACCES || code == EPERM) d = t->denied;
+    else if (code == NOT_TEXT) d = t->not_text;
+    obj *e = writ_alloc(d, 1);
+    if (d == t->io) {
+        buf m = {0};
+        const char *what = strerror(code);
+        put(&m, what, strlen(what));
+        char s[32];
+        put(&m, s, (size_t)snprintf(s, sizeof s, " (os error %d)", code));
+        e->slots[0] = (int64_t)finish(&m);
+    } else {
+        writ_retain((obj *)given);
+        e->slots[0] = (int64_t)given;
+    }
+    obj *r = writ_alloc(t->err, 1);
+    r->slots[0] = (int64_t)e;
+    return r;
+}
+
+/* Strict UTF-8, as Rust's `String` requires. */
+static int valid_utf8(const unsigned char *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        unsigned c = s[i];
+        size_t len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+        if (!len || i + len > n) return 0;
+        uint32_t cp = len == 1 ? c : c & (0x7F >> len);
+        for (size_t k = 1; k < len; k++) {
+            if ((s[i + k] & 0xC0) != 0x80) return 0;
+            cp = (cp << 6) | (s[i + k] & 0x3F);
+        }
+        static const uint32_t least[] = {0, 0, 0x80, 0x800, 0x10000};
+        if (cp < least[len] || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return 0;
+        i += len;
+    }
+    return 1;
+}
+
+obj *writ_fs_read(const obj *scope, const obj *given, const fs_types *t) {
+    char *p = fs_resolve(scope, given);
+    if (!p) return fs_err(t, EACCES, given);
+    int fd = open(os_path(p), O_RDONLY);
+    free(p);
+    if (fd < 0) return fs_err(t, errno, given);
+    buf b = {0};
+    char chunk[65536];
+    ssize_t n;
+    while ((n = read(fd, chunk, sizeof chunk)) > 0) put(&b, chunk, (size_t)n);
+    int code = errno;
+    close(fd);
+    if (n < 0) { free(b.data); return fs_err(t, code, given); }
+    if (!valid_utf8((const unsigned char *)b.data, b.len)) {
+        free(b.data);
+        return fs_err(t, NOT_TEXT, given);
+    }
+    return fs_ok(t, (int64_t)finish(&b));
+}
+
+/* Creates the directories above `path`, as `create_dir_all` does. */
+static int make_parents(char *path) {
+    for (char *c = path + 1; *c; c++) {
+        if (*c != '/') continue;
+        *c = 0;
+        struct stat st;
+        int code = mkdir(path, 0777) == 0 ? 0 : errno;
+        if (code && stat(path, &st) == 0 && S_ISDIR(st.st_mode)) code = 0;
+        *c = '/';
+        if (code) return code;
+    }
+    return 0;
+}
+
+obj *writ_fs_write(const obj *scope, const obj *given, const obj *text, const fs_types *t) {
+    char *p = fs_resolve(scope, given);
+    if (!p) return fs_err(t, EACCES, given);
+    int code = make_parents(p);
+    int fd = code ? -1 : open(os_path(p), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    free(p);
+    if (fd < 0) return fs_err(t, code ? code : errno, given);
+    const char *b = bytes(text);
+    size_t left = (size_t)blen(text);
+    while (left > 0) {
+        ssize_t n = write(fd, b, left);
+        if (n < 0) { code = errno; close(fd); return fs_err(t, code, given); }
+        b += n;
+        left -= (size_t)n;
+    }
+    close(fd);
+    return fs_ok(t, 0);
+}
+
+obj *writ_fs_remove(const obj *scope, const obj *given, const fs_types *t) {
+    char *p = fs_resolve(scope, given);
+    if (!p) return fs_err(t, EACCES, given);
+    int failed = unlink(os_path(p));
+    free(p);
+    return failed ? fs_err(t, errno, given) : fs_ok(t, 0);
+}
+
+static int by_bytes(const void *a, const void *b) {
+    return (int)writ_str_cmp(*(obj *const *)a, *(obj *const *)b);
+}
+
+obj *writ_fs_list(const obj *scope, const obj *given, const fs_types *t) {
+    char *p = fs_resolve(scope, given);
+    if (!p) return fs_err(t, EACCES, given);
+    DIR *d = opendir(os_path(p));
+    free(p);
+    if (!d) return fs_err(t, errno, given);
+    obj *l = writ_list_new(t->list, 0);
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        l = writ_list_push_owned(l, 0);
+        l->slots[2 + l->slots[0] - 1] = (int64_t)new_string(e->d_name, strlen(e->d_name));
+    }
+    closedir(d);
+    qsort(&l->slots[2], (size_t)l->slots[0], sizeof(int64_t), by_bytes);
+    return fs_ok(t, (int64_t)l);
 }
 
 /* ------------------------------------------------------------ entry */

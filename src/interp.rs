@@ -1755,9 +1755,7 @@ impl<'e, 'a> Interp<'e, 'a> {
                 return self.fs(name, (&kind, &scope), &arg, caller, span);
             }
             (NET, "stub", Some(Cap(..))) => return self.net(name, &arg),
-            (NET, _, Some(Cap(..))) if self.host == Host::Real => {
-                return fail("`Net` is not available in `writ run` yet", caller, span);
-            }
+            (NET, "get" | "post", Some(Cap(..))) if self.host == Host::Real => real_net(name, &arg),
             (NET, _, Some(Cap(..))) => return self.net(name, &arg),
             (DB_WRITE, "read_only", Some(Cap(..))) => Cap(Rc::from(DB_READ), Rc::from("")),
             (DB_TABLE, _, Some(table)) => return self.table(name, &table, &arg),
@@ -1897,6 +1895,43 @@ fn real_fs<'a>(
     })
 }
 
+/// `Net.get` and `Net.post` under `writ run`, over HTTP (`crate::net`).
+fn real_net<'a>(name: &str, arg: &dyn Fn(usize) -> Option<Value<'a>>) -> Value<'a> {
+    let string = |i: usize| match arg(i) {
+        Some(Value::Str(s)) => s.to_string(),
+        _ => String::new(),
+    };
+    let url = string(0);
+    let (body, timeout_at) = if name == "post" {
+        (Some(string(1)), 2)
+    } else {
+        (None, 1)
+    };
+    let ms = match arg(timeout_at) {
+        Some(Value::Int(n)) => u64::try_from(n).unwrap_or(u64::MAX),
+        _ => u64::MAX,
+    };
+    let method = if name == "post" { "POST" } else { "GET" };
+    let timeout = std::time::Duration::from_millis(ms);
+    match crate::net::request(method, &url, body.as_deref(), timeout) {
+        Ok(r) => ok(data(
+            "std.net::Net::Response",
+            "std.net::Net::Response",
+            vec![
+                ("status".to_string(), Value::Int(i128::from(r.status))),
+                ("body".to_string(), text(&r.body)),
+            ],
+        )),
+        Err(crate::net::NetError::Timeout) => err(error(NET_ERROR, "Timeout", &[])),
+        Err(crate::net::NetError::InvalidUrl) => {
+            err(error(NET_ERROR, "InvalidUrl", &[("url", text(&url))]))
+        }
+        Err(crate::net::NetError::Unreachable(m)) => {
+            err(error(NET_ERROR, "Unreachable", &[("message", text(&m))]))
+        }
+    }
+}
+
 fn text<'a>(s: &str) -> Value<'a> {
     Value::Str(Rc::from(s))
 }
@@ -1943,6 +1978,10 @@ impl<'e, 'a> Interp<'e, 'a> {
             ))
         };
         let Some(path) = fake_path(scope, &given) else {
+            if name == "within" {
+                let message = format!("`within` cannot leave its directory: {given}");
+                return fail(message, caller, span);
+            }
             return Ok(denied());
         };
         let not_found = || err(error(FS_ERROR, "NotFound", &[("path", text(&given))]));

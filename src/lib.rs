@@ -15,6 +15,7 @@ pub(crate) mod interp;
 pub mod lexer;
 pub mod lsp;
 pub mod naming;
+pub mod net;
 pub mod parser;
 pub mod program;
 pub mod query;

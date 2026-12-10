@@ -181,6 +181,18 @@ pub enum RtOp {
     /// `env, names`: a narrowed `Env`.
     EnvOnly,
     ClockNow,
+    /// `fs, path`: `Fs.read`, a `Result` of type `n`.
+    FsRead(usize),
+    /// `fs, path, text`: `Fs.write`, a `Result` of type `n`.
+    FsWrite(usize),
+    /// `fs, dir`: `Fs.list`, a `Result` of type `n`.
+    FsList(usize),
+    /// `fs, path`: `Fs.remove`, a `Result` of type `n`.
+    FsRemove(usize),
+    /// `fs, dir`: true when dir stays inside the capability's directory.
+    FsInside,
+    /// `fs, dir`: the capability narrowed to dir.
+    FsWithin,
     /// `low, high`, with `low < high` checked before.
     RandomInt,
     /// Ends the program with an exit status.

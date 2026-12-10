@@ -69,6 +69,12 @@ const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_env_get", &['p', 'p', 'p', 'p'], &['p']),
     ("writ_env_only", &['p', 'p'], &['p']),
     ("writ_clock_now", &[], &['i']),
+    ("writ_fs_read", &['p', 'p', 'p'], &['p']),
+    ("writ_fs_write", &['p', 'p', 'p', 'p'], &['p']),
+    ("writ_fs_list", &['p', 'p', 'p'], &['p']),
+    ("writ_fs_remove", &['p', 'p', 'p'], &['p']),
+    ("writ_fs_inside", &['p', 'p'], &['i']),
+    ("writ_fs_within", &['p', 'p'], &['p']),
     ("writ_random_int", &['i', 'i'], &['i']),
     ("writ_exit", &['i'], &[]),
     ("writ_int_add", &['i', 'i'], &['i']),
@@ -99,6 +105,8 @@ struct Backend<'p> {
     units: HashMap<(usize, usize), DataId>,
     /// Static big integers for literals that do not fit a word.
     bigs: HashMap<i128, DataId>,
+    /// The descriptors each `Fs` result type is built with, by result type.
+    fs_tables: HashMap<usize, DataId>,
     ptr: Type,
 }
 
@@ -131,6 +139,7 @@ pub fn object(program: &Program) -> Result<Vec<u8>, String> {
         descs: HashMap::new(),
         units: HashMap::new(),
         bigs: HashMap::new(),
+        fs_tables: HashMap::new(),
         ptr,
     };
     for (i, f) in program.funcs.iter().enumerate() {
@@ -315,6 +324,40 @@ impl Backend<'_> {
         d.write_data_addr(8, desc, 0);
         let id = self.data(format!("writ_big_{}", self.bigs.len()), d)?;
         self.bigs.insert(n, id);
+        Ok(id)
+    }
+
+    /// The runtime's `fs_types` for the result type `res`: `Ok`, `Err`, the
+    /// four `Fs.Error` variants, and the list type of `Fs.list`.
+    fn fs_table(&mut self, res: usize) -> Result<DataId, String> {
+        if let Some(id) = self.fs_tables.get(&res) {
+            return Ok(*id);
+        }
+        let types = &self.program.types;
+        let field = |t: usize, v: usize| types[t].field(v, 0);
+        let Some(Ty::Obj(err)) = field(res, 1) else {
+            return Err("an `Fs` result without `Fs.Error`".into());
+        };
+        let list = match field(res, 0) {
+            Some(Ty::Obj(l)) if matches!(types[l], ObjType::List { .. }) => Some(l),
+            _ => None,
+        };
+        let mut descs = vec![self.desc(res, 0)?, self.desc(res, 1)?];
+        for v in 0..4 {
+            descs.push(self.desc(err, v)?);
+        }
+        if let Some(l) = list {
+            descs.push(self.desc(l, 0)?);
+        }
+        let mut d = DataDescription::new();
+        d.define(vec![0u8; 8 * 7].into_boxed_slice());
+        d.set_align(8);
+        for (i, id) in descs.into_iter().enumerate() {
+            let gv = self.module.declare_data_in_data(id, &mut d);
+            d.write_data_addr(8 * i as u32, gv, 0);
+        }
+        let id = self.data(format!("writ_fs_types_{res}"), d)?;
+        self.fs_tables.insert(res, id);
         Ok(id)
     }
 
@@ -781,6 +824,15 @@ impl Gen<'_, '_, '_> {
         for part in message {
             match part {
                 Part::Text(t) => self.text(t)?,
+                Part::Value(_, Ty::Obj(n))
+                    if matches!(self.backend.program.types[*n], ObjType::Cap { .. }) =>
+                {
+                    let ObjType::Cap { id } = &self.backend.program.types[*n] else {
+                        continue;
+                    };
+                    let shown = format!("<{}>", id.rsplit("::").next().unwrap_or(id));
+                    self.text(&shown)?;
+                }
                 Part::Value(o, ty) => {
                     let v = self.operand(o)?;
                     match ty {
@@ -1139,6 +1191,24 @@ impl Gen<'_, '_, '_> {
                 let value = self.slot_of(values[2], self.operand_ty(&args[2]));
                 self.call1("writ_map_insert", &[values[0], key, value])?
             }
+            RtOp::FsRead(res) | RtOp::FsWrite(res) | RtOp::FsList(res) | RtOp::FsRemove(res) => {
+                let table_id = self.backend.fs_table(res)?;
+                let table = self.data_addr(table_id);
+                let name = match op {
+                    RtOp::FsRead(_) => "writ_fs_read",
+                    RtOp::FsWrite(_) => "writ_fs_write",
+                    RtOp::FsList(_) => "writ_fs_list",
+                    _ => "writ_fs_remove",
+                };
+                let mut all = values.clone();
+                all.push(table);
+                self.call1(name, &all)?
+            }
+            RtOp::FsInside => {
+                let inside = self.call1("writ_fs_inside", &values)?;
+                self.b.ins().icmp_imm_s(IntCC::NotEqual, inside, 0)
+            }
+            RtOp::FsWithin => self.call1("writ_fs_within", &values)?,
             RtOp::ConsolePrint | RtOp::ConsoleWrite | RtOp::ConsoleError => {
                 let name = match op {
                     RtOp::ConsolePrint => "writ_console_print",
