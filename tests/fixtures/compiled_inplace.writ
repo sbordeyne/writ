@@ -1,0 +1,65 @@
+use std.collections.Map
+use std.collections.Set
+
+pub record Bag
+    intent "Items and a count."
+    items: List<Int>
+    count: Int where >= 0
+    tags: Set<String>
+end Bag
+
+pub record Span
+    intent "An ordered pair."
+    lo: Int
+    hi: Int
+    invariant self.lo <= self.hi
+end Span
+
+pub fn fill(n: Int where >= 0) -> Bag
+    intent "A bag of 0..n, built in place."
+do
+    var bag = Bag { items: List.empty(), count: 0, tags: Set.empty() }
+    for i in 0..n do
+        bag.items = bag.items.push(i)
+        bag = bag with { count: bag.count + 1 }
+        bag.tags = bag.tags.insert(f"t{i % 3}")
+    end for
+    bag
+end fill
+
+test "updates in place keep values apart" do
+    var bag = fill(3)
+    let before = bag
+    bag.items = bag.items.push(9)
+    bag = bag with { count: 4 }
+    assert before.items == [0, 1, 2] and before.count == 3
+    assert bag.items == [0, 1, 2, 9] and bag.count == 4
+    var m = Map.empty().insert(key: "a", value: 1)
+    let kept = m
+    m = m.insert(key: "a", value: 2)
+    assert kept.get("a") == Some(1) and m.get("a") == Some(2)
+    var xs = [1]
+    let ys = xs
+    xs = xs.push(2)
+    assert ys == [1] and xs == [1, 2]
+end test
+
+test "big bags" do
+    let bag = fill(20_000)
+    assert bag.count == 20_000 and bag.items.at(19_999) == 19_999
+    assert bag.tags.items() == ["t0", "t1", "t2"]
+    var swapped = Bag { items: [1, 2], count: 2, tags: Set.empty() }
+    swapped = swapped with { items: [swapped.count, 0], count: swapped.items.len() }
+    assert swapped.items == [2, 0]
+end test
+
+test "an in-place update still checks the invariant" do
+    var span = Span { lo: 1, hi: 2 }
+    span.hi = 5
+    span.lo = 9
+end test
+
+test "an in-place with still checks refinements" do
+    var bag = fill(0)
+    bag = bag with { count: -1 }
+end test

@@ -1053,6 +1053,24 @@ impl<'e, 'a> Lowering<'e, 'a> {
 
     // ------------------------------------------------------------ records
 
+    /// True when `t` carries a refinement, directly or through an alias.
+    fn refined(&self, module: usize, t: &Type) -> bool {
+        match &t.kind {
+            TypeKind::Refined { .. } => true,
+            TypeKind::Named { path, .. } => {
+                let def = path
+                    .iter()
+                    .rev()
+                    .find_map(|i| self.env.def_at(module, i.span));
+                match def.and_then(|d| self.env.items.get(d)) {
+                    Some(Item::Alias { module, decl }) => self.refined(*module, &decl.ty),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// The refinements of a record's fields, as the interpreter checks them
     /// when the record is built or changed with `with`.
     fn field_refinements(&mut self, cx: &mut Cx, obj: Operand, ty: usize, def: &DefId) -> R<()> {
@@ -1061,6 +1079,9 @@ impl<'e, 'a> Lowering<'e, 'a> {
         };
         let (module, decl) = (*module, *decl);
         for (i, fd) in decl.fields.iter().enumerate() {
+            if !self.refined(module, &fd.ty) {
+                continue;
+            }
             let fty = self.field_ty(ty, 0, i);
             let f = cx.set(
                 fty,
@@ -1141,30 +1162,13 @@ impl<'e, 'a> Lowering<'e, 'a> {
         index: usize,
         v: Operand,
     ) -> Operand {
-        let count = self.data(ty)[0].fields.len();
-        let mut fields = Vec::new();
-        for i in 0..count {
-            if i == index {
-                fields.push(v.clone());
-            } else {
-                let fty = self.field_ty(ty, 0, i);
-                fields.push(cx.set(
-                    fty,
-                    Rvalue::Field {
-                        obj: obj.clone(),
-                        ty,
-                        variant: 0,
-                        index: i,
-                    },
-                ));
-            }
-        }
         cx.set(
             Ty::Obj(ty),
-            Rvalue::New {
+            Rvalue::Update {
+                obj,
                 ty,
-                variant: 0,
-                fields,
+                index,
+                value: v,
             },
         )
     }
@@ -1204,7 +1208,9 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 cx.names.insert((m, format!("local:{}", name.span.lo)), l);
             }
             StmtKind::Assign { target, value } => {
-                if self.push_in_place(cx, target, value)? {
+                if self.push_in_place(cx, target, value)?
+                    || self.with_in_place(cx, target, value)?
+                {
                     return Ok(());
                 }
                 let v = self.expr(cx, value)?;
@@ -1274,13 +1280,25 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let ExprKind::Call { callee, args } = &value.kind else {
             return Ok(false);
         };
-        let (ExprKind::Name(_), ExprKind::Field { base, name }) = (&target.kind, &callee.kind)
-        else {
+        let ExprKind::Field { base, name } = &callee.kind else {
             return Ok(false);
         };
-        let same = matches!(base.kind, ExprKind::Name(_))
-            && self.env.def_at(m, base.span).is_some()
-            && self.env.def_at(m, base.span) == self.env.def_at(m, target.span);
+        // The collection is a variable, or a field of one (`x.f = x.f.push(v)`).
+        let place = |e: &Expr| -> Option<(Option<DefId>, Option<String>)> {
+            match &e.kind {
+                ExprKind::Name(_) => Some((self.env.def_at(m, e.span).cloned(), None)),
+                ExprKind::Field { base: b, name: f }
+                    if matches!(b.kind, ExprKind::Name(_) | ExprKind::SelfRef) =>
+                {
+                    Some((self.env.def_at(m, b.span).cloned(), Some(f.name.clone())))
+                }
+                _ => None,
+            }
+        };
+        let (Some(t), Some(r)) = (place(target), place(base)) else {
+            return Ok(false);
+        };
+        let same = t.0.is_some() && t == r;
         let owner = match self.checked_of(cx, base) {
             Some(CheckedTy::Named(d, _)) => d.0,
             _ => return Ok(false),
@@ -1295,18 +1313,100 @@ impl<'e, 'a> Lowering<'e, 'a> {
         if !same || args.len() != params.len() {
             return Ok(false);
         }
-        let l = self.place(cx, target.span)?;
+        let field = match (&target.kind, &t.1) {
+            (ExprKind::Field { base: record, .. }, Some(f)) => {
+                let rt = self.ty_of(cx, record)?;
+                let (Ty::Obj(ty), Some(def)) = (rt, self.checked_of(cx, record)) else {
+                    return Ok(false);
+                };
+                let Some(index) = self.field_index(ty, f) else {
+                    return Ok(false);
+                };
+                Some((self.place(cx, record.span)?, ty, index, rt, def))
+            }
+            _ => None,
+        };
         let mut ordered = vec![Operand::Unit; params.len()];
         for (i, a) in args.iter().enumerate() {
             let slot = match &a.label {
                 Some(label) => params.iter().position(|p| *p == label.name).unwrap_or(i),
                 None => i,
             };
-            ordered[slot] = self.expr(cx, &a.value)?;
+            let v = self.expr(cx, &a.value)?;
+            let vt = Self::operand_ty(cx, &v);
+            ordered[slot] = Operand::Local(cx.hold(vt, v));
         }
+        let l = match &field {
+            Some((record, ty, index, _, _)) => {
+                let ct = self.field_ty(*ty, 0, *index);
+                let taken = Rvalue::Take {
+                    obj: Operand::Local(*record),
+                    ty: *ty,
+                    index: *index,
+                };
+                match cx.set(ct, taken) {
+                    Operand::Local(c) => c,
+                    _ => return Ok(false),
+                }
+            }
+            None => self.place(cx, target.span)?,
+        };
         let mut all = vec![Operand::Local(l)];
         all.extend(ordered);
         cx.emit(Stmt::Set(l, Rvalue::Runtime { op, args: all }));
+        if let Some((record, ty, index, rt, def)) = field {
+            let update = Rvalue::Update {
+                obj: Operand::Local(record),
+                ty,
+                index,
+                value: Operand::Local(l),
+            };
+            cx.emit(Stmt::Set(record, update));
+            if let CheckedTy::Named(def, _) = def {
+                self.invariants(cx, Operand::Local(record), rt, &def)?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// `x = x with { .. }`: the values first, then each field set on `x`
+    /// itself, in place when it is unique. False when the statement is not one.
+    fn with_in_place(&mut self, cx: &mut Cx, target: &'a Expr, value: &'a Expr) -> R<bool> {
+        let m = cx.module;
+        let (ExprKind::Name(_), ExprKind::With { base, fields }) = (&target.kind, &value.kind)
+        else {
+            return Ok(false);
+        };
+        let same = matches!(base.kind, ExprKind::Name(_))
+            && self.env.def_at(m, base.span).is_some()
+            && self.env.def_at(m, base.span) == self.env.def_at(m, target.span);
+        let bt = self.ty_of(cx, value)?;
+        let (true, Ty::Obj(ty)) = (same, bt) else {
+            return Ok(false);
+        };
+        let l = self.place(cx, target.span)?;
+        let mut updates = Vec::new();
+        for fi in fields {
+            let x = self.expr(cx, &fi.value)?;
+            let Some(index) = self.field_index(ty, &fi.name.name) else {
+                return Err(self.unsupported(m, fi.name.span, "this field"));
+            };
+            let fty = self.field_ty(ty, 0, index);
+            updates.push((index, Operand::Local(cx.hold(fty, x))));
+        }
+        for (index, x) in updates {
+            let update = Rvalue::Update {
+                obj: Operand::Local(l),
+                ty,
+                index,
+                value: x,
+            };
+            cx.emit(Stmt::Set(l, update));
+        }
+        if let Some(CheckedTy::Named(def, _)) = self.checked_of(cx, value) {
+            self.field_refinements(cx, Operand::Local(l), ty, &def)?;
+            self.invariants(cx, Operand::Local(l), bt, &def)?;
+        }
         Ok(true)
     }
 
@@ -1321,7 +1421,6 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 Ok(())
             }
             ExprKind::Field { base, name } => {
-                let current = self.expr(cx, base)?;
                 let bt = self.ty_of(cx, base)?;
                 let Ty::Obj(ty) = bt else {
                     return Err(self.unsupported(m, target.span, "assigning here"));
@@ -1329,6 +1428,22 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 let Some(index) = self.field_index(ty, &name.name) else {
                     return Err(self.unsupported(m, name.span, "this field"));
                 };
+                if matches!(base.kind, ExprKind::Name(_) | ExprKind::SelfRef) {
+                    // `x.f = v` changes `x` itself, in place when it is unique.
+                    let l = self.place(cx, base.span)?;
+                    let update = Rvalue::Update {
+                        obj: Operand::Local(l),
+                        ty,
+                        index,
+                        value: v,
+                    };
+                    cx.emit(Stmt::Set(l, update));
+                    if let Some(CheckedTy::Named(def, _)) = self.checked_of(cx, base) {
+                        self.invariants(cx, Operand::Local(l), bt, &def)?;
+                    }
+                    return Ok(());
+                }
+                let current = self.expr(cx, base)?;
                 let updated = self.replace_field(cx, current, ty, index, v);
                 if let Some(CheckedTy::Named(def, _)) = self.checked_of(cx, base) {
                     self.invariants(cx, updated.clone(), bt, &def)?;

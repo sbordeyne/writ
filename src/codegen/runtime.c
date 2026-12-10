@@ -1100,6 +1100,37 @@ obj *writ_list_push_owned(obj *l, int64_t item) {
     return l;
 }
 
+/* Field `index`, owned by the caller: moved out of a record no one else
+ * holds (an `Update` refills the slot next), else retained. */
+int64_t writ_take(obj *o, int64_t index) {
+    int64_t bits = o->slots[index];
+    if (o->rc == 1) {
+        o->slots[index] = 0;
+    } else {
+        writ_retain(slot_obj(o->desc->kinds[index], bits));
+    }
+    return bits;
+}
+
+/* A record with field `index` set to `bits`; both are given up by the
+ * caller. Changed in place when no one else holds the record. */
+obj *writ_update(obj *o, int64_t index, int64_t bits) {
+    const writ_desc *d = o->desc;
+    if (o->rc == 1) {
+        writ_release(slot_obj(d->kinds[index], o->slots[index]));
+        o->slots[index] = bits;
+        return o;
+    }
+    obj *c = writ_alloc(d, d->nfields);
+    for (int64_t i = 0; i < d->nfields; i++) {
+        c->slots[i] = o->slots[i];
+        if (i != index) writ_retain(slot_obj(d->kinds[i], o->slots[i]));
+    }
+    c->slots[index] = bits;
+    writ_release(o);
+    return c;
+}
+
 /* ------------------------------------------------------------ failures */
 
 static buf msg;

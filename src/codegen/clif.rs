@@ -12,6 +12,7 @@
 
 use super::ir::{
     Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty, movable,
+    unread,
 };
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -59,6 +60,8 @@ const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_list_at", &['p', 'i'], &['i']),
     ("writ_list_push", &['p', 'i'], &['p']),
     ("writ_list_push_owned", &['p', 'i'], &['p']),
+    ("writ_update", &['p', 'i', 'i'], &['p']),
+    ("writ_take", &['p', 'i'], &['i']),
     ("writ_map_new", &['p'], &['p']),
     ("writ_map_get", &['p', 'i', 'p', 'p'], &['p']),
     ("writ_map_insert", &['p', 'i', 'i'], &['p']),
@@ -504,6 +507,7 @@ impl Backend<'_> {
             result: f.result,
             refs: HashMap::new(),
             movable: movable(f),
+            unread: unread(f),
         };
         g.vars = f
             .locals
@@ -606,6 +610,8 @@ struct Gen<'b, 'p, 'f> {
     refs: HashMap<FuncId, FuncRef>,
     /// Locals read once, moved out of rather than copied (`ir::movable`).
     movable: Vec<bool>,
+    /// Locals never read, released as soon as they are set (`ir::unread`).
+    unread: Vec<bool>,
 }
 
 impl Gen<'_, '_, '_> {
@@ -817,6 +823,24 @@ impl Gen<'_, '_, '_> {
                 self.b.def_var(self.vars[*l], v);
                 self.drop_last_reads(&args[1..].iter().collect::<Vec<_>>());
             }
+            Stmt::Set(
+                l,
+                Rvalue::Update {
+                    obj: Operand::Local(o),
+                    index,
+                    value,
+                    ..
+                },
+            ) if o == l => {
+                // `l = l with { .. }`: the record is consumed, so it can change in place.
+                let record = self.b.use_var(self.vars[*l]);
+                let vty = self.operand_ty(value);
+                let v = self.owned(value)?;
+                let bits = self.slot_of(v, vty);
+                let i = self.b.ins().iconst(types::I64, *index as i64);
+                let r = self.call1("writ_update", &[record, i, bits])?;
+                self.b.def_var(self.vars[*l], r);
+            }
             Stmt::Set(l, rv) => {
                 let v = self.rvalue(rv, self.var_tys[*l])?;
                 if !matches!(
@@ -829,6 +853,13 @@ impl Gen<'_, '_, '_> {
                     self.drop_last_reads(&rv.operands());
                 }
                 self.assign(*l, v);
+                if self.unread[*l] && self.var_tys[*l].is_counted() {
+                    let ty = self.var_tys[*l];
+                    let v = self.b.use_var(self.vars[*l]);
+                    self.release(v, ty);
+                    let zero = self.b.ins().iconst(self.backend.clif_ty(ty), 0);
+                    self.b.def_var(self.vars[*l], zero);
+                }
             }
             Stmt::If { cond, then, els } => {
                 let c = self.operand(cond)?;
@@ -1036,6 +1067,21 @@ impl Gen<'_, '_, '_> {
                 self.b.ins().ishl_imm_u(ty, 1)
             }
             Rvalue::Runtime { op, args } => self.runtime(*op, args, want)?,
+            Rvalue::Take { obj, index, .. } => {
+                let record = self.operand(obj)?;
+                let i = self.b.ins().iconst(types::I64, *index as i64);
+                self.call1("writ_take", &[record, i])?
+            }
+            Rvalue::Update {
+                obj, index, value, ..
+            } => {
+                let record = self.owned(obj)?;
+                let vty = self.operand_ty(value);
+                let v = self.owned(value)?;
+                let bits = self.slot_of(v, vty);
+                let i = self.b.ins().iconst(types::I64, *index as i64);
+                self.call1("writ_update", &[record, i, bits])?
+            }
             Rvalue::Closure { ty, func, captures } => {
                 let desc_id = self.backend.desc(*ty, 0)?;
                 let desc = self.data_addr(desc_id);

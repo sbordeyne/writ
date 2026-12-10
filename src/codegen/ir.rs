@@ -276,6 +276,23 @@ pub enum Rvalue {
         variant: usize,
         index: usize,
     },
+    /// A copy of record `obj` (of type `ty`) with field `index` set to
+    /// `value`. In `Set(l, ..)` with `l` itself as `obj`, the record is
+    /// updated in place when unique.
+    Update {
+        obj: Operand,
+        ty: usize,
+        index: usize,
+        value: Operand,
+    },
+    /// Field `index` of record `obj`, given up by the record when it is
+    /// unique (its slot is left empty until an `Update` refills it), else a
+    /// copy. Only for `x.f = x.f.push(..)`, which refills it at once.
+    Take {
+        obj: Operand,
+        ty: usize,
+        index: usize,
+    },
     /// The variant number of an enum value.
     Tag(Operand),
     /// The type number (`Program::types` index) of a heap object.
@@ -370,6 +387,8 @@ impl Rvalue {
             Rvalue::Neg { operand, .. } => vec![operand],
             Rvalue::Binary { lhs, rhs, .. } => vec![lhs, rhs],
             Rvalue::Field { obj, .. } => vec![obj],
+            Rvalue::Update { obj, value, .. } => vec![obj, value],
+            Rvalue::Take { obj, .. } => vec![obj],
             Rvalue::Call { args, .. } | Rvalue::Runtime { args, .. } => args.iter().collect(),
             Rvalue::New { fields, .. } => fields.iter().collect(),
             Rvalue::Closure { captures, .. } => captures.iter().collect(),
@@ -395,6 +414,25 @@ struct Accesses {
 /// that reads them, so no second read can see the moved-out value. The
 /// backend clears a local it moves out of.
 pub fn movable(f: &Func) -> Vec<bool> {
+    let acc = accesses(f);
+    acc.iter()
+        .enumerate()
+        .map(|(l, a)| {
+            l != f.result && a.reads.len() == 1 && a.writes.iter().all(|w| *w == a.reads[0])
+        })
+        .collect()
+}
+
+/// The locals never read: a backend may release their value once set.
+pub fn unread(f: &Func) -> Vec<bool> {
+    let acc = accesses(f);
+    acc.iter()
+        .enumerate()
+        .map(|(l, a)| l != f.result && a.reads.is_empty())
+        .collect()
+}
+
+fn accesses(f: &Func) -> Vec<Accesses> {
     let mut acc: Vec<Accesses> = f.locals.iter().map(|_| Accesses::default()).collect();
     for p in &f.params {
         acc[*p].writes.push(0);
@@ -406,12 +444,7 @@ pub fn movable(f: &Func) -> Vec<bool> {
     let mut loops = 0;
     walk(&f.body, 0, &mut loops, &mut acc);
     walk(&f.post, 0, &mut loops, &mut acc);
-    acc.iter()
-        .enumerate()
-        .map(|(l, a)| {
-            l != f.result && a.reads.len() == 1 && a.writes.iter().all(|w| *w == a.reads[0])
-        })
-        .collect()
+    acc
 }
 
 fn walk(stmts: &[Stmt], current: usize, loops: &mut usize, acc: &mut [Accesses]) {
