@@ -2824,6 +2824,16 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     },
                 ));
             }
+            if owner.0 == checked::STRING && name.name == "from_codes" {
+                let ret = self.ty_of(cx, e)?;
+                let Ty::Obj(opt) = ret else {
+                    return Err(self.unsupported(m, e.span, "`String.from_codes` here"));
+                };
+                let values = self.args(cx, args)?;
+                let args = values.into_iter().map(|(_, v, _)| v).collect();
+                let op = RtOp::StrFromCodes(opt);
+                return Ok(cx.set(ret, Rvalue::Runtime { op, args }));
+            }
             if owner.0 == BYTES && matches!(name.name.as_str(), "empty" | "of") {
                 let bt = self.ty_of(cx, e)?;
                 let values = self.args(cx, args)?;
@@ -3331,6 +3341,8 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (checked::STRING, "to_int") => rt(RtOp::StrToInt(obj(ret)), args),
             (checked::STRING, "chars") => rt(RtOp::StrChars(obj(ret)), args),
             (checked::STRING, "to_bytes") => rt(RtOp::StrToBytes, args),
+            (checked::STRING, "to_float") => rt(RtOp::StrToFloat(obj(ret)), args),
+            (checked::STRING, "codes") => rt(RtOp::StrCodes(obj(ret)), args),
             (BYTES, "len") => rt(RtOp::BytesLen, args),
             (BYTES, "at") => rt(RtOp::BytesAt, args),
             (BYTES, "slice") => rt(RtOp::BytesSlice, args),

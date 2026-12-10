@@ -1,0 +1,42 @@
+pub enum Data
+    intent "A document in any format: the common tree that formats read and write."
+    Null
+    Bool(Bool)
+    Int(Int)
+    Float(Float)
+    Text(String)
+    Bytes(Bytes)
+    List(List<Data>)
+    Table(List<Data.Entry>)
+end Data
+
+pub record Data.Entry
+    intent "A key and its value in a table, which keeps its entries in order."
+    key: String
+    value: Data
+end Entry
+
+pub record Data.Error
+    intent "Why a document does not fit a type: where, and what was expected."
+    path: String
+    expected: String
+    found: String
+end Error
+
+impl Data
+    pub fn get(self, key: String) -> Option<Data>
+        intent "The value of the first entry with this key, if this is a table that has one."
+    do
+        match self
+        case Table(entries) then
+            for e in entries do
+                if e.key == key then
+                    return Some(e.value)
+                end if
+            end for
+            None
+        case _ then
+            None
+        end match
+    end get
+end impl

@@ -1909,6 +1909,37 @@ impl<'e, 'a> Interp<'e, 'a> {
             }
             (ty::STRING, "len", Some(Str(s))) => Int(s.chars().count() as i128),
             (ty::STRING, "to_bytes", Some(Str(s))) => Bytes(Rc::from(s.as_bytes())),
+            (ty::STRING, "to_float", Some(Str(s))) => match float_text(s.trim()) {
+                Some(x) => wrap(res, "Ok", Some(Float(x))),
+                None => wrap(
+                    res,
+                    "Err",
+                    Some(Str(Rc::from(format!("not a number: {s}").as_str()))),
+                ),
+            },
+            (ty::STRING, "codes", Some(Str(s))) => List(Rc::new(
+                s.chars().map(|c| Int(i128::from(u32::from(c)))).collect(),
+            )),
+            (ty::STRING, "from_codes", None) => {
+                let mut out = String::new();
+                let mut ok = true;
+                if let Some(List(codes)) = arg(0) {
+                    for c in codes.iter() {
+                        match c {
+                            Int(n) => match u32::try_from(*n).ok().and_then(char::from_u32) {
+                                Some(ch) => out.push(ch),
+                                None => ok = false,
+                            },
+                            _ => ok = false,
+                        }
+                    }
+                }
+                if ok {
+                    wrap(opt, "Some", Some(text(&out)))
+                } else {
+                    wrap(opt, "None", None)
+                }
+            }
             (ty::BYTES, "empty", None) => Bytes(Rc::from(&[][..])),
             (ty::BYTES, "of", None) => match arg(0) {
                 Some(List(items)) => Bytes(
@@ -2311,6 +2342,42 @@ fn real_net<'a>(name: &str, arg: &dyn Fn(usize) -> Option<Value<'a>>) -> Value<'
             err(error(NET_ERROR, "Unreachable", &[("message", text(&m))]))
         }
     }
+}
+
+/// A decimal number as `String.to_float` reads it: digits with an optional
+/// sign, point and exponent (no `inf`, `NaN` or hexadecimal), correctly rounded.
+pub(crate) fn float_text(s: &str) -> Option<f64> {
+    let b = s.as_bytes();
+    let mut i = usize::from(b.first() == Some(&b'-') || b.first() == Some(&b'+'));
+    let digits = |i: &mut usize| {
+        let start = *i;
+        while *i < b.len() && b[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        *i - start
+    };
+    let whole = digits(&mut i);
+    let mut frac = 0;
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        frac = digits(&mut i);
+    }
+    if whole + frac == 0 {
+        return None;
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(b.get(i), Some(b'-' | b'+')) {
+            i += 1;
+        }
+        if digits(&mut i) == 0 {
+            return None;
+        }
+    }
+    if i != b.len() {
+        return None;
+    }
+    s.parse().ok()
 }
 
 fn text<'a>(s: &str) -> Value<'a> {

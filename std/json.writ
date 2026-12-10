@@ -1,0 +1,449 @@
+use std.data.Data
+
+pub extern type Json
+    intent "JSON text (RFC 8259): read into Data, and Data written as text."
+
+pub enum Json.Style
+    intent "How Json.write lays out text: on one line, or indented by two spaces."
+    Compact
+    Pretty
+end Style
+
+pub enum Json.Error
+    intent "Why text is not JSON, and where: line and column count from 1, in Unicode scalars."
+    Syntax { line: Int where >= 1, column: Int where >= 1, message: String }
+end Error
+
+impl Json
+    pub fn parse(text: String) -> Result<Data, Json.Error>
+        intent "The document in text. Integers stay exact at any size; a key repeated in an object is an error."
+    do
+        let codes = text.codes()
+        var at = 0
+        let value = Json.value(codes: codes, at: at, depth: 0)?
+        Json.space(codes: codes, at: at)
+        if at < codes.len() then
+            return Err(Json.error(codes: codes, at: at, message: "unexpected text after the document"))
+        end if
+        Ok(value)
+    end parse
+
+    pub fn write(data: Data, style: Json.Style) -> String
+        intent "The document as JSON text. A NaN or infinite Float, which JSON cannot hold, is written as null; bytes as base64 text."
+    do
+        Json.emit(data: data, pretty: style == Json.Style.Pretty, indent: 0)
+    end write
+
+    fn error(codes: List<Int>, at: Int, message: String) -> Json.Error
+        intent "A syntax error at position at."
+    do
+        var line = 1
+        var column = 1
+        for i in 0..if at < codes.len() then at else codes.len() end if do
+            if codes.at(i) == 10 then
+                line = line + 1
+                column = 1
+            else
+                column = column + 1
+            end if
+        end for
+        Json.Error.Syntax { line, column, message }
+    end error
+
+    fn space(codes: List<Int>, var at: Int)
+        intent "Skips spaces, tabs and line breaks."
+    do
+        while at >= 0 and at < codes.len() and (codes.at(at) == 32 or codes.at(at) == 9 or codes.at(at) == 10 or codes.at(at) == 13) do
+            at = at + 1
+        end while
+    end space
+
+    fn value(codes: List<Int>, var at: Int, depth: Int) -> Result<Data, Json.Error>
+        intent "The value starting at at, which moves past it."
+    do
+        Json.space(codes: codes, at: at)
+        if at < 0 or at >= codes.len() then
+            return Err(Json.error(codes: codes, at: at, message: "unexpected end of text"))
+        end if
+        if depth > 500 then
+            return Err(Json.error(codes: codes, at: at, message: "nested too deep"))
+        end if
+        let c = codes.at(at)
+        if c == 123 then
+            Json.table(codes: codes, at: at, depth: depth)
+        else if c == 91 then
+            Json.list(codes: codes, at: at, depth: depth)
+        else if c == 34 then
+            Ok(Data.Text(Json.string(codes: codes, at: at)?))
+        else if c == 45 or (c >= 48 and c <= 57) then
+            Json.number(codes: codes, at: at)
+        else if Json.word(codes: codes, at: at, word: "true") then
+            Ok(Data.Bool(true))
+        else if Json.word(codes: codes, at: at, word: "false") then
+            Ok(Data.Bool(false))
+        else if Json.word(codes: codes, at: at, word: "null") then
+            Ok(Data.Null)
+        else
+            Err(Json.error(codes: codes, at: at, message: "expected a value"))
+        end if
+    end value
+
+    fn word(codes: List<Int>, var at: Int, word: String) -> Bool
+        intent "True, and at moves past it, if word is at at."
+    do
+        let w = word.codes()
+        if at < 0 or at + w.len() > codes.len() then
+            return false
+        end if
+        for i in 0..w.len() do
+            if codes.at(at + i) != w.at(i) then
+                return false
+            end if
+        end for
+        at = at + w.len()
+        true
+    end word
+
+    fn expect(codes: List<Int>, var at: Int, code: Int, what: String) -> Result<Unit, Json.Error>
+        intent "Moves past code at at, or fails saying what was expected."
+    do
+        Json.space(codes: codes, at: at)
+        if at >= 0 and at < codes.len() and codes.at(at) == code then
+            at = at + 1
+            Ok(Unit)
+        else
+            Err(Json.error(codes: codes, at: at, message: f"expected {what}"))
+        end if
+    end expect
+
+    fn table(codes: List<Int>, var at: Int, depth: Int) -> Result<Data, Json.Error>
+        intent "An object, at at its opening brace."
+    do
+        at = at + 1
+        var entries: List<Data.Entry> = List.empty()
+        Json.space(codes: codes, at: at)
+        if at >= 0 and at < codes.len() and codes.at(at) == 125 then
+            at = at + 1
+            return Ok(Data.Table(entries))
+        end if
+        while true do
+            Json.space(codes: codes, at: at)
+            if at < 0 or at >= codes.len() or codes.at(at) != 34 then
+                return Err(Json.error(codes: codes, at: at, message: "expected a key in quotes"))
+            end if
+            let key_at = at
+            let key = Json.string(codes: codes, at: at)?
+            for e in entries do
+                if e.key == key then
+                    return Err(Json.error(codes: codes, at: key_at, message: f"duplicate key {key}"))
+                end if
+            end for
+            Json.expect(codes: codes, at: at, code: 58, what: "`:`")?
+            let value = Json.value(codes: codes, at: at, depth: depth + 1)?
+            entries = entries.push(Data.Entry { key, value })
+            Json.space(codes: codes, at: at)
+            if at >= 0 and at < codes.len() and codes.at(at) == 44 then
+                at = at + 1
+            else
+                Json.expect(codes: codes, at: at, code: 125, what: "`,` or `}`")?
+                return Ok(Data.Table(entries))
+            end if
+        end while
+        Ok(Data.Table(entries))
+    end table
+
+    fn list(codes: List<Int>, var at: Int, depth: Int) -> Result<Data, Json.Error>
+        intent "An array, at at its opening bracket."
+    do
+        at = at + 1
+        var items: List<Data> = List.empty()
+        Json.space(codes: codes, at: at)
+        if at >= 0 and at < codes.len() and codes.at(at) == 93 then
+            at = at + 1
+            return Ok(Data.List(items))
+        end if
+        while true do
+            let item = Json.value(codes: codes, at: at, depth: depth + 1)?
+            items = items.push(item)
+            Json.space(codes: codes, at: at)
+            if at >= 0 and at < codes.len() and codes.at(at) == 44 then
+                at = at + 1
+            else
+                Json.expect(codes: codes, at: at, code: 93, what: "`,` or `]`")?
+                return Ok(Data.List(items))
+            end if
+        end while
+        Ok(Data.List(items))
+    end list
+
+    fn hex(codes: List<Int>, at: Int) -> Int
+        intent "The four hexadecimal digits at at as a number, or -1."
+    do
+        if at < 0 or at + 4 > codes.len() then
+            return -1
+        end if
+        var n = 0
+        for i in 0..4 do
+            let c = codes.at(at + i)
+            let d = if c >= 48 and c <= 57 then
+                c - 48
+            else if c >= 97 and c <= 102 then
+                c - 87
+            else if c >= 65 and c <= 70 then
+                c - 55
+            else
+                -1
+            end if
+            if d < 0 then
+                return -1
+            end if
+            n = n * 16 + d
+        end for
+        n
+    end hex
+
+    fn string(codes: List<Int>, var at: Int) -> Result<String, Json.Error>
+        intent "A string, at at its opening quote."
+    do
+        at = at + 1
+        var out: List<Int> = List.empty()
+        while true do
+            if at < 0 or at >= codes.len() then
+                return Err(Json.error(codes: codes, at: at, message: "unterminated string"))
+            end if
+            let c = codes.at(at)
+            if c == 34 then
+                at = at + 1
+                return Ok(String.from_codes(out).unwrap())
+            end if
+            if c < 32 then
+                return Err(Json.error(codes: codes, at: at, message: "a control character in a string"))
+            end if
+            if c != 92 then
+                out = out.push(c)
+                at = at + 1
+                continue
+            end if
+            if at + 1 >= codes.len() then
+                return Err(Json.error(codes: codes, at: at, message: "unterminated string"))
+            end if
+            let e = codes.at(at + 1)
+            at = at + 2
+            if e == 34 or e == 92 or e == 47 then
+                out = out.push(e)
+            else if e == 98 then
+                out = out.push(8)
+            else if e == 102 then
+                out = out.push(12)
+            else if e == 110 then
+                out = out.push(10)
+            else if e == 114 then
+                out = out.push(13)
+            else if e == 116 then
+                out = out.push(9)
+            else if e == 117 then
+                var u = Json.hex(codes: codes, at: at)
+                if u < 0 then
+                    return Err(Json.error(codes: codes, at: at, message: "expected four hexadecimal digits"))
+                end if
+                at = at + 4
+                if u >= 55_296 and u < 56_320 then
+                    let low = if Json.word(codes: codes, at: at, word: "\\u") then
+                        Json.hex(codes: codes, at: at)
+                    else
+                        -1
+                    end if
+                    if low < 56_320 or low >= 57_344 then
+                        return Err(Json.error(codes: codes, at: at, message: "a lone surrogate"))
+                    end if
+                    at = at + 4
+                    u = 65_536 + (u - 55_296) * 1_024 + (low - 56_320)
+                else if u >= 56_320 and u < 57_344 then
+                    return Err(Json.error(codes: codes, at: at, message: "a lone surrogate"))
+                end if
+                out = out.push(u)
+            else
+                return Err(Json.error(codes: codes, at: at - 1, message: "an unknown escape"))
+            end if
+        end while
+        Ok("")
+    end string
+
+    fn digits(codes: List<Int>, var at: Int) -> Int
+        intent "Moves past decimal digits; how many there were."
+    do
+        let start = at
+        while at >= 0 and at < codes.len() and codes.at(at) >= 48 and codes.at(at) <= 57 do
+            at = at + 1
+        end while
+        at - start
+    end digits
+
+    fn number(codes: List<Int>, var at: Int) -> Result<Data, Json.Error>
+        intent "A number: an exact Int, or a Float when it has a fraction or an exponent."
+    do
+        let start = at
+        if codes.at(at) == 45 then
+            at = at + 1
+        end if
+        let first = at
+        let whole = Json.digits(codes: codes, at: at)
+        if whole == 0 or (whole > 1 and codes.at(first) == 48) then
+            return Err(Json.error(codes: codes, at: first, message: "a malformed number"))
+        end if
+        var float = false
+        if at < codes.len() and codes.at(at) == 46 then
+            at = at + 1
+            float = true
+            if Json.digits(codes: codes, at: at) == 0 then
+                return Err(Json.error(codes: codes, at: at, message: "a malformed number"))
+            end if
+        end if
+        if at < codes.len() and (codes.at(at) == 101 or codes.at(at) == 69) then
+            at = at + 1
+            float = true
+            if at < codes.len() and (codes.at(at) == 43 or codes.at(at) == 45) then
+                at = at + 1
+            end if
+            if Json.digits(codes: codes, at: at) == 0 then
+                return Err(Json.error(codes: codes, at: at, message: "a malformed number"))
+            end if
+        end if
+        var part: List<Int> = List.empty()
+        for i in start..at do
+            part = part.push(codes.at(i))
+        end for
+        let text = String.from_codes(part).unwrap()
+        if float then
+            Ok(Data.Float(text.to_float().unwrap()))
+        else
+            Ok(Data.Int(text.to_int().unwrap()))
+        end if
+    end number
+
+    fn emit(data: Data, pretty: Bool, indent: Int) -> String
+        intent "A value as text, its nested lines indented by indent levels when pretty."
+    do
+        match data
+        case Data.Null then
+            "null"
+        case Data.Bool(b) then
+            if b then "true" else "false" end if
+        case Data.Int(n) then
+            n.to_string()
+        case Data.Float(x) then
+            Json.float(x)
+        case Data.Text(s) then
+            Json.quote(s)
+        case Data.Bytes(b) then
+            Json.quote(Json.base64(b))
+        case Data.List(items) then
+            if items.len() == 0 then
+                return "[]"
+            end if
+            var out = "["
+            for i in 0..items.len() do
+                if i > 0 then
+                    out = out + ","
+                end if
+                out = out + Json.newline(pretty: pretty, indent: indent + 1) + Json.emit(data: items.at(i), pretty: pretty, indent: indent + 1)
+            end for
+            out + Json.newline(pretty: pretty, indent: indent) + "]"
+        case Data.Table(entries) then
+            if entries.len() == 0 then
+                return "{}"
+            end if
+            var out = "{"
+            for i in 0..entries.len() do
+                if i > 0 then
+                    out = out + ","
+                end if
+                let e = entries.at(i)
+                let gap = if pretty then ": " else ":" end if
+                out = out + Json.newline(pretty: pretty, indent: indent + 1) + Json.quote(e.key) + gap + Json.emit(data: e.value, pretty: pretty, indent: indent + 1)
+            end for
+            out + Json.newline(pretty: pretty, indent: indent) + "}"
+        end match
+    end emit
+
+    fn newline(pretty: Bool, indent: Int) -> String
+        intent "A line break and indentation when pretty, else nothing."
+    do
+        if not pretty then
+            return ""
+        end if
+        var out = "\n"
+        for _ in 0..indent do
+            out = out + "  "
+        end for
+        out
+    end newline
+
+    fn float(x: Float) -> String
+        intent "A Float as JSON: with a fraction so it reads back as a Float; null when not finite."
+    do
+        let t = f"{x}"
+        if t == "NaN" or t == "inf" or t == "-inf" then
+            return "null"
+        end if
+        for c in t.codes() do
+            if c == 46 then
+                return t
+            end if
+        end for
+        t + ".0"
+    end float
+
+    fn quote(s: String) -> String
+        intent "A string in quotes, with the characters JSON requires escaped."
+    do
+        var out: List<Int> = [34]
+        for c in s.codes() do
+            if c == 34 or c == 92 then
+                out = out.push(92)
+                out = out.push(c)
+            else if c == 10 then
+                out = out.push(92)
+                out = out.push(110)
+            else if c == 13 then
+                out = out.push(92)
+                out = out.push(114)
+            else if c == 9 then
+                out = out.push(92)
+                out = out.push(116)
+            else if c < 32 then
+                let digits = "0123456789abcdef".codes()
+                out = out.push(92)
+                out = out.push(117)
+                out = out.push(48)
+                out = out.push(48)
+                out = out.push(digits.at(c / 16))
+                out = out.push(digits.at(c % 16))
+            else
+                out = out.push(c)
+            end if
+        end for
+        out = out.push(34)
+        String.from_codes(out).unwrap()
+    end quote
+
+    fn base64(b: Bytes) -> String
+        intent "Standard base64 with padding (RFC 4648)."
+    do
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".codes()
+        var out: List<Int> = List.empty()
+        var i = 0
+        while i < b.len()
+            decreases b.len() - i
+        do
+            let n = b.len() - i
+            let x = b.at(i) * 65_536 + if n > 1 then b.at(i + 1) * 256 else 0 end if + if n > 2 then b.at(i + 2) else 0 end if
+            out = out.push(alphabet.at(x / 262_144))
+            out = out.push(alphabet.at(x / 4_096 % 64))
+            out = out.push(if n > 1 then alphabet.at(x / 64 % 64) else 61 end if)
+            out = out.push(if n > 2 then alphabet.at(x % 64) else 61 end if)
+            i = i + 3
+        end while
+        String.from_codes(out).unwrap()
+    end base64
+end impl

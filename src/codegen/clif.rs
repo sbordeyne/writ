@@ -123,6 +123,9 @@ const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_int_release", &['i'], &[]),
     ("writ_str_to_int", &['p', 'p', 'p'], &['p']),
     ("writ_str_chars", &['p', 'p'], &['p']),
+    ("writ_str_to_float", &['p', 'p', 'p'], &['p']),
+    ("writ_str_codes", &['p', 'p'], &['p']),
+    ("writ_str_from_codes", &['p', 'p', 'p'], &['p']),
     ("writ_main_error", &['i', 'i'], &[]),
 ];
 
@@ -1312,6 +1315,21 @@ impl Gen<'_, '_, '_> {
             RtOp::StrLen => {
                 let n = self.call1("writ_str_len", &values)?;
                 self.b.ins().ishl_imm_u(n, 1)
+            }
+            RtOp::StrToFloat(res) => {
+                let ok = self.backend.desc(res, 0)?;
+                let err = self.backend.desc(res, 1)?;
+                let (ok, err) = (self.data_addr(ok), self.data_addr(err));
+                self.call1("writ_str_to_float", &[values[0], ok, err])?
+            }
+            RtOp::StrCodes(list) => {
+                let desc_id = self.backend.desc(list, 0)?;
+                let desc = self.data_addr(desc_id);
+                self.call1("writ_str_codes", &[values[0], desc])?
+            }
+            RtOp::StrFromCodes(opt) => {
+                let (some, none) = self.option_parts(opt)?;
+                self.call1("writ_str_from_codes", &[values[0], some, none])?
             }
             RtOp::StrChars(list) => {
                 let desc_id = self.backend.desc(list, 0)?;

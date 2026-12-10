@@ -64,6 +64,15 @@ impl String
 
     pub extern fn to_bytes(self) -> Bytes
         intent "The UTF-8 encoding."
+
+    pub extern fn to_float(self) -> Result<Float, String>
+        intent "Parse a decimal floating-point number, correctly rounded, or explain why the text is not one."
+
+    pub extern fn codes(self) -> List<Int>
+        intent "The Unicode scalar values, as numbers."
+
+    pub extern fn from_codes(codes: List<Int>) -> Option<String>
+        intent "The text of these Unicode scalar values; None if one is not (a surrogate, or beyond 0x10FFFF)."
 end impl
 
 impl Bytes

@@ -163,6 +163,12 @@ pub enum RtOp {
     StrToInt(usize),
     /// `text.chars()`, a `List<String>` of type `n`.
     StrChars(usize),
+    /// `text.to_float()`, a `Result<Float, String>` of type `n`.
+    StrToFloat(usize),
+    /// `text.codes()`, a `List<Int>` of type `n`.
+    StrCodes(usize),
+    /// `String.from_codes(codes)`, an `Option<String>` of type `n`.
+    StrFromCodes(usize),
     /// A value as the interpreter prints it, as a string.
     Display(Ty),
     /// `a, b`: -1, 0 or 1 as `compare` orders two values of the type.

@@ -830,7 +830,21 @@ impl<'a> Walker<'a> {
         match base {
             Res::Module(m) => self.module_member(m, name, codes::UNKNOWN_NAME, false),
             Res::Item(item) if item.kind == ItemKind::Enum && starts_upper(&name.name) => {
-                self.variant(item, name)
+                // An enum may own nested types too (`Data.Entry`); variants come first.
+                let nested = self
+                    .all
+                    .get(&item.module)
+                    .is_some_and(|m| m.types.contains_key(&nested_key(&item.name, &name.name)));
+                let variant = self
+                    .all
+                    .get(&item.module)
+                    .and_then(|m| m.variants.get(&item.name))
+                    .is_some_and(|vs| vs.iter().any(|v| v.name == name.name));
+                if nested && !variant {
+                    self.nested_member(item, name)
+                } else {
+                    self.variant(item, name)
+                }
             }
             Res::Item(item) if starts_upper(&name.name) => self.nested_member(item, name),
             _ => Res::Unknown,

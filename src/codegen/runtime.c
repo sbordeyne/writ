@@ -674,6 +674,89 @@ obj *writ_display(int64_t kind, int64_t bits) {
 
 static int space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 
+/* `text.to_float()`: the grammar `String.to_float` accepts, then strtod,
+ * which rounds correctly as Rust's parser does. */
+obj *writ_str_to_float(const obj *s, const writ_desc *ok, const writ_desc *err) {
+    const char *b = bytes(s);
+    size_t lo = 0, hi = (size_t)blen(s), i;
+    while (lo < hi && space(b[lo])) lo++;
+    while (hi > lo && space(b[hi - 1])) hi--;
+    i = lo + (lo < hi && (b[lo] == '-' || b[lo] == '+'));
+    size_t whole = 0, frac = 0, exp = 1;
+    while (i < hi && b[i] >= '0' && b[i] <= '9') i++, whole++;
+    if (i < hi && b[i] == '.') {
+        i++;
+        while (i < hi && b[i] >= '0' && b[i] <= '9') i++, frac++;
+    }
+    if (i < hi && (b[i] == 'e' || b[i] == 'E')) {
+        i++;
+        if (i < hi && (b[i] == '-' || b[i] == '+')) i++;
+        exp = 0;
+        while (i < hi && b[i] >= '0' && b[i] <= '9') i++, exp++;
+    }
+    if (whole + frac > 0 && exp > 0 && i == hi) {
+        char *text = malloc(hi - lo + 1);
+        if (!text) out_of_memory();
+        memcpy(text, b + lo, hi - lo);
+        text[hi - lo] = 0;
+        double x = strtod(text, NULL);
+        free(text);
+        obj *r = writ_alloc(ok, 1);
+        memcpy(&r->slots[0], &x, sizeof x);
+        return r;
+    }
+    buf m = {0};
+    put(&m, "not a number: ", 14);
+    put(&m, b, (size_t)blen(s));
+    obj *r = writ_alloc(err, 1);
+    r->slots[0] = (int64_t)finish(&m);
+    return r;
+}
+
+/* `text.codes()`: the scalar values, as Int words. */
+obj *writ_str_codes(const obj *s, const writ_desc *list) {
+    obj *l = writ_list_new(list, writ_str_len(s));
+    const unsigned char *b = (const unsigned char *)bytes(s);
+    int64_t n = blen(s), i = 0;
+    while (i < n) {
+        uint32_t c = b[i];
+        int len = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+        if (len > 1) c &= 0x7F >> len;
+        for (int k = 1; k < len; k++) c = (c << 6) | (b[i + k] & 0x3F);
+        l->slots[2 + l->slots[0]++] = (int64_t)c << 1;
+        i += len;
+    }
+    return l;
+}
+
+/* `String.from_codes(codes)`: `Some(text)`, or `None` when a code is not a
+ * Unicode scalar value. */
+obj *writ_str_from_codes(const obj *list, const writ_desc *some, obj *none) {
+    buf b = {0};
+    for (int64_t i = 0; i < list->slots[0]; i++) {
+        int64_t w = list->slots[2 + i];
+        int64_t c = IS_BIG(w) ? -1 : w >> 1;
+        if (c < 0 || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) {
+            free(b.data);
+            return none;
+        }
+        unsigned char u[4];
+        int len;
+        if (c < 0x80) u[0] = (unsigned char)c, len = 1;
+        else if (c < 0x800) u[0] = (unsigned char)(0xC0 | c >> 6), u[1] = (unsigned char)(0x80 | (c & 0x3F)), len = 2;
+        else if (c < 0x10000)
+            u[0] = (unsigned char)(0xE0 | c >> 12), u[1] = (unsigned char)(0x80 | ((c >> 6) & 0x3F)),
+            u[2] = (unsigned char)(0x80 | (c & 0x3F)), len = 3;
+        else
+            u[0] = (unsigned char)(0xF0 | c >> 18), u[1] = (unsigned char)(0x80 | ((c >> 12) & 0x3F)),
+            u[2] = (unsigned char)(0x80 | ((c >> 6) & 0x3F)), u[3] = (unsigned char)(0x80 | (c & 0x3F)), len = 4;
+        put(&b, (const char *)u, (size_t)len);
+    }
+    obj *o = writ_alloc(some, 1);
+    o->slots[0] = (int64_t)finish(&b);
+    return o;
+}
+
 /* `text.to_int()`: `Ok(n)` or `Err("not an integer: <text>")`, built with
  * the descriptors of the result type's two variants. */
 obj *writ_str_to_int(const obj *s, const writ_desc *ok, const writ_desc *err) {

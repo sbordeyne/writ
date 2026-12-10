@@ -1,0 +1,43 @@
+use std.data.Data
+use std.json.Json
+
+pub fn round(text: String) -> String
+    intent "Parses then writes text compactly, or shows the error."
+do
+    match Json.parse(text)
+    case Ok(data) then
+        Json.write(data: data, style: Json.Style.Compact)
+    case Err(e) then
+        f"{e}"
+    end match
+end round
+
+test "documents" do
+    assert round("{\"a\": [1, 2.5, -0.0, true, null], \"b\": {\"c\": \"x\\ny\"}}") == "{\"a\":[1,2.5,-0.0,true,null],\"b\":{\"c\":\"x\\ny\"}}"
+    assert round(" 12345678901234567890123456789 ") == "12345678901234567890123456789"
+    assert round("\"\\u00e9\\ud83d\\ude00\\t\"") == "\"é😀\\t\""
+    assert round("[]") == "[]" and round("{}") == "{}"
+    assert round("1e3") == "1000.0"
+    let doc = Json.parse("{\"name\": \"ada\", \"age\": 36}").unwrap()
+    assert doc.get("age") == Some(Data.Int(36))
+    assert doc.get("missing") == None
+end test
+
+test "pretty and bytes" do
+    let d = Data.Table([Data.Entry { key: "k", value: Data.List([Data.Int(1), Data.Bytes("hi!".to_bytes())]) }])
+    assert Json.write(data: d, style: Json.Style.Pretty) == "{\n  \"k\": [\n    1,\n    \"aGkh\"\n  ]\n}"
+    assert Json.write(data: Data.Float(0.0 / 0.0), style: Json.Style.Compact) == "null"
+end test
+
+test "errors" do
+    assert round("{\"a\": 1, \"a\": 2}") == "Syntax { line: 1, column: 10, message: duplicate key a }"
+    assert round("[1,\n 2,]") == "Syntax { line: 2, column: 4, message: expected a value }"
+    assert round("01") == "Syntax { line: 1, column: 1, message: a malformed number }"
+    assert round("\"\\ud800\"") == "Syntax { line: 1, column: 8, message: a lone surrogate }"
+    assert round("[1] x") == "Syntax { line: 1, column: 5, message: unexpected text after the document }"
+    assert round("") == "Syntax { line: 1, column: 1, message: unexpected end of text }"
+end test
+
+test "unwrapping a failed parse" do
+    assert Json.parse("[1, 2").unwrap() == Data.Null
+end test
