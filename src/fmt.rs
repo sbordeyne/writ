@@ -307,6 +307,11 @@ impl Printer {
             self.expr(e, 0);
             self.nl();
         }
+        if let Some(e) = &sig.decreases {
+            self.w("decreases ");
+            self.expr(e, 0);
+            self.nl();
+        }
         if let Some(intent) = &sig.intent {
             self.intent_line(intent);
         }
@@ -419,11 +424,12 @@ impl Printer {
             StmtKind::While {
                 cond,
                 invariants,
+                decreases,
                 body,
             } => {
                 self.w("while ");
                 self.expr(cond, 0);
-                self.loop_do(invariants);
+                self.loop_do(invariants, decreases.as_ref());
                 self.block(body);
                 self.w("end while");
             }
@@ -437,7 +443,7 @@ impl Printer {
                 self.w(var.as_ref().map_or(ERROR, |v| v.name.as_str()));
                 self.w(" in ");
                 self.expr(iter, 0);
-                self.loop_do(invariants);
+                self.loop_do(invariants, None);
                 self.block(body);
                 self.w("end for");
             }
@@ -454,8 +460,8 @@ impl Printer {
     }
 
     /// ` do` after a loop header, or one `invariant` per line then `do` alone.
-    fn loop_do(&mut self, invariants: &[Expr]) {
-        if invariants.is_empty() {
+    fn loop_do(&mut self, invariants: &[Expr], decreases: Option<&Expr>) {
+        if invariants.is_empty() && decreases.is_none() {
             self.w(" do");
             self.nl();
             return;
@@ -465,6 +471,11 @@ impl Printer {
         for inv in invariants {
             self.w("invariant ");
             self.expr(inv, 0);
+            self.nl();
+        }
+        if let Some(e) = decreases {
+            self.w("decreases ");
+            self.expr(e, 0);
             self.nl();
         }
         self.indent -= 1;

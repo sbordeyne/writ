@@ -216,6 +216,8 @@ pub(crate) struct Interp<'e, 'a> {
     env: &'e Env<'a>,
     fuel: u64,
     depth: usize,
+    /// For each call being run: its signature and its `decreases` measure.
+    measures: Vec<(*const FnSig, Option<Value<'a>>)>,
     methods: HashMap<(String, String), Callable<'a>>,
     consts: HashMap<DefId, Value<'a>>,
     /// Obligations proved statically (module, span of the clause, result type
@@ -264,6 +266,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             env,
             fuel: FUEL,
             depth: 0,
+            measures: Vec::new(),
             methods: HashMap::new(),
             consts: HashMap::new(),
             proven,
@@ -493,13 +496,18 @@ impl<'e, 'a> Interp<'e, 'a> {
             StmtKind::While {
                 cond,
                 invariants,
+                decreases,
                 body,
             } => {
                 self.loop_invariants(f, invariants, "on entry")?;
+                let mut previous = None;
                 loop {
                     self.tick(m, s.span)?;
                     if !self.truth(f, cond)? {
                         break;
+                    }
+                    if let Some(d) = decreases {
+                        self.loop_measure(f, d, &mut previous)?;
                     }
                     match self.block(f, body) {
                         Ok(_) | Err(Flow::Continue) => {}
@@ -564,6 +572,78 @@ impl<'e, 'a> Interp<'e, 'a> {
                 self.expr(f, e)?;
             }
         }
+        Ok(())
+    }
+
+    /// A function's `decreases` measure on entry: below its caller's when the
+    /// call is recursive (blamed on the call), and at least 0.
+    fn measure(
+        &mut self,
+        frame: &mut Frame<'a>,
+        c: &Callable<'a>,
+        d: &'a Expr,
+        (caller, call_span): (usize, Span),
+        pre_proved: bool,
+    ) -> R<'a, Value<'a>> {
+        let v = self.expr(frame, d)?;
+        let text = self.src(c.module, d.span);
+        let recursive = self
+            .measures
+            .last()
+            .filter(|(sig, _)| std::ptr::eq(*sig, c.sig))
+            .and_then(|(_, m)| m.clone());
+        if let Some(before) = recursive
+            && !pre_proved
+            && !self.lower(&v, &before)
+        {
+            let message = format!(
+                "`{}` must decrease `{text}`: it was {before} and this call gives {v}",
+                c.sig.name.name
+            );
+            return fail(message, caller, call_span);
+        }
+        if !self.proved(c.module, d.span) && self.lower(&v, &Value::Int(0)) {
+            let message = format!(
+                "the measure `{text}` of `{}` is negative: {v}",
+                c.sig.name.name
+            );
+            return fail(message, c.module, d.span);
+        }
+        Ok(v)
+    }
+
+    /// `a < b` on integers.
+    fn lower(&self, a: &Value<'a>, b: &Value<'a>) -> bool {
+        self.order(a, b) == std::cmp::Ordering::Less
+    }
+
+    /// Checks a loop's `decreases` at the start of an iteration: at least 0,
+    /// and below its value at the start of the previous one.
+    fn loop_measure(
+        &mut self,
+        f: &mut Frame<'a>,
+        d: &'a Expr,
+        previous: &mut Option<Value<'a>>,
+    ) -> R<'a, ()> {
+        let v = self.expr(f, d)?;
+        if !self.proved(f.module, d.span) {
+            let text = self.src(f.module, d.span);
+            if self.lower(&v, &Value::Int(0)) {
+                return fail(
+                    format!("loop measure `{text}` is negative: {v}"),
+                    f.module,
+                    d.span,
+                );
+            }
+            if let Some(before) = previous.as_ref()
+                && !self.lower(&v, before)
+            {
+                let message =
+                    format!("loop measure `{text}` does not decrease: it was {before}, then {v}");
+                return fail(message, f.module, d.span);
+            }
+        }
+        *previous = Some(v);
         Ok(())
     }
 
@@ -1354,10 +1434,13 @@ impl<'e, 'a> Interp<'e, 'a> {
                     frame.locals.insert(id.clone(), v);
                 }
                 self.enter(m, span)?;
+                // A lambda's calls are not its enclosing function's own.
+                self.measures.push((std::ptr::null(), None));
                 let r = match self.block(&mut frame, c.body) {
                     Ok(v) | Err(Flow::Return(v)) => Ok(v),
                     Err(other) => Err(other),
                 };
+                self.measures.pop();
                 self.depth -= 1;
                 r
             }
@@ -1464,10 +1547,15 @@ impl<'e, 'a> Interp<'e, 'a> {
                 );
             }
         }
+        let measure = match &c.sig.decreases {
+            Some(d) => Some(self.measure(&mut frame, c, d, (caller, call_span), pre_proved)?),
+            None => None,
+        };
         for e in &c.sig.ensures {
             self.collect_olds(&mut frame, e)?;
         }
         self.enter(caller, call_span)?;
+        self.measures.push((c.sig as *const FnSig, measure));
         let ret = match c.body {
             Some(body) => match self.block(&mut frame, body) {
                 Ok(v) | Err(Flow::Return(v)) => Ok(v),
@@ -1475,6 +1563,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             },
             None => self.builtin(&c.owner, &c.sig.name.name, &frame, c, call_span, caller),
         };
+        self.measures.pop();
         self.depth -= 1;
         let ret = ret?;
         if let Some(t) = &c.sig.ret

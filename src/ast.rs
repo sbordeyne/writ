@@ -109,6 +109,8 @@ pub struct FnSig {
     pub ret: Option<Type>,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
+    /// A termination measure: an `Int` at least 0 that each recursive call lowers.
+    pub decreases: Option<Expr>,
     pub intent: Option<Intent>,
     pub span: Span,
 }
@@ -340,6 +342,8 @@ pub enum StmtKind {
         cond: Expr,
         /// `invariant` clauses: hold on entry and after every iteration.
         invariants: Vec<Expr>,
+        /// A termination measure: an `Int` at least 0 that every iteration lowers.
+        decreases: Option<Expr>,
         body: Block,
     },
     For {
@@ -589,10 +593,12 @@ impl Block {
                 StmtKind::While {
                     cond,
                     invariants,
+                    decreases,
                     body,
                 } => {
                     cond.walk(f);
                     invariants.iter().for_each(|i| i.walk(f));
+                    decreases.iter().for_each(|d| d.walk(f));
                     body.walk(f);
                 }
                 StmtKind::For {

@@ -218,6 +218,8 @@ struct Body<'e, 'a> {
     subst: HashMap<String, ty::Ty>,
     /// What `self` stood for on entry, for `old(e)`.
     old_self: Option<(String, Sort)>,
+    /// The function's `decreases` measure on entry, for its recursive calls.
+    entry_measure: Option<String>,
     /// Uninterpreted sorts declared so far: SMT name to DefId.
     opaques: HashMap<String, String>,
     /// Uninterpreted functions declared so far.
@@ -247,6 +249,7 @@ impl<'e, 'a> Body<'e, 'a> {
             own_params: HashSet::new(),
             subst: HashMap::new(),
             old_self: None,
+            entry_measure: None,
             opaques: HashMap::new(),
             functions: HashSet::new(),
         }
@@ -389,6 +392,17 @@ impl<'e, 'a> Body<'e, 'a> {
         for r in &sig.requires {
             let c = self.expr(r)?;
             self.assumptions.push(c);
+        }
+        if let Some(d) = &sig.decreases {
+            let m = self.expr(d)?;
+            let m = self.define("l", Sort::Int, &m);
+            self.goal(
+                "measure not negative",
+                self.src(d.span),
+                d.span,
+                &format!("(>= {m} 0)"),
+            );
+            self.entry_measure = Some(m);
         }
         let value = self.exec(&self.f.body)?;
         let Some(ret) = sig
@@ -967,8 +981,9 @@ impl<'e, 'a> Body<'e, 'a> {
                 StmtKind::While {
                     cond,
                     invariants,
+                    decreases,
                     body,
-                } => self.while_loop(cond, invariants, body)?,
+                } => self.while_loop(cond, invariants, decreases.as_ref(), body)?,
                 StmtKind::For {
                     var,
                     iter,
@@ -1281,11 +1296,12 @@ impl<'e, 'a> Body<'e, 'a> {
         &mut self,
         cond: &dyn Fn(&mut Self) -> T<String>,
         implicit: &dyn Fn(&mut Self) -> T<Vec<String>>,
-        invariants: &'a [Expr],
+        clauses: LoopClauses<'a>,
         body: &'a Block,
         counter: Option<String>,
         bind: &dyn Fn(&mut Self),
     ) -> T<()> {
+        let invariants = clauses.invariants;
         // In an invariant, a range loop's variable is the next position (D086).
         bind(self);
         for inv in invariants {
@@ -1310,6 +1326,22 @@ impl<'e, 'a> Body<'e, 'a> {
         self.path.push(and(&assumed));
         self.path.push(c);
         bind(self);
+        // A measure is at least 0 when an iteration starts, and lower at its end.
+        let start_measure = match clauses.decreases {
+            Some(d) => {
+                let m = self.expr(d)?;
+                let m = self.define("l", Sort::Int, &m);
+                let text = self.src(d.span);
+                self.goal(
+                    "loop measure not negative",
+                    text,
+                    d.span,
+                    &format!("(>= {m} 0)"),
+                );
+                Some((m, d))
+            }
+            None => None,
+        };
         self.state.jump = None;
         self.state.broke = None;
         self.loops += 1;
@@ -1343,6 +1375,16 @@ impl<'e, 'a> Body<'e, 'a> {
         for inv in invariants {
             let c = self.expr(inv)?;
             self.goal("loop invariant preserved", self.src(inv.span), inv.span, &c);
+        }
+        if let Some((m, d)) = start_measure {
+            let now = self.expr(d)?;
+            let text = self.src(d.span);
+            self.goal(
+                "loop measure decreases",
+                text,
+                d.span,
+                &format!("(< {now} {m})"),
+            );
         }
         self.path.truncate(self.path.len() - 2);
 
@@ -1440,10 +1482,20 @@ impl<'e, 'a> Body<'e, 'a> {
         Ok(())
     }
 
-    fn while_loop(&mut self, cond: &'a Expr, invariants: &'a [Expr], body: &'a Block) -> T<()> {
+    fn while_loop(
+        &mut self,
+        cond: &'a Expr,
+        invariants: &'a [Expr],
+        decreases: Option<&'a Expr>,
+        body: &'a Block,
+    ) -> T<()> {
         let cond_fn = move |s: &mut Self| s.expr(cond);
         let none = |_: &mut Self| -> T<Vec<String>> { Ok(Vec::new()) };
-        self.loop_at(&cond_fn, &none, invariants, body, None, &|_| {})
+        let clauses = LoopClauses {
+            invariants,
+            decreases,
+        };
+        self.loop_at(&cond_fn, &none, clauses, body, None, &|_| {})
     }
 
     /// `for x in lo..hi` is a counter loop from `lo` to `hi`, with the implicit
@@ -1504,7 +1556,11 @@ impl<'e, 'a> Body<'e, 'a> {
             };
             s.state.vars.insert(id.clone(), value);
         };
-        self.loop_at(&cond, &implicit, invariants, body, Some(counter), &bind)
+        let clauses = LoopClauses {
+            invariants,
+            decreases: None,
+        };
+        self.loop_at(&cond, &implicit, clauses, body, Some(counter), &bind)
     }
 
     // ------------------------------------------------------------ expressions
@@ -2270,6 +2326,13 @@ impl<'e, 'a> Body<'e, 'a> {
         let goals = self.goals.len();
         let contract = self.callee_contract(sig, &typed, after, after_self, &r);
         self.goals.truncate(goals);
+        let recursive = match (&sig.decreases, self.entry_measure.clone()) {
+            (Some(d), Some(before)) if std::ptr::eq(sig, &self.f.sig) => Some(
+                self.expr(d)
+                    .map(|now| (format!("(< {now} {before})"), d.span)),
+            ),
+            _ => None,
+        };
         self.state.vars = saved.0;
         self.old_vars = saved.1;
         self.old_self = saved.2;
@@ -2278,6 +2341,11 @@ impl<'e, 'a> Body<'e, 'a> {
         self.self_term = saved.5;
         self.subst = saved.6;
         let (pre, post) = contract?;
+        if let Some(decrease) = recursive {
+            let (fact, span) = decrease?;
+            let text = format!("{} (recursive call)", self.src_in(module, span));
+            self.goal("measure decreases", text, e.span, &fact);
+        }
 
         if !pre.is_empty() {
             let text = sig
@@ -2475,6 +2543,12 @@ pub(crate) fn bind_params(declared: &ty::Ty, actual: &ty::Ty, out: &mut HashMap<
         }
         _ => {}
     }
+}
+
+/// What a loop promises: its invariants, and an optional termination measure.
+struct LoopClauses<'a> {
+    invariants: &'a [Expr],
+    decreases: Option<&'a Expr>,
 }
 
 /// A key for a datatype instantiation: `std.prelude::Option<Int>`.

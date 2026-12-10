@@ -565,6 +565,7 @@ impl<'a> Walker<'a> {
                 w.ty(ret);
             }
             sig.requires.iter().for_each(|e| w.expr(e));
+            sig.decreases.iter().for_each(|e| w.expr(e));
             if !sig.ensures.is_empty() {
                 w.push();
                 for builtin in ["result", "old"] {
@@ -621,10 +622,12 @@ impl<'a> Walker<'a> {
             StmtKind::While {
                 cond,
                 invariants,
+                decreases,
                 body,
             } => {
                 self.expr(cond);
                 invariants.iter().for_each(|i| self.expr(i));
+                decreases.iter().for_each(|d| self.expr(d));
                 self.block(body);
             }
             StmtKind::For {

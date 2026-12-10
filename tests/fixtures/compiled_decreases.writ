@@ -1,0 +1,85 @@
+pub fn gcd(a: Int where >= 0, b: Int where >= 0) -> Int where >= 0
+    decreases b
+    intent "Greatest common divisor, by Euclid's algorithm."
+do
+    if b == 0 then a else gcd(a: b, b: a % b) end if
+end gcd
+
+pub fn countdown(n: Int) -> Int
+    decreases n
+    intent "Counts down, by two when n is even: the measure can go negative."
+do
+    if n == 0 then 0 else countdown(n - 2) end if
+end countdown
+
+pub fn stuck(n: Int where >= 0) -> Int
+    decreases n
+    intent "Calls itself with the same n."
+do
+    if n == 0 then 0 else stuck(n) end if
+end stuck
+
+pub fn halvings(n: Int where >= 1) -> Int where >= 0
+    intent "How many times n halves to 1."
+do
+    var x = n
+    var count = 0
+    while x > 1
+        invariant x >= 1 and count >= 0
+        decreases x
+    do
+        x = x / 2
+        count = count + 1
+    end while
+    count
+end halvings
+
+pub fn spin(n: Int) -> Int
+    intent "A loop whose measure does not go down."
+do
+    var x = n
+    var steps = 0
+    while steps < 3
+        decreases x
+    do
+        steps = steps + 1
+    end while
+    steps
+end spin
+
+pub fn below(n: Int) -> Int
+    intent "A loop whose measure starts negative."
+do
+    var x = n
+    while x < 0
+        decreases x
+    do
+        x = x + 1
+    end while
+    x
+end below
+
+test "recursive measures that hold" do
+    assert gcd(a: 84, b: 36) == 12
+    assert countdown(4) == 0
+end test
+
+test "loop measures that hold" do
+    assert halvings(1_000) == 9
+end test
+
+test "a measure goes negative" do
+    assert countdown(3) == 0
+end test
+
+test "a recursive call does not decrease" do
+    assert stuck(2) == 0
+end test
+
+test "a loop measure does not decrease" do
+    assert spin(5) == 3
+end test
+
+test "a loop measure is negative" do
+    assert below(-2) == 0
+end test

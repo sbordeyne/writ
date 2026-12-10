@@ -703,3 +703,25 @@ fn lambdas_with_lets_and_calls() {
     let positive = smt.iter().find(|o| o.function == "positive").unwrap();
     assert!(positive.smt.contains("(forall ((x_"), "{}", positive.smt);
 }
+
+#[test]
+fn termination_measures_are_proved_or_refuted() {
+    let Some(solver) = solver() else {
+        return;
+    };
+    let src = std::fs::read_to_string("tests/fixtures/compiled_decreases.writ").unwrap();
+    let mut obs = obligations(&src);
+    solve(&mut obs, &solver);
+    let status = |function: &str, kind: &str| {
+        obs.iter()
+            .filter(|o| o.function == function && o.kind == kind)
+            .map(|o| matches!(o.status, Status::Proved))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(status("gcd", "measure not negative"), [true]);
+    assert_eq!(status("gcd", "measure decreases"), [true]);
+    assert_eq!(status("countdown", "measure not negative"), [false]);
+    assert_eq!(status("stuck", "measure decreases"), [false]);
+    assert_eq!(status("halvings", "loop measure decreases"), [true]);
+    assert_eq!(status("spin", "loop measure decreases"), [false]);
+}

@@ -221,13 +221,20 @@ do
 end snapshot
 
 fn loops(n: Int) -> Int
+    decreases n
 do
     var i = 0
     while i < n
         invariant i >= 0
         invariant i <= n
+        decreases n - i
     do
         i = i + 1
+    end while
+    while i > 0
+        decreases i
+    do
+        i = i - 1
     end while
     for _ in 0..n
         invariant i >= 0
@@ -335,6 +342,7 @@ fn parser_survives_random_mutations() {
         "var ",
         "var self",
         "invariant",
+        "decreases",
         "f\"",
         "{",
         "}}",

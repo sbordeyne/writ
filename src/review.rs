@@ -364,6 +364,9 @@ impl<'r> Ctx<'r> {
         for e in &sig.ensures {
             d.contracts.push(format!("ensures {}", self.src(e.span)));
         }
+        if let Some(e) = &sig.decreases {
+            d.contracts.push(format!("decreases {}", self.src(e.span)));
+        }
     }
 
     /// The hash of a serialized AST node, normalized (see the module docs).
@@ -453,6 +456,7 @@ fn plain_sig(sig: &FnSig) -> FnSig {
     let mut plain = sig.clone();
     plain.requires.clear();
     plain.ensures.clear();
+    plain.decreases = None;
     plain.intent = None;
     for p in &mut plain.params {
         if let Param::Named { ty, .. } = p {

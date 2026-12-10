@@ -27,6 +27,7 @@ pub mod codes {
     pub const SELF_PARAM: &str = "E0109";
     pub const MISPLACED: &str = "E0110";
     pub const MISSING_TYPE: &str = "E0111";
+    pub const DUPLICATE_DECREASES: &str = "E0112";
     pub const UNKNOWN_NAME: &str = "E0200";
     pub const SHADOWING: &str = "E0201";
     pub const UNKNOWN_TYPE: &str = "E0202";

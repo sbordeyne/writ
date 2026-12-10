@@ -83,7 +83,7 @@ Naming conventions are part of the language (diagnostic `E0106`):
 Reserved keywords:
 
 ```
-and as assert break case const continue do else end ensures enum extern false fn for if impl
+and as assert break case const continue decreases do else end ensures enum extern false fn for if impl
 in intent interface invariant let match not note or pub record requires return self test then
 true type use var where while with
 ```
@@ -167,6 +167,7 @@ FnSig         = "fn" LOWER_IDENT [ GenericParams ] Params
                 { ~ Clause } ;
 Clause        = "requires" Expr                                 (* precondition  *)
               | "ensures" Expr                                  (* postcondition; may use `result`, `old(e)` *)
+              | "decreases" Expr                                (* termination measure; at most one *)
               | "intent" STRING ;                               (* why this exists; at most one *)
 
 Params        = "(" [ Param { "," Param } [ "," ] ] ")" ;
@@ -272,7 +273,7 @@ Stmt          = ( "let" | "var" ) LOWER_IDENT [ ":" Type ] "=" Expr     (* let: 
               | "return" [ Expr ]
               | "break"
               | "continue"
-              | "while" Expr { ~ "invariant" Expr } ~ "do" Block "end" "while"
+              | "while" Expr { ~ "invariant" Expr } [ ~ "decreases" Expr ] ~ "do" Block "end" "while"
               | "for" ( LOWER_IDENT | "_" ) "in" Expr { ~ "invariant" Expr } ~ "do" Block "end" "for"
               | "assert" Expr
               | "note" STRING
@@ -285,6 +286,12 @@ A loop `invariant` holds before the first iteration and after every iteration; `
 runtime and `writ verify` proves it. In an invariant of a `for` over a range, the loop variable is the next position: `lo` on entry, `i + 1`
 after the iteration with `i`, and `hi` after the loop. In a `for` over a list it is an item, so the
 invariants cannot mention it (E0500).
+
+A `decreases` measure is an `Int` that proves termination (D117). On a `while`, it is at least 0 whenever
+an iteration starts and lower than at the start of the previous one. On a function, it is at least 0 on
+entry, and each call the function makes to itself (directly, not through a lambda) gives a lower one. `writ
+test` and compiled code check this at runtime; `writ verify` proves it. A `for` loop always ends and takes
+no `decreases` (E0110).
 
 The value of a block is the value of its last statement if that statement is an expression. This is
 how a function returns without `return`.
@@ -404,8 +411,9 @@ machine-applicable fix.
 | `E0107` | Public item or interface method without an `intent`, or an empty `intent` | – |
 | `E0108` | Duplicate `intent` | remove the duplicate |
 | `E0109` | Misplaced `self` (outside a method, or not the first parameter) | – |
-| `E0110` | Misplaced item (`pub impl`, `pub test`, `pub` on an interface method, a body in an interface or on an `extern fn`, a definition on an `extern type`, a nested named `fn`, a variant with two positional payloads) | remove `pub` where applicable |
+| `E0110` | Misplaced item (`pub impl`, `pub test`, `pub` on an interface method, a body in an interface or on an `extern fn`, a definition on an `extern type`, a nested named `fn`, a variant with two positional payloads, a `decreases` on a `for` loop) | remove `pub` or the `decreases` where applicable |
 | `E0111` | Missing type annotation on a parameter, field or constant | – |
+| `E0112` | A second `decreases` on a function or `while` loop | remove it |
 
 Diagnostics are available as JSON (`writ check --json`). Each one has a stable `code`, byte and
 line/column spans, the `expected` and `found` tokens, a `help` text and an optional `fix` made of
@@ -423,7 +431,7 @@ of a program:
 * A function signature or a call whose one-line form, measured alone, is over 120 columns puts each parameter
   or argument on its own line, indented by 4, with no trailing comma, and `)` on its own line.
 * Function headers: signature on one line, then one clause per line indented by 4 in the order
-  `requires`, `ensures`, `intent`, then `do` alone on its own line. Adding a clause therefore never moves
+  `requires`, `ensures`, `decreases`, `intent`, then `do` alone on its own line. Adding a clause therefore never moves
   `do`, which keeps diffs minimal.
 * An `extern fn` is printed like a function header without `do` or a body. An `extern type` is one line,
   with its `intent` on the next line, indented by 4.
@@ -435,7 +443,8 @@ of a program:
   Otherwise they span several lines. The width counts the construct alone, never its indentation, so the
   layout does not depend on context. `match` always spans several lines, with `case` aligned under `match`.
 * A loop with no `invariant` is written `while c do` (or `for x in e do`). With invariants, each goes on its own
-  line, indented by 4, and `do` goes alone on the next line at the loop's indentation.
+  line, indented by 4, then the `decreases` if any, and `do` goes alone on the next line at the loop's
+  indentation.
 * In f-strings, literal braces are doubled and each interpolation is printed in canonical form.
 * Field shorthand (`{ balance }`) is used whenever the value is a variable of the same name.
 * Parentheses are printed only where precedence or the `and`/`or` rule requires them.

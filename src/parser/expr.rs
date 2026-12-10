@@ -151,14 +151,15 @@ impl<'a> Parser<'a> {
                 let while_span = self.bump().span;
                 let cond = self.parse_expr();
                 let invariants = match cond {
-                    Ok(_) => self.parse_loop_invariants(),
+                    Ok(_) => self.parse_loop_clauses(true),
                     Err(Reported) => Err(Reported),
                 };
-                let (cond, invariants) = match (cond, invariants) {
+                let (cond, (invariants, decreases)) = match (cond, invariants) {
                     (Ok(c), Ok(inv)) if self.expect_after_condition(Kw::Do).is_ok() => (c, inv),
-                    (c, _) if self.sync_past_on_line(Kw::Do) => {
-                        (c.unwrap_or_else(|_| error_expr(while_span)), Vec::new())
-                    }
+                    (c, _) if self.sync_past_on_line(Kw::Do) => (
+                        c.unwrap_or_else(|_| error_expr(while_span)),
+                        (Vec::new(), None),
+                    ),
                     _ => {
                         self.orphan_ends.push("while");
                         return Err(Reported);
@@ -169,6 +170,7 @@ impl<'a> Parser<'a> {
                 StmtKind::While {
                     cond,
                     invariants,
+                    decreases,
                     body,
                 }
             }
@@ -233,19 +235,46 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `invariant` clauses between a loop's header and its `do`, each on its own line.
-    fn parse_loop_invariants(&mut self) -> PResult<Vec<Expr>> {
+    /// `invariant` clauses between a loop's header and its `do`, each on its
+    /// own line, and a `decreases` for a `while` (`measured`).
+    fn parse_loop_clauses(&mut self, measured: bool) -> PResult<(Vec<Expr>, Option<Expr>)> {
         let mut invariants = Vec::new();
-        while matches!(self.peek_past_newlines(), TokenKind::Kw(Kw::Invariant)) {
-            self.skip_newlines();
-            self.bump();
-            invariants.push(self.parse_expr()?);
+        let mut decreases = None;
+        loop {
+            match self.peek_past_newlines() {
+                TokenKind::Kw(Kw::Invariant) => {
+                    self.skip_newlines();
+                    self.bump();
+                    invariants.push(self.parse_expr()?);
+                }
+                TokenKind::Kw(Kw::Decreases) => {
+                    self.skip_newlines();
+                    let measure = self.parse_decreases()?;
+                    if measured {
+                        self.set_decreases(&mut decreases, measure);
+                    } else {
+                        let d = Diagnostic::error(
+                            codes::MISPLACED,
+                            measure.0,
+                            "a `for` loop always ends: it needs no `decreases`",
+                        )
+                        .with_replacement(
+                            measure.0,
+                            "",
+                            "remove the `decreases`",
+                        );
+                        self.report(d);
+                    }
+                }
+                _ => break,
+            }
         }
+        let decreases = decreases.map(|(_, e): (Span, Expr)| e);
         // `do` may sit on the next line; the formatter decides the canonical layout.
         if matches!(self.peek_past_newlines(), TokenKind::Kw(Kw::Do)) {
             self.skip_newlines();
         }
-        Ok(invariants)
+        Ok((invariants, decreases))
     }
 
     fn parse_for_header(&mut self) -> PResult<(Ident, Expr, Vec<Expr>)> {
@@ -260,7 +289,7 @@ impl<'a> Parser<'a> {
         };
         self.expect_kw(Kw::In)?;
         let iter = self.parse_expr()?;
-        let invariants = self.parse_loop_invariants()?;
+        let (invariants, _) = self.parse_loop_clauses(false)?;
         self.expect_kw(Kw::Do)?;
         Ok((var, iter, invariants))
     }

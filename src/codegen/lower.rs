@@ -97,6 +97,8 @@ struct Cx {
     subst: HashMap<String, CheckedTy>,
     out: Vec<Vec<Stmt>>,
     callees: HashSet<usize>,
+    /// The function being lowered and its `decreases` measure on entry.
+    this: Option<(*const FnSig, Local)>,
 }
 
 impl Cx {
@@ -112,6 +114,7 @@ impl Cx {
             subst: HashMap::new(),
             out: vec![Vec::new()],
             callees: HashSet::new(),
+            this: None,
         }
     }
 
@@ -771,6 +774,32 @@ impl<'e, 'a> Lowering<'e, 'a> {
         };
         cx.ret = ret;
         let result = cx.local(ret);
+        if let Some(d) = &sig.decreases {
+            let v = self.expr(&mut cx, d)?;
+            let l = cx.hold(Ty::Int, v);
+            if !self.proved(module, d.span) {
+                let site = self.site(module, d.span);
+                let v = Operand::Local(l);
+                let ok = self.compare(
+                    &mut cx,
+                    Op::Ge,
+                    Ty::Int,
+                    v.clone(),
+                    Operand::Int(0),
+                    site.clone(),
+                )?;
+                let message = vec![
+                    Part::Text(format!(
+                        "the measure `{}` of `{}` is negative: ",
+                        self.src(module, d.span),
+                        name.name
+                    )),
+                    Part::Value(v, Ty::Int),
+                ];
+                self.check(&mut cx, ok, message, site);
+            }
+            cx.this = Some((sig as *const FnSig, l));
+        }
         let mut olds = Vec::new();
         for e in &sig.ensures {
             crate::interp::find_olds(self.env, module, e, &mut olds);
@@ -1193,9 +1222,12 @@ impl<'e, 'a> Lowering<'e, 'a> {
             StmtKind::While {
                 cond,
                 invariants,
+                decreases,
                 body,
             } => {
                 self.loop_invariants(cx, invariants, "on entry")?;
+                let previous = cx.hold(Ty::Int, Operand::Int(0));
+                let first = cx.hold(Ty::Bool, Operand::Bool(true));
                 let (body, ()) = cx.nested(|cx| {
                     let c = self.expr(cx, cond)?;
                     cx.emit(Stmt::If {
@@ -1203,6 +1235,9 @@ impl<'e, 'a> Lowering<'e, 'a> {
                         then: Vec::new(),
                         els: vec![Stmt::Break],
                     });
+                    if let Some(d) = decreases {
+                        self.loop_measure(cx, d, previous, first)?;
+                    }
                     self.block(cx, body).map(|_| ())
                 })?;
                 let (step, ()) =
@@ -1406,6 +1441,58 @@ impl<'e, 'a> Lowering<'e, 'a> {
             self.loop_invariants(cx, invariants, "after an iteration")
         })?;
         cx.emit(Stmt::Loop { body, step });
+        Ok(())
+    }
+
+    /// A `while` measure, at the start of an iteration: at least 0, and below
+    /// its value at the start of the previous one, as the interpreter checks.
+    fn loop_measure(&mut self, cx: &mut Cx, d: &'a Expr, previous: Local, first: Local) -> R<()> {
+        let m = cx.module;
+        let v = self.expr(cx, d)?;
+        let v = Operand::Local(cx.hold(Ty::Int, v));
+        if !self.proved(m, d.span) {
+            let text = self.src(m, d.span);
+            let site = self.site(m, d.span);
+            let ok = self.compare(
+                cx,
+                Op::Ge,
+                Ty::Int,
+                v.clone(),
+                Operand::Int(0),
+                site.clone(),
+            )?;
+            let message = vec![
+                Part::Text(format!("loop measure `{text}` is negative: ")),
+                Part::Value(v.clone(), Ty::Int),
+            ];
+            self.check(cx, ok, message, site.clone());
+            let then = Vec::new();
+            let (els, ()) = cx.nested(|cx| {
+                let lower = self.compare(
+                    cx,
+                    Op::Lt,
+                    Ty::Int,
+                    v.clone(),
+                    Operand::Local(previous),
+                    site.clone(),
+                )?;
+                let message = vec![
+                    Part::Text(format!("loop measure `{text}` does not decrease: it was ")),
+                    Part::Value(Operand::Local(previous), Ty::Int),
+                    Part::Text(", then ".to_string()),
+                    Part::Value(v.clone(), Ty::Int),
+                ];
+                self.check(cx, lower, message, site.clone());
+                Ok(())
+            })?;
+            cx.emit(Stmt::If {
+                cond: Operand::Local(first),
+                then,
+                els,
+            });
+        }
+        cx.emit(Stmt::Set(previous, Rvalue::Use(v)));
+        cx.emit(Stmt::Set(first, Rvalue::Use(Operand::Bool(false))));
         Ok(())
     }
 
@@ -3222,6 +3309,15 @@ impl<'e, 'a> Lowering<'e, 'a> {
         if outcome.is_ok() && checked {
             outcome = self.requires(cx, cm, sig, m, span);
         }
+        let recursive = cx
+            .this
+            .filter(|(p, _)| std::ptr::eq(*p, sig))
+            .map(|(_, l)| l);
+        if let (true, true, Some(d), Some(before)) =
+            (outcome.is_ok(), checked, &sig.decreases, recursive)
+        {
+            outcome = self.decrease(cx, cm, sig, d, before, (m, span));
+        }
         for (key, old) in saved.into_iter().rev() {
             match old {
                 Some(l) => cx.names.insert(key, l),
@@ -3234,6 +3330,43 @@ impl<'e, 'a> Lowering<'e, 'a> {
             .into_iter()
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| self.unsupported(m, span, "a call with a missing argument"))
+    }
+
+    /// A recursive call must give a measure below its caller's (blamed on the call).
+    fn decrease(
+        &mut self,
+        cx: &mut Cx,
+        cm: usize,
+        sig: &'a FnSig,
+        d: &'a Expr,
+        before: Local,
+        (m, span): (usize, Span),
+    ) -> R<()> {
+        let saved = std::mem::replace(&mut cx.module, cm);
+        let now = self.expr(cx, d);
+        cx.module = saved;
+        let now = now?;
+        let site = self.site(m, span);
+        let lower = self.compare(
+            cx,
+            Op::Lt,
+            Ty::Int,
+            now.clone(),
+            Operand::Local(before),
+            site.clone(),
+        )?;
+        let message = vec![
+            Part::Text(format!(
+                "`{}` must decrease `{}`: it was ",
+                sig.name.name,
+                self.src(cm, d.span)
+            )),
+            Part::Value(Operand::Local(before), Ty::Int),
+            Part::Text(" and this call gives ".to_string()),
+            Part::Value(now, Ty::Int),
+        ];
+        self.check(cx, lower, message, site);
+        Ok(())
     }
 
     fn requires(&mut self, cx: &mut Cx, cm: usize, sig: &'a FnSig, m: usize, span: Span) -> R<()> {

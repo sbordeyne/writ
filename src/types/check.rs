@@ -344,6 +344,9 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         for e in sig.requires.iter().chain(&sig.ensures) {
             self.check(e, &bool_ty);
         }
+        if let Some(d) = &sig.decreases {
+            self.check(d, &Ty::prim(ty::INT));
+        }
         if let Some(body) = body {
             if ret.is(ty::UNIT) {
                 self.block(body, None);
@@ -519,10 +522,14 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             StmtKind::While {
                 cond,
                 invariants,
+                decreases,
                 body,
             } => {
                 self.check(cond, &bool_ty);
                 invariants.iter().for_each(|i| self.check(i, &bool_ty));
+                if let Some(d) = decreases {
+                    self.check(d, &Ty::prim(ty::INT));
+                }
                 self.block(body, None);
             }
             StmtKind::For {
@@ -1918,6 +1925,7 @@ fn method_stubs(src: &str, imp: &ImplDecl, missing: &[&FnSig]) -> Option<Edit> {
         let bare = FnSig {
             requires: Vec::new(),
             ensures: Vec::new(),
+            decreases: None,
             intent: None,
             ..(*sig).clone()
         };

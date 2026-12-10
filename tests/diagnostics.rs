@@ -111,6 +111,19 @@ fn duplicate_intent_is_removable() {
 }
 
 #[test]
+fn duplicate_or_misplaced_decreases_is_removable() {
+    let src = "fn f(n: Int) -> Int\n    decreases n\n    decreases n + 1\ndo\n    1\nend f\n";
+    assert_eq!(codes(src), vec!["E0112"]);
+    let fixed = first_fix(src);
+    assert!(parse(&fixed).is_ok());
+    assert_eq!(fixed.matches("decreases").count(), 1);
+    let src =
+        in_fn("for i in 0..3\n        decreases i\n    do\n        assert i >= 0\n    end for");
+    assert_eq!(codes(&src), vec!["E0110"]);
+    assert!(parse(&first_fix(&src)).is_ok());
+}
+
+#[test]
 fn self_parameter_placement() {
     assert_eq!(
         codes("fn f(self) -> Int\ndo\n    1\nend f\n"),

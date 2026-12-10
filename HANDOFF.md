@@ -205,9 +205,8 @@ Ranked by how much they will hurt the next milestones.
 11. **Missing literal forms (intentional for now):** no string interpolation, raw or multi-line strings,
     tuples, map literals, or character type. See Q4 and Q5.
 12. **Integer literals are not range-checked.** The width of `Int` is undecided (Q2).
-13. **`writ verify` proves partial correctness.** A proved function does what its contract says *if it
-    returns*: recursion and loops are not proved to terminate (the runtime stops runaway ones with its step
-    and depth limits). Termination measures (`decreases`) would close this.
+13. ~~**`writ verify` proves partial correctness.**~~ *Resolved in Iteration 18: optional `decreases`
+    clauses on functions and `while` loops are checked and proved (D117). Mutual recursion is not covered.*
 14. **Compiled code does not cover everything yet:** the `Net` and `Db` capabilities, interfaces
     implemented by primitives or generic types, and functions used as values (`map(f)` with a named `f`)
     are E0600 for `writ build`; tests taking capabilities are skipped by `writ test --compiled` (no fakes

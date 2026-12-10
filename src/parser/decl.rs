@@ -115,6 +115,29 @@ impl<'a> Parser<'a> {
         Ok(Intent { text, span })
     }
 
+    /// `decreases e`, the keyword already next: the clause's span and `e`.
+    pub(crate) fn parse_decreases(&mut self) -> PResult<(Span, Expr)> {
+        let start = self.bump().span;
+        let e = self.parse_expr()?;
+        Ok((start.to(e.span), e))
+    }
+
+    /// Keeps the first `decreases`; a second one is reported with a fix removing it.
+    pub(crate) fn set_decreases(&mut self, slot: &mut Option<(Span, Expr)>, measure: (Span, Expr)) {
+        if slot.is_some() {
+            let d = Diagnostic::error(
+                codes::DUPLICATE_DECREASES,
+                measure.0,
+                "duplicate `decreases`",
+            )
+            .with_help("a function or loop has at most one termination measure")
+            .with_replacement(measure.0, "", "remove this `decreases`");
+            self.report(d);
+        } else {
+            *slot = Some(measure);
+        }
+    }
+
     fn set_intent(&mut self, slot: &mut Option<Intent>, intent: Intent) {
         if slot.is_some() {
             let d = Diagnostic::error(codes::DUPLICATE_INTENT, intent.span, "duplicate `intent`")
@@ -154,6 +177,7 @@ impl<'a> Parser<'a> {
         let mut ret = None;
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
+        let mut decreases = None;
         let mut intent = None;
         loop {
             match self.peek_past_newlines().clone() {
@@ -177,6 +201,11 @@ impl<'a> Parser<'a> {
                     self.bump();
                     ensures.push(self.parse_expr()?);
                 }
+                TokenKind::Kw(Kw::Decreases) => {
+                    self.skip_newlines();
+                    let measure = self.parse_decreases()?;
+                    self.set_decreases(&mut decreases, measure);
+                }
                 TokenKind::Kw(Kw::Intent) => {
                     self.skip_newlines();
                     let i = self.parse_intent_clause()?;
@@ -192,6 +221,7 @@ impl<'a> Parser<'a> {
             ret,
             requires,
             ensures,
+            decreases: decreases.map(|(_, e)| e),
             intent,
             span: self.span_from(start),
         })
@@ -205,7 +235,8 @@ impl<'a> Parser<'a> {
             if sig.ret.is_none() && sig.requires.is_empty() && sig.ensures.is_empty() {
                 expected.push("`->`".to_string());
             }
-            expected.extend(["`requires`", "`ensures`", "`intent`"].map(String::from));
+            expected
+                .extend(["`requires`", "`ensures`", "`decreases`", "`intent`"].map(String::from));
             return Err(self.unexpected(&expected));
         }
         self.bump();
