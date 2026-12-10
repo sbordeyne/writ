@@ -123,7 +123,7 @@ arguments in `check(from, to)`.
 | `src/suggest.rs` | Edit distance for "did you mean" fixes. |
 | `src/main.rs` | CLI. |
 | `std/` | Standard library stubs, written in Writ and compiled into the binary. |
-| `tests/` | 198 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
+| `tests/` | 200 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
 
 ## Implementation notes
 
@@ -152,5 +152,4 @@ This is the front end only. Next, roughly in this order:
 2. More of the agent API (M6): incremental, per-definition checking, and more LSP features.
 3. Real `Db`, `Net` over TLS, and the rest of the standard library (`docs/design/standard-library.md`).
 4. More of the review layer (M7): hashes stored per definition, and `writ diff` against a git revision.
-5. More of code generation: `Net` and `Db` natively, then LLVM for release builds (Cranelift is done:
-   `writ build`).
+5. More of code generation: `Db` natively, then LLVM for release builds (Cranelift is done: `writ build`).
