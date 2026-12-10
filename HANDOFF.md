@@ -14,7 +14,7 @@
   * a CLI.
 
   It is about 21,000 lines of Rust. The dependencies are `serde`, `serde_json` and Cranelift (D095).
-* **State:** after Iteration 15, 186 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 16, 194 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and both examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
@@ -29,9 +29,11 @@
   standard library has `Fs`, `Db.Table` and `Net` APIs with in-memory test fakes. `Float` is verified as
   IEEE 754, and functions taking capabilities are verified. A refuted contract is a W0500 warning with its
   counterexample (`writ check --verify`, and the LSP on open and save). A soundness fuzzer checks that no
-  proved obligation ever fails at runtime (`WRIT_FUZZ=<n>` for longer runs). M8 has a Cranelift backend:
-  `writ build` compiles `main` to a native executable and `writ test --compiled` runs tests compiled, for
-  `Int`/`Float`/`Bool` code, failing exactly where the interpreter does (`docs/design/codegen.md`). The
+  proved obligation ever fails at runtime (`WRIT_FUZZ=<n>` for longer runs). Programs do I/O through the `Console` and `Env` capabilities,
+  and `writ run` interprets `main` with the real terminal, arguments, environment and files. M8 has a
+  Cranelift backend: `writ build` compiles `main` (with `Console`, `Env`, strings, records, enums and
+  lists, reference counted) to a native executable, and `writ test --compiled` runs tests compiled,
+  failing exactly where the interpreter does (`docs/design/codegen.md`). The
   standard library is designed in `docs/design/standard-library.md`, awaiting review.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
