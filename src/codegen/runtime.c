@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { KIND_DATA = 0, KIND_LIST = 1, KIND_STRING = 2, KIND_BIG = 3, KIND_FN = 4, KIND_MAP = 5 };
+enum { KIND_DATA = 0, KIND_LIST = 1, KIND_STRING = 2, KIND_BIG = 3, KIND_FN = 4, KIND_MAP = 5, KIND_SET = 6 };
 /* Field kinds, one letter each in writ_desc.kinds. */
 enum { F_INT = 'i', F_FLOAT = 'f', F_BOOL = 'b', F_UNIT = 'u', F_HEAP = 'h' };
 
@@ -81,6 +81,8 @@ static obj *slot_obj(char kind, int64_t bits) {
     return NULL;
 }
 
+static void map_free(obj *m);
+
 void writ_release(obj *o) {
     if (!o || o->rc <= 0 || --o->rc > 0) return;
     const writ_desc *d = o->desc;
@@ -89,11 +91,8 @@ void writ_release(obj *o) {
     } else if (d->kind == KIND_LIST) {
         for (int64_t i = 0; i < o->slots[0]; i++)
             writ_release(slot_obj(item_kind(o), o->slots[2 + i]));
-    } else if (d->kind == KIND_MAP) {
-        for (int64_t i = 0; i < o->slots[0]; i++) {
-            writ_release(slot_obj(d->kinds[0], o->slots[2 + 2 * i]));
-            writ_release(slot_obj(d->kinds[1], o->slots[3 + 2 * i]));
-        }
+    } else if (d->kind == KIND_MAP || d->kind == KIND_SET) {
+        map_free(o);
     }
     live--;
     free(o);
@@ -497,10 +496,11 @@ static void put_obj(buf *b, const obj *o) {
         put_int(b, (int64_t)o | 1);
     } else if (d->kind == KIND_FN) {
         put(b, "<function>", 10);
-    } else if (d->kind == KIND_MAP) {
-        put(b, "Map(", 4);
-        put_int(b, o->slots[0] << 1);
-        put(b, " entries)", 9);
+    } else if (d->kind == KIND_MAP || d->kind == KIND_SET) {
+        int map = d->kind == KIND_MAP;
+        put(b, map ? "Map(" : "Set(", 4);
+        put_int(b, o->slots[4] << 1);
+        put(b, map ? " entries)" : " items)", map ? 9 : 7);
     } else if (d->kind == KIND_LIST) {
         put(b, "[", 1);
         for (int64_t i = 0; i < o->slots[0]; i++) {
@@ -590,7 +590,7 @@ int64_t writ_eq(const obj *a, const obj *b) {
     if (d->kind == KIND_STRING) return writ_str_cmp(a, b) == 0;
     if (d->kind == KIND_BIG) return writ_int_cmp((int64_t)a | 1, (int64_t)b | 1) == 0;
     if (d->kind == KIND_FN) return 0; /* closures are equal only to themselves */
-    if (d->kind == KIND_MAP) return map_eq(a, b);
+    if (d->kind == KIND_MAP || d->kind == KIND_SET) return map_eq(a, b);
     if (d->kind == KIND_LIST) {
         if (a->slots[0] != b->slots[0]) return 0;
         for (int64_t i = 0; i < a->slots[0]; i++)
@@ -611,20 +611,6 @@ static int value_eq(char kind, int64_t a, int64_t b) {
     case F_HEAP: return (int)writ_eq((const obj *)a, (const obj *)b);
     default: return a == b;
     }
-}
-
-/* Maps are equal when they hold the same entries, in any order. */
-static int map_eq(const obj *a, const obj *b) {
-    const char *k = a->desc->kinds;
-    if (a->slots[0] != b->slots[0]) return 0;
-    for (int64_t i = 0; i < a->slots[0]; i++) {
-        int found = 0;
-        for (int64_t j = 0; j < b->slots[0] && !found; j++)
-            found = value_eq(k[0], a->slots[2 + 2 * i], b->slots[2 + 2 * j]) &&
-                    value_eq(k[1], a->slots[3 + 2 * i], b->slots[3 + 2 * j]);
-        if (!found) return 0;
-    }
-    return 1;
 }
 
 /* ------------------------------------------------------------ order */
@@ -675,50 +661,375 @@ int64_t writ_compare(int64_t kind, int64_t a, int64_t b) { return value_cmp((cha
 
 /* ------------------------------------------------------------ maps */
 
-obj *writ_map_new(const writ_desc *desc) {
-    obj *m = writ_alloc(desc, 2);
-    m->slots[0] = 0;
-    m->slots[1] = 0;
+/* Maps and sets: slots[0] is the number of entry places used, slots[1] their
+ * capacity, slots[2] a hash index (an int32 array of positions: -1 empty, -2
+ * removed) or 0, slots[3] its size, slots[4] the number of live entries,
+ * slots[5] a byte per place marking removed entries, or 0 while none is.
+ * Entries follow from slots[6], a key and a value each (a set's values are
+ * Unit), in insertion order. The index is built on the first lookup of a map
+ * of 8 or more places; removed places are compacted once they outnumber the
+ * live ones. */
+#define KEY(m, i) ((m)->slots[6 + 2 * (i)])
+#define VAL(m, i) ((m)->slots[7 + 2 * (i)])
+#define USED(m) ((m)->slots[0])
+#define LIVE(m) ((m)->slots[4])
+
+static int dead(const obj *m, int64_t i) {
+    const unsigned char *d = (const unsigned char *)m->slots[5];
+    return d && d[i];
+}
+
+/* Live entries of m, in order: `for (EACH(m, i))`. */
+#define EACH(m, i) int64_t i = 0; i < USED(m); i++) if (!dead(m, i)
+
+static void hash_into(char kind, int64_t bits, uint64_t *h);
+obj *writ_list_new(const writ_desc *desc, int64_t cap);
+
+static void fnv(uint64_t *h, const void *data, size_t n) {
+    const unsigned char *p = data;
+    for (size_t i = 0; i < n; i++) {
+        *h ^= p[i];
+        *h *= 0x100000001b3ULL;
+    }
+}
+
+static void fnv_word(uint64_t *h, int64_t w) {
+    unsigned char b[8];
+    for (int i = 0; i < 8; i++) b[i] = (unsigned char)((uint64_t)w >> (8 * i));
+    fnv(h, b, 8);
+}
+
+/* `hash`'s encoding, as the interpreter's: a tag byte, then the value. */
+static void hash_into(char kind, int64_t bits, uint64_t *h) {
+    switch (kind) {
+    case F_INT: {
+        buf b = {0};
+        put_int(&b, bits);
+        fnv(h, "i", 1);
+        fnv(h, b.data, b.len);
+        free(b.data);
+        return;
+    }
+    case F_BOOL: {
+        unsigned char v[2] = {'b', (unsigned char)(bits != 0)};
+        fnv(h, v, 2);
+        return;
+    }
+    case F_FLOAT: {
+        double x;
+        memcpy(&x, &bits, sizeof x);
+        if (x == 0.0) bits = 0;
+        fnv(h, "f", 1);
+        fnv_word(h, bits);
+        return;
+    }
+    case F_UNIT:
+        fnv(h, "d", 1);
+        fnv_word(h, 0);
+        return;
+    default: break;
+    }
+    const obj *o = (const obj *)bits;
+    if (!o) return;
+    const writ_desc *d = o->desc;
+    if (d->kind == KIND_STRING) {
+        fnv(h, "s", 1);
+        fnv_word(h, blen(o));
+        fnv(h, bytes(o), (size_t)blen(o));
+    } else if (d->kind == KIND_LIST) {
+        fnv(h, "l", 1);
+        fnv_word(h, o->slots[0]);
+        for (int64_t i = 0; i < o->slots[0]; i++) hash_into(item_kind(o), o->slots[2 + i], h);
+    } else if (d->kind == KIND_DATA) {
+        fnv(h, "d", 1);
+        fnv_word(h, d->tag);
+        for (int64_t i = 0; i < d->nfields; i++) hash_into(d->kinds[i], o->slots[i], h);
+    } else if (d->kind == KIND_MAP || d->kind == KIND_SET) {
+        /* Order does not matter to `==`, so entries are summed. */
+        uint64_t sum = 0;
+        for (EACH(o, i)) {
+            uint64_t e = 0xcbf29ce484222325ULL;
+            hash_into(d->kinds[0], KEY(o, i), &e);
+            hash_into(d->kinds[1], VAL(o, i), &e);
+            sum += e;
+        }
+        fnv_word(h, (int64_t)sum);
+    } else {
+        fnv_word(h, bits);
+    }
+}
+
+/* `value.hash()`: FNV-1a over the encoding, in 0..2^62. */
+int64_t writ_hash(int64_t kind, int64_t bits) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    hash_into((char)kind, bits, &h);
+    return (int64_t)(h & (((uint64_t)1 << 62) - 1));
+}
+
+/* The index's hash: cheaper for small integers, else `hash`'s. */
+static uint64_t key_hash(char kind, int64_t key) {
+    if (kind == F_INT && !IS_BIG(key)) {
+        uint64_t x = (uint64_t)key + 0x9e3779b97f4a7c15ULL;
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+        return x ^ (x >> 31);
+    }
+    uint64_t h = 0xcbf29ce484222325ULL;
+    hash_into(kind, key, &h);
+    return h;
+}
+
+static void drop_index(obj *m) {
+    free((void *)m->slots[2]);
+    m->slots[2] = 0;
+    m->slots[3] = 0;
+}
+
+static void build_index(obj *m) {
+    drop_index(m);
+    int64_t size = 16;
+    while (size < 2 * USED(m)) size *= 2;
+    int32_t *ix = malloc((size_t)size * sizeof(int32_t));
+    if (!ix) out_of_memory();
+    memset(ix, 0xff, (size_t)size * sizeof(int32_t));
+    for (EACH(m, i)) {
+        uint64_t s = key_hash(m->desc->kinds[0], KEY(m, i)) & (uint64_t)(size - 1);
+        while (ix[s] >= 0) s = (s + 1) & (uint64_t)(size - 1);
+        ix[s] = (int32_t)i;
+    }
+    m->slots[2] = (int64_t)ix;
+    m->slots[3] = size;
+}
+
+/* The position of `key`'s entry, or -1. */
+static int64_t map_find(const obj *m, int64_t key) {
+    char k = m->desc->kinds[0];
+    if (USED(m) < 8) {
+        for (EACH(m, i))
+            if (value_eq(k, KEY(m, i), key)) return i;
+        return -1;
+    }
+    if (!m->slots[2]) build_index((obj *)m);
+    const int32_t *ix = (const int32_t *)m->slots[2];
+    uint64_t mask = (uint64_t)m->slots[3] - 1, s = key_hash(k, key) & mask;
+    for (; ix[s] != -1; s = (s + 1) & mask)
+        if (ix[s] >= 0 && value_eq(k, KEY(m, ix[s]), key)) return ix[s];
+    return -1;
+}
+
+static obj *map_alloc(const writ_desc *desc, int64_t cap) {
+    obj *m = writ_alloc(desc, 6 + 2 * cap);
+    for (int i = 0; i < 6; i++) m->slots[i] = 0;
+    m->slots[1] = cap;
     return m;
 }
 
-/* `Some(value)` for the first entry whose key equals `key`, or `None`. */
-obj *writ_map_get(const obj *m, int64_t key, const writ_desc *some, obj *none) {
-    const char *k = m->desc->kinds;
-    for (int64_t i = 0; i < m->slots[0]; i++) {
-        if (!value_eq(k[0], m->slots[2 + 2 * i], key)) continue;
-        int64_t v = m->slots[3 + 2 * i];
-        writ_retain(slot_obj(k[1], v));
-        obj *o = writ_alloc(some, 1);
-        o->slots[0] = v;
-        return o;
+/* Frees what a map holds besides itself. */
+static void map_free(obj *m) {
+    for (EACH(m, i)) {
+        writ_release(slot_obj(m->desc->kinds[0], KEY(m, i)));
+        writ_release(slot_obj(m->desc->kinds[1], VAL(m, i)));
     }
-    return none;
+    free((void *)m->slots[2]);
+    free((void *)m->slots[5]);
+}
+
+/* Adds an entry at the end of a map no one else holds, retaining it. */
+static obj *map_append(obj *m, int64_t key, int64_t value) {
+    const char *k = m->desc->kinds;
+    int64_t n = USED(m);
+    if (n == m->slots[1]) {
+        int64_t cap = n < 4 ? 4 : n * 2;
+        m = realloc(m, sizeof(obj) + (size_t)(6 + 2 * cap) * sizeof(int64_t));
+        if (!m) out_of_memory();
+        m->slots[1] = cap;
+        if (m->slots[5]) {
+            unsigned char *d = realloc((void *)m->slots[5], (size_t)cap);
+            if (!d) out_of_memory();
+            memset(d + n, 0, (size_t)(cap - n));
+            m->slots[5] = (int64_t)d;
+        }
+    }
+    writ_retain(slot_obj(k[0], key));
+    writ_retain(slot_obj(k[1], value));
+    KEY(m, n) = key;
+    VAL(m, n) = value;
+    USED(m) = n + 1;
+    LIVE(m)++;
+    if (m->slots[2]) {
+        if (2 * (n + 1) > m->slots[3]) {
+            build_index(m);
+        } else {
+            int32_t *ix = (int32_t *)m->slots[2];
+            uint64_t mask = (uint64_t)m->slots[3] - 1, s = key_hash(k[0], key) & mask;
+            while (ix[s] >= 0) s = (s + 1) & mask;
+            ix[s] = (int32_t)n;
+        }
+    }
+    return m;
+}
+
+/* A copy of `m` without the entry at `skip` (-1 for none), room for one more. */
+static obj *map_copy(const obj *m, int64_t skip) {
+    obj *r = map_alloc(m->desc, LIVE(m) + 1);
+    for (EACH(m, i))
+        if (i != skip) r = map_append(r, KEY(m, i), VAL(m, i));
+    return r;
+}
+
+/* Moves the live entries of a map no one else holds to the front. */
+static void compact(obj *m) {
+    int64_t to = 0;
+    for (EACH(m, i)) {
+        KEY(m, to) = KEY(m, i);
+        VAL(m, to) = VAL(m, i);
+        to++;
+    }
+    USED(m) = to;
+    free((void *)m->slots[5]);
+    m->slots[5] = 0;
+    drop_index(m);
+}
+
+/* Removes the entry at `at` from a map no one else holds. */
+static void map_cut(obj *m, int64_t at) {
+    const char *k = m->desc->kinds;
+    if (!m->slots[5]) {
+        unsigned char *d = calloc((size_t)m->slots[1], 1);
+        if (!d) out_of_memory();
+        m->slots[5] = (int64_t)d;
+    }
+    ((unsigned char *)m->slots[5])[at] = 1;
+    LIVE(m)--;
+    if (m->slots[2]) {
+        int32_t *ix = (int32_t *)m->slots[2];
+        uint64_t mask = (uint64_t)m->slots[3] - 1, s = key_hash(k[0], KEY(m, at)) & mask;
+        while (ix[s] != at) s = (s + 1) & mask;
+        ix[s] = -2;
+    }
+    writ_release(slot_obj(k[0], KEY(m, at)));
+    writ_release(slot_obj(k[1], VAL(m, at)));
+    if (USED(m) - LIVE(m) > LIVE(m) && USED(m) > 16) compact(m);
+}
+
+/* Maps (and sets) are equal when they hold the same entries, in any order. */
+static int map_eq(const obj *a, const obj *b) {
+    if (LIVE(a) != LIVE(b)) return 0;
+    for (EACH(a, i)) {
+        int64_t j = map_find(b, KEY(a, i));
+        if (j < 0 || !value_eq(a->desc->kinds[1], VAL(a, i), VAL(b, j))) return 0;
+    }
+    return 1;
+}
+
+obj *writ_map_new(const writ_desc *desc) { return map_alloc(desc, 0); }
+
+int64_t writ_map_len(const obj *m) { return LIVE(m); }
+
+int64_t writ_map_contains(const obj *m, int64_t key) { return map_find(m, key) >= 0; }
+
+/* `Some(value)` for the entry whose key equals `key`, or `None`. */
+obj *writ_map_get(const obj *m, int64_t key, const writ_desc *some, obj *none) {
+    int64_t i = map_find(m, key);
+    if (i < 0) return none;
+    writ_retain(slot_obj(m->desc->kinds[1], VAL(m, i)));
+    obj *o = writ_alloc(some, 1);
+    o->slots[0] = VAL(m, i);
+    return o;
 }
 
 /* A new map without `key`'s old entry and with (key, value) last, as the
  * interpreter inserts. */
 obj *writ_map_insert(const obj *m, int64_t key, int64_t value) {
-    const char *k = m->desc->kinds;
-    int64_t n = m->slots[0];
-    obj *r = writ_alloc(m->desc, 2 + 2 * (n + 1));
-    int64_t len = 0;
-    for (int64_t i = 0; i < n; i++) {
-        int64_t ki = m->slots[2 + 2 * i], vi = m->slots[3 + 2 * i];
-        if (value_eq(k[0], ki, key)) continue;
-        writ_retain(slot_obj(k[0], ki));
-        writ_retain(slot_obj(k[1], vi));
-        r->slots[2 + 2 * len] = ki;
-        r->slots[3 + 2 * len] = vi;
-        len++;
+    return map_append(map_copy(m, map_find(m, key)), key, value);
+}
+
+/* `m = m.insert(..)`: in place when no one else holds the map. */
+obj *writ_map_insert_owned(obj *m, int64_t key, int64_t value) {
+    if (m->rc != 1) {
+        obj *r = writ_map_insert(m, key, value);
+        writ_release(m);
+        return r;
     }
-    writ_retain(slot_obj(k[0], key));
-    writ_retain(slot_obj(k[1], value));
-    r->slots[2 + 2 * len] = key;
-    r->slots[3 + 2 * len] = value;
-    r->slots[0] = len + 1;
-    r->slots[1] = n + 1;
+    int64_t at = map_find(m, key);
+    if (at >= 0) {
+        /* The new key may be the stored one: keep it alive across the cut. */
+        writ_retain(slot_obj(m->desc->kinds[0], key));
+        writ_retain(slot_obj(m->desc->kinds[1], value));
+        map_cut(m, at);
+        m = map_append(m, key, value);
+        writ_release(slot_obj(m->desc->kinds[0], key));
+        writ_release(slot_obj(m->desc->kinds[1], value));
+        return m;
+    }
+    return map_append(m, key, value);
+}
+
+obj *writ_map_remove(const obj *m, int64_t key) {
+    int64_t at = map_find(m, key);
+    if (at < 0) {
+        writ_retain((obj *)m);
+        return (obj *)m;
+    }
+    return map_copy(m, at);
+}
+
+/* The keys (`which` 0) or values (1), as a list with descriptor `list`. */
+obj *writ_map_column(const obj *m, int64_t which, const writ_desc *list) {
+    obj *l = writ_list_new(list, LIVE(m));
+    int64_t n = 0;
+    for (EACH(m, i)) {
+        int64_t v = which ? VAL(m, i) : KEY(m, i);
+        writ_retain(slot_obj(m->desc->kinds[which], v));
+        l->slots[2 + n++] = v;
+    }
+    l->slots[0] = n;
+    return l;
+}
+
+/* `set.insert(item)`: unchanged when present, else item last. */
+obj *writ_set_insert(const obj *s, int64_t item) {
+    if (map_find(s, item) >= 0) {
+        writ_retain((obj *)s);
+        return (obj *)s;
+    }
+    return map_append(map_copy(s, -1), item, 0);
+}
+
+obj *writ_set_insert_owned(obj *s, int64_t item) {
+    if (map_find(s, item) >= 0) return s;
+    if (s->rc != 1) {
+        obj *r = map_append(map_copy(s, -1), item, 0);
+        writ_release(s);
+        return r;
+    }
+    return map_append(s, item, 0);
+}
+
+obj *writ_set_of(const writ_desc *desc, const obj *list) {
+    obj *s = map_alloc(desc, list->slots[0]);
+    for (int64_t i = 0; i < list->slots[0]; i++)
+        if (map_find(s, list->slots[2 + i]) < 0) s = map_append(s, list->slots[2 + i], 0);
+    return s;
+}
+
+/* `union` (0), `intersection` (1) or `difference` (2) of two sets. */
+obj *writ_set_combine(const obj *a, const obj *b, int64_t op) {
+    obj *r = map_alloc(a->desc, LIVE(a));
+    for (EACH(a, i)) {
+        int in_b = map_find(b, KEY(a, i)) >= 0;
+        if (op == 0 || (op == 1) == in_b) r = map_append(r, KEY(a, i), 0);
+    }
+    if (op == 0)
+        for (EACH(b, i))
+            if (map_find(a, KEY(b, i)) < 0) r = map_append(r, KEY(b, i), 0);
     return r;
+}
+
+int64_t writ_set_is_subset(const obj *a, const obj *b) {
+    for (EACH(a, i))
+        if (map_find(b, KEY(a, i)) < 0) return 0;
+    return 1;
 }
 
 /* ------------------------------------------------------------ lists */
@@ -804,7 +1115,7 @@ void writ_fail(const char *where, int64_t where_len, int64_t module, int64_t lo,
 static int g_argc;
 static char **g_argv;
 
-static inline void write_str(FILE *f, const obj *s, int newline) {
+__attribute__((unused)) static void write_str(FILE *f, const obj *s, int newline) {
     fwrite(bytes(s), 1, (size_t)blen(s), f);
     if (newline) fputc('\n', f);
 }

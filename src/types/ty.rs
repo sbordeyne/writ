@@ -17,6 +17,9 @@ pub const RESULT: &str = "std.prelude::Result";
 pub const RANGE: &str = "std.prelude::Range";
 pub const ORD: &str = "std.prelude::Ord";
 pub const EQ: &str = "std.prelude::Eq";
+pub const HASH: &str = "std.prelude::Hash";
+pub const MAP: &str = "std.collections::Map";
+pub const SET: &str = "std.collections::Set";
 pub const ORDERING: &str = "std.prelude::Ordering";
 
 #[derive(Clone, Debug, PartialEq)]

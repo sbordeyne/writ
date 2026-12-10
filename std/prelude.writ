@@ -125,6 +125,25 @@ pub interface Ord
         intent "Less, Equal or Greater: where self stands relative to other."
 end Ord
 
+pub interface Hash
+    intent "Values with a hash: equal values hash alike. Records, enums and lists hash when their fields or items do."
+
+    fn hash(self) -> Int
+        intent "A hash in 0..2^62, the same in every run and on every machine: FNV-1a over the value's encoding."
+end Hash
+
+impl Hash for Int
+    extern fn hash(self) -> Int
+end impl
+
+impl Hash for String
+    extern fn hash(self) -> Int
+end impl
+
+impl Hash for Bool
+    extern fn hash(self) -> Int
+end impl
+
 impl Eq for Int
 end impl
 

@@ -1,5 +1,5 @@
 pub extern type Map<K, V>
-    intent "Immutable map from keys to values."
+    intent "Immutable map from keys to values, in insertion order. Lookups take constant time on average."
 
 impl<K, V> Map<K, V>
     pub extern fn empty() -> Map<K, V>
@@ -9,5 +9,58 @@ impl<K, V> Map<K, V>
         intent "The value stored under key, if any."
 
     pub extern fn insert(self, key: K, value: V) -> Map<K, V>
-        intent "A copy of the map with key bound to value."
+        intent "A copy of the map with key bound to value, last in order."
+
+    pub extern fn remove(self, key: K) -> Map<K, V>
+        intent "A copy of the map without key."
+
+    pub extern fn contains(self, key: K) -> Bool
+        intent "True if a value is stored under key."
+
+    pub extern fn len(self) -> Int
+        intent "Number of entries."
+
+    pub extern fn keys(self) -> List<K>
+        intent "The keys, in insertion order."
+
+    pub extern fn values(self) -> List<V>
+        intent "The values, in insertion order of their keys."
+end impl
+
+pub extern type Set<T>
+    intent "Immutable set of distinct items, in insertion order. Membership takes constant time on average."
+
+impl<T> Set<T>
+    pub extern fn empty() -> Set<T>
+        intent "The set with no items."
+
+    pub extern fn of(items: List<T>) -> Set<T>
+        intent "The distinct items of a list, in first-seen order."
+
+    pub extern fn contains(self, item: T) -> Bool
+        intent "True if item is in the set."
+
+    pub extern fn insert(self, item: T) -> Set<T>
+        intent "A copy of the set with item; an item already present keeps its place."
+
+    pub extern fn remove(self, item: T) -> Set<T>
+        intent "A copy of the set without item."
+
+    pub extern fn len(self) -> Int
+        intent "Number of items."
+
+    pub extern fn items(self) -> List<T>
+        intent "The items, in insertion order."
+
+    pub extern fn union(self, other: Set<T>) -> Set<T>
+        intent "The items of either set: self's, then other's new ones."
+
+    pub extern fn intersection(self, other: Set<T>) -> Set<T>
+        intent "The items of self that are also in other, in self's order."
+
+    pub extern fn difference(self, other: Set<T>) -> Set<T>
+        intent "The items of self that are not in other, in self's order."
+
+    pub extern fn is_subset(self, other: Set<T>) -> Bool
+        intent "True if every item of self is in other."
 end impl

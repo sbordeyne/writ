@@ -81,6 +81,8 @@ enum Value<'a> {
     Str(Rc<str>),
     List(Rc<Vec<Value<'a>>>),
     Map(Rc<Vec<(Value<'a>, Value<'a>)>>),
+    /// Distinct items in insertion order.
+    Set(Rc<Vec<Value<'a>>>),
     Range(i128, i128),
     /// A record (`ctor` = `owner` = the record) or a variant (`ctor` is the
     /// variant, `owner` its enum). A positional payload is the field `"0"`.
@@ -120,6 +122,7 @@ impl PartialEq for Value<'_> {
                     && a.iter()
                         .all(|(k, v)| b.iter().any(|(k2, v2)| k == k2 && v == v2))
             }
+            (Set(a), Set(b)) => a.len() == b.len() && a.iter().all(|x| b.contains(x)),
             (Range(a, b), Range(c, d)) => a == c && b == d,
             (
                 Data {
@@ -154,6 +157,7 @@ impl std::fmt::Display for Value<'_> {
                 write!(f, "[{}]", parts.join(", "))
             }
             Value::Map(entries) => write!(f, "Map({} entries)", entries.len()),
+            Value::Set(items) => write!(f, "Set({} items)", items.len()),
             Value::Range(a, b) => write!(f, "{a}..{b}"),
             Value::Data { ctor, fields, .. } => {
                 let name = short(ctor);
@@ -1151,7 +1155,8 @@ impl<'e, 'a> Interp<'e, 'a> {
             Value::Bool(_) => ty::BOOL,
             Value::Str(_) => ty::STRING,
             Value::List(_) => ty::LIST,
-            Value::Map(_) => "std.collections::Map",
+            Value::Map(_) => ty::MAP,
+            Value::Set(_) => ty::SET,
             Value::Range(..) => ty::RANGE,
             Value::Cap(id, _) => id,
             Value::Data { owner, .. } => owner,
@@ -1174,18 +1179,75 @@ impl<'e, 'a> Interp<'e, 'a> {
         if !matches!(v, Value::Data { .. } | Value::List(_)) {
             return None;
         }
-        let Some(Item::Interface { module, decl }) =
-            self.env.items.get(&DefId(ty::ORD.to_string()))
-        else {
-            return None;
+        for iface in crate::types::env::DERIVED {
+            let Some(Item::Interface { module, decl }) =
+                self.env.items.get(&DefId(iface.to_string()))
+            else {
+                continue;
+            };
+            if let Some(sig) = decl.methods.iter().find(|s| s.name.name == name) {
+                return Some(Callable {
+                    module: *module,
+                    sig,
+                    body: None,
+                    owner: iface.to_string(),
+                });
+            }
+        }
+        None
+    }
+
+    /// What `hash` gives: FNV-1a (64 bits) over the value's encoding, kept
+    /// to 62 bits. The compiled runtime encodes values the same way.
+    fn hash(&self, v: &Value<'a>) -> i128 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        self.hash_into(v, &mut h);
+        i128::from(h & ((1 << 62) - 1))
+    }
+
+    fn hash_into(&self, v: &Value<'a>, h: &mut u64) {
+        let feed = |h: &mut u64, bytes: &[u8]| {
+            for b in bytes {
+                *h ^= u64::from(*b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
         };
-        let sig = decl.methods.iter().find(|s| s.name.name == name)?;
-        Some(Callable {
-            module: *module,
-            sig,
-            body: None,
-            owner: ty::ORD.to_string(),
-        })
+        match v {
+            Value::Int(_) | Value::Big(_) => {
+                feed(h, b"i");
+                feed(h, v.to_string().as_bytes());
+            }
+            Value::Str(s) => {
+                feed(h, b"s");
+                feed(h, &(s.len() as u64).to_le_bytes());
+                feed(h, s.as_bytes());
+            }
+            Value::Bool(b) => feed(h, &[b'b', u8::from(*b)]),
+            Value::Float(x) => {
+                let x = if *x == 0.0 { 0.0f64 } else { *x };
+                feed(h, b"f");
+                feed(h, &x.to_bits().to_le_bytes());
+            }
+            Value::List(items) => {
+                feed(h, b"l");
+                feed(h, &(items.len() as u64).to_le_bytes());
+                for x in items.iter() {
+                    self.hash_into(x, h);
+                }
+            }
+            Value::Data { ctor, fields, .. } => {
+                let index = match self.env.items.get(&DefId(ctor.to_string())) {
+                    Some(Item::Variant { index, .. }) => *index as u64,
+                    _ => 0,
+                };
+                feed(h, b"d");
+                feed(h, &index.to_le_bytes());
+                for (_, x) in fields.iter() {
+                    self.hash_into(x, h);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The order `compare` gives: numbers by value, floats by IEEE
@@ -1535,6 +1597,7 @@ impl<'e, 'a> Interp<'e, 'a> {
                 .iter()
                 .flat_map(|(k, x)| [(&args[0], k.clone()), (&args[1], x.clone())])
                 .collect(),
+            Value::Set(items) => items.iter().map(|x| (&args[0], x.clone())).collect(),
             Value::Data {
                 ctor,
                 owner,
@@ -1790,6 +1853,81 @@ impl<'e, 'a> Interp<'e, 'a> {
                 _ => return fail(format!("`unwrap` on {v}"), caller, span),
             },
             ("std.collections::Map", "empty", None) => Map(Rc::new(Vec::new())),
+            (_, "hash", Some(v)) => Int(self.hash(&v)),
+            (ty::MAP, "remove", Some(Map(entries))) => {
+                let key = arg(0).unwrap_or_else(unit);
+                Map(Rc::new(
+                    entries.iter().filter(|(k, _)| *k != key).cloned().collect(),
+                ))
+            }
+            (ty::MAP, "contains", Some(Map(entries))) => {
+                let key = arg(0).unwrap_or_else(unit);
+                Bool(entries.iter().any(|(k, _)| *k == key))
+            }
+            (ty::MAP, "len", Some(Map(entries))) => Int(entries.len() as i128),
+            (ty::MAP, "keys", Some(Map(entries))) => {
+                List(Rc::new(entries.iter().map(|(k, _)| k.clone()).collect()))
+            }
+            (ty::MAP, "values", Some(Map(entries))) => {
+                List(Rc::new(entries.iter().map(|(_, v)| v.clone()).collect()))
+            }
+            (ty::SET, "empty", None) => Set(Rc::new(Vec::new())),
+            (ty::SET, "of", None) => {
+                let mut out: Vec<Value> = Vec::new();
+                if let Some(List(items)) = arg(0) {
+                    for x in items.iter() {
+                        if !out.contains(x) {
+                            out.push(x.clone());
+                        }
+                    }
+                }
+                Set(Rc::new(out))
+            }
+            (ty::SET, "contains", Some(Set(items))) => {
+                Bool(items.contains(&arg(0).unwrap_or_else(unit)))
+            }
+            (ty::SET, "insert", Some(Set(items))) => {
+                let x = arg(0).unwrap_or_else(unit);
+                if items.contains(&x) {
+                    Set(items)
+                } else {
+                    let mut out = (*items).clone();
+                    out.push(x);
+                    Set(Rc::new(out))
+                }
+            }
+            (ty::SET, "remove", Some(Set(items))) => {
+                let x = arg(0).unwrap_or_else(unit);
+                Set(Rc::new(
+                    items.iter().filter(|y| **y != x).cloned().collect(),
+                ))
+            }
+            (ty::SET, "len", Some(Set(items))) => Int(items.len() as i128),
+            (ty::SET, "items", Some(Set(items))) => List(Rc::new((*items).clone())),
+            (
+                ty::SET,
+                op @ ("union" | "intersection" | "difference" | "is_subset"),
+                Some(Set(a)),
+            ) => {
+                let b = match arg(0) {
+                    Some(Set(b)) => b,
+                    _ => Rc::new(Vec::new()),
+                };
+                match op {
+                    "union" => {
+                        let mut out = (*a).clone();
+                        out.extend(b.iter().filter(|x| !a.contains(x)).cloned());
+                        Set(Rc::new(out))
+                    }
+                    "intersection" => Set(Rc::new(
+                        a.iter().filter(|x| b.contains(x)).cloned().collect(),
+                    )),
+                    "difference" => Set(Rc::new(
+                        a.iter().filter(|x| !b.contains(x)).cloned().collect(),
+                    )),
+                    _ => Bool(a.iter().all(|x| b.contains(x))),
+                }
+            }
             (_, "compare", Some(a)) => {
                 let b = arg(0).unwrap_or_else(unit);
                 let variant = match self.order(&a, &b) {
@@ -2629,6 +2767,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             Value::Map(entries) => entries
                 .iter()
                 .all(|(k, x)| self.valid_value(m, k) && self.valid_value(m, x)),
+            Value::Set(items) => items.iter().all(|x| self.valid_value(m, x)),
             _ => true,
         }
     }
@@ -2742,6 +2881,17 @@ impl<'e, 'a> Interp<'e, 'a> {
                     entries.push((k, v));
                 }
                 Value::Map(Rc::new(entries))
+            }
+            ty::SET => {
+                let len = if depth > 3 { 0 } else { rng.below(4) as usize };
+                let mut items: Vec<Value> = Vec::new();
+                for _ in 0..len {
+                    let x = self.generate(args.first()?, hints, rng, depth + 1)?;
+                    if !items.contains(&x) {
+                        items.push(x);
+                    }
+                }
+                Value::Set(Rc::new(items))
             }
             _ => return self.generate_item(def, args, hints, rng, depth),
         };

@@ -48,6 +48,7 @@ const FS_READ: &str = "std.fs::Fs::Read";
 const ENV_EXIT: &str = "std.env::Env::Exit";
 const CAPABILITY: &str = "std.prelude::Capability";
 const MAP: &str = "std.collections::Map";
+const SET: &str = "std.collections::Set";
 const SORTED: &str = "std.prelude::sorted";
 const NONEMPTY: &str = "std.prelude::nonempty";
 
@@ -492,6 +493,14 @@ impl<'e, 'a> Lowering<'e, 'a> {
             let item_checked = args.first().cloned().unwrap_or(CheckedTy::Error);
             let item = self.ir_ty(module, span, &item_checked)?;
             return Ok(Ty::Obj(self.intern(key, ObjType::List { item })));
+        }
+        if def.0 == SET {
+            let item = self.ir_ty(
+                module,
+                span,
+                &args.first().cloned().unwrap_or(CheckedTy::Error),
+            )?;
+            return Ok(Ty::Obj(self.intern(key, ObjType::Set { item })));
         }
         if def.0 == MAP {
             let arg = |i: usize| args.get(i).cloned().unwrap_or(CheckedTy::Error);
@@ -1230,27 +1239,39 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let ExprKind::Call { callee, args } = &value.kind else {
             return Ok(false);
         };
-        let (ExprKind::Name(_), ExprKind::Field { base, name }, [arg]) =
-            (&target.kind, &callee.kind, args.as_slice())
+        let (ExprKind::Name(_), ExprKind::Field { base, name }) = (&target.kind, &callee.kind)
         else {
             return Ok(false);
         };
         let same = matches!(base.kind, ExprKind::Name(_))
             && self.env.def_at(m, base.span).is_some()
             && self.env.def_at(m, base.span) == self.env.def_at(m, target.span);
-        let is_list = matches!(self.checked_of(cx, base), Some(CheckedTy::Named(d, _)) if d.0 == checked::LIST);
-        if name.name != "push" || !same || !is_list {
+        let owner = match self.checked_of(cx, base) {
+            Some(CheckedTy::Named(d, _)) => d.0,
+            _ => return Ok(false),
+        };
+        // These have no contract to check, so the call reduces to the update.
+        let (op, params): (RtOp, &[&str]) = match (owner.as_str(), name.name.as_str()) {
+            (checked::LIST, "push") => (RtOp::ListPush, &["item"]),
+            (MAP, "insert") => (RtOp::MapInsert, &["key", "value"]),
+            (SET, "insert") => (RtOp::SetInsert, &["item"]),
+            _ => return Ok(false),
+        };
+        if !same || args.len() != params.len() {
             return Ok(false);
         }
         let l = self.place(cx, target.span)?;
-        let item = self.expr(cx, &arg.value)?;
-        cx.emit(Stmt::Set(
-            l,
-            Rvalue::Runtime {
-                op: RtOp::ListPush,
-                args: vec![Operand::Local(l), item],
-            },
-        ));
+        let mut ordered = vec![Operand::Unit; params.len()];
+        for (i, a) in args.iter().enumerate() {
+            let slot = match &a.label {
+                Some(label) => params.iter().position(|p| *p == label.name).unwrap_or(i),
+                None => i,
+            };
+            ordered[slot] = self.expr(cx, &a.value)?;
+        }
+        let mut all = vec![Operand::Local(l)];
+        all.extend(ordered);
+        cx.emit(Stmt::Set(l, Rvalue::Runtime { op, args: all }));
         Ok(true)
     }
 
@@ -2281,18 +2302,22 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     },
                 ));
             }
-            if owner.0 == MAP && name.name == "empty" {
+            let collection = (owner.0 == MAP || owner.0 == SET) && name.name == "empty";
+            if collection || (owner.0 == SET && name.name == "of") {
                 let mt = self.ty_of(cx, e)?;
                 let Ty::Obj(t) = mt else {
-                    return Err(self.unsupported(m, e.span, "this map"));
+                    return Err(self.unsupported(m, e.span, "this collection"));
                 };
-                return Ok(cx.set(
-                    mt,
-                    Rvalue::Runtime {
-                        op: RtOp::MapNew(t),
-                        args: Vec::new(),
-                    },
-                ));
+                let values = self.args(cx, args)?;
+                let (op, args) = if collection {
+                    (RtOp::MapNew(t), Vec::new())
+                } else {
+                    (
+                        RtOp::SetOf(t),
+                        values.into_iter().map(|(_, v, _)| v).collect(),
+                    )
+                };
+                return Ok(cx.set(mt, Rvalue::Runtime { op, args }));
             }
             return Err(self.unsupported(m, name.span, "this static method"));
         }
@@ -2361,17 +2386,19 @@ impl<'e, 'a> Lowering<'e, 'a> {
 
     /// A method records, enums and lists get from their fields (`compare`).
     fn derived_method(&self, name: &str) -> Option<MethodDecl<'a>> {
-        let Some(Item::Interface { module, decl }) =
-            self.env.items.get(&DefId(checked::ORD.to_string()))
-        else {
-            return None;
-        };
-        let sig = decl.methods.iter().find(|s| s.name.name == name)?;
-        Some(MethodDecl {
-            module: *module,
-            sig,
-            body: None,
-            generics: Vec::new(),
+        crate::types::env::DERIVED.iter().find_map(|iface| {
+            let Some(Item::Interface { module, decl }) =
+                self.env.items.get(&DefId(iface.to_string()))
+            else {
+                return None;
+            };
+            let sig = decl.methods.iter().find(|s| s.name.name == name)?;
+            Some(MethodDecl {
+                module: *module,
+                sig,
+                body: None,
+                generics: Vec::new(),
+            })
         })
     }
 
@@ -2747,6 +2774,17 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (checked::LIST, "push") => rt(RtOp::ListPush, args),
             (MAP, "get") => rt(RtOp::MapGet(obj(ret)), args),
             (MAP, "insert") => rt(RtOp::MapInsert, args),
+            (MAP | SET, "remove") => rt(RtOp::MapRemove, args),
+            (MAP | SET, "contains") => rt(RtOp::MapContains, args),
+            (MAP | SET, "len") => rt(RtOp::MapLen, args),
+            (MAP | SET, "keys" | "items") => rt(RtOp::MapColumn(0, obj(ret)), args),
+            (MAP, "values") => rt(RtOp::MapColumn(1, obj(ret)), args),
+            (SET, "insert") => rt(RtOp::SetInsert, args),
+            (SET, "union") => rt(RtOp::SetCombine(0), args),
+            (SET, "intersection") => rt(RtOp::SetCombine(1), args),
+            (SET, "difference") => rt(RtOp::SetCombine(2), args),
+            (SET, "is_subset") => rt(RtOp::SetIsSubset, args),
+            (_, "hash") => rt(RtOp::Hash(recv_ty), args),
             (_, "compare") => {
                 let c = cx.set(Ty::Int, rt(RtOp::Compare(recv_ty), args));
                 return self.ordering(cx, e, c, ret);

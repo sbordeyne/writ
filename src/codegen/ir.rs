@@ -65,6 +65,10 @@ pub enum ObjType {
     Iface {
         id: String,
     },
+    /// A set: distinct items in insertion order, stored as a map to `Unit`.
+    Set {
+        item: Ty,
+    },
     /// A function type `fn(params) -> ret`. Its values are closures.
     Fn {
         params: Vec<Ty>,
@@ -169,8 +173,27 @@ pub enum RtOp {
     MapNew(usize),
     /// `map, key`: an `Option` of type `n` with the value stored under key.
     MapGet(usize),
-    /// `map, key, value`: a new map with key bound to value, moved last.
+    /// `map, key, value`: a new map with key bound to value, moved last. In
+    /// `Set(m, ..)` with `m` itself as the map, updated in place when unique.
     MapInsert,
+    /// `map, key`: without key (also for sets).
+    MapRemove,
+    /// `map, key`: whether key is there (also for sets).
+    MapContains,
+    /// The number of entries (also for sets).
+    MapLen,
+    /// The keys (`0`) or values (`1`) of a map, as a list of type `n`.
+    MapColumn(i64, usize),
+    /// `items`: the set of type `n` of a list's distinct items.
+    SetOf(usize),
+    /// `set, item`: with item; in place like `MapInsert`.
+    SetInsert,
+    /// `a, b`: their union (0), intersection (1) or difference (2).
+    SetCombine(i64),
+    /// `a, b`: whether every item of a is in b.
+    SetIsSubset,
+    /// `value.hash()` for a value of the type.
+    Hash(Ty),
     ConsolePrint,
     ConsoleWrite,
     ConsoleError,

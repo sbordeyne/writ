@@ -1,0 +1,93 @@
+use std.collections.Map
+use std.collections.Set
+
+pub record Point
+    intent "A point."
+    x: Int
+    y: Int
+end Point
+
+pub enum Tag
+    intent "A tag, maybe with data."
+    Plain
+    Named(String)
+    Pair { left: Point, right: List<Int> }
+end Tag
+
+pub fn hashes() -> List<Int>
+    intent "Hashes of many values, to compare across runtimes."
+do
+    let big = 1_000_000_000_000_000_000_000
+    let ok: Result<Int, String> = Ok(3)
+    [0.hash(), -7.hash(), big.hash(), (-big).hash(), "".hash(), "héllo".hash(), true.hash(), false.hash(), [1, 2].hash(), [[1], []].hash(), Point { x: 1, y: -2 }.hash(), Plain.hash(), Named("a").hash(), Pair { left: Point { x: 0, y: 0 }, right: [3] }.hash(), Some(Unit).hash(), ok.hash()]
+end hashes
+
+pub fn squares(n: Int where >= 0) -> Map<Int, Int>
+    intent "i to i * i, built in place."
+do
+    var m: Map<Int, Int> = Map.empty()
+    for i in 0..n do
+        m = m.insert(key: i, value: i * i)
+    end for
+    m
+end squares
+
+test "hashes are the interpreter's" do
+    let total = hashes().fold(start: 0, combine: fn(acc, h) do acc * 31 + h end fn)
+    let shown: Int where == 0 = total
+end test
+
+test "maps past the index threshold" do
+    let m = squares(5_000)
+    assert m.len() == 5_000
+    assert m.get(4_321) == Some(18_671_041)
+    assert m.get(5_000) == None
+    let fewer = m.remove(10).remove(20)
+    assert fewer.len() == 4_998 and not fewer.contains(10) and fewer.contains(11)
+    assert m.contains(10)
+    assert fewer.insert(key: 10, value: 0).keys().at(4_998) == 10
+    let again = m.insert(key: 3, value: -1)
+    assert again.keys().at(4_999) == 3 and again.get(3) == Some(-1)
+    assert again.values().at(0) == 0
+    var words: Map<String, Int> = Map.empty()
+    for i in 0..300 do
+        let w = f"w{i % 37}"
+        words = words.insert(key: w, value: i)
+    end for
+    assert words.len() == 37
+    assert words.get("w5") == Some(264)
+    assert words.keys().at(0) == "w4"
+end test
+
+test "map equality ignores order" do
+    var a: Map<Point, String> = Map.empty()
+    var b: Map<Point, String> = Map.empty()
+    for i in 0..20 do
+        a = a.insert(key: Point { x: i, y: 0 }, value: f"{i}")
+        b = b.insert(key: Point { x: 19 - i, y: 0 }, value: f"{19 - i}")
+    end for
+    assert a == b
+    assert a != b.insert(key: Point { x: 0, y: 0 }, value: "zero")
+    let floats = Map.empty().insert(key: -0.0, value: 1)
+    assert floats.get(0.0) == Some(1)
+end test
+
+test "sets" do
+    let s = Set.of([5, 3, 5, 9, 3])
+    assert s.items() == [5, 3, 9]
+    assert s.insert(3).items() == [5, 3, 9]
+    assert s.insert(1).items() == [5, 3, 9, 1]
+    assert s.remove(3).items() == [5, 9]
+    assert s.union(Set.of([1, 9, 2])).items() == [5, 3, 9, 1, 2]
+    assert s.intersection(Set.of([9, 5])).items() == [5, 9]
+    assert s.difference(Set.of([9])).items() == [5, 3]
+    assert Set.of([3]).is_subset(s) and not s.is_subset(Set.of([3]))
+    assert s == Set.of([9, 5, 3])
+    assert f"{s}" == "Set(3 items)"
+    var seen: Set<List<Int>> = Set.empty()
+    for i in 0..100 do
+        seen = seen.insert([i % 10, i % 3])
+    end for
+    assert seen.len() == 30
+    assert seen.contains([4, 1]) and not seen.contains([4, 4])
+end test

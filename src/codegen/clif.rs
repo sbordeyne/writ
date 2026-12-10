@@ -62,6 +62,17 @@ const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_map_new", &['p'], &['p']),
     ("writ_map_get", &['p', 'i', 'p', 'p'], &['p']),
     ("writ_map_insert", &['p', 'i', 'i'], &['p']),
+    ("writ_map_insert_owned", &['p', 'i', 'i'], &['p']),
+    ("writ_map_remove", &['p', 'i'], &['p']),
+    ("writ_map_contains", &['p', 'i'], &['i']),
+    ("writ_map_len", &['p'], &['i']),
+    ("writ_map_column", &['p', 'i', 'p'], &['p']),
+    ("writ_set_of", &['p', 'p'], &['p']),
+    ("writ_set_insert", &['p', 'i'], &['p']),
+    ("writ_set_insert_owned", &['p', 'i'], &['p']),
+    ("writ_set_combine", &['p', 'p', 'i'], &['p']),
+    ("writ_set_is_subset", &['p', 'p'], &['i']),
+    ("writ_hash", &['i', 'i'], &['i']),
     ("writ_console_print", &['p'], &[]),
     ("writ_console_write", &['p'], &[]),
     ("writ_console_error", &['p'], &[]),
@@ -410,6 +421,14 @@ impl Backend<'_> {
                 false,
                 0,
             ),
+            ObjType::Set { item } => (
+                6,
+                "Set".to_string(),
+                vec![kind(*item), b'u'],
+                Vec::new(),
+                false,
+                0,
+            ),
             ObjType::Closure { captures } => {
                 let mut kinds = vec![b'u'];
                 kinds.extend(captures.iter().map(|t| kind(*t)));
@@ -664,6 +683,24 @@ impl Gen<'_, '_, '_> {
         Ok(v)
     }
 
+    /// Releases the locals among `operands` that this statement read for the
+    /// last time (`movable`), so a value they shared is unique again sooner:
+    /// `m.get(k)` then `m = m.insert(..)` updates `m` in place.
+    fn drop_last_reads(&mut self, operands: &[&Operand]) {
+        for o in operands {
+            if let Operand::Local(l) = o
+                && self.movable[*l]
+                && self.var_tys[*l].is_counted()
+            {
+                let ty = self.var_tys[*l];
+                let v = self.b.use_var(self.vars[*l]);
+                self.release(v, ty);
+                let zero = self.b.ins().iconst(self.backend.clif_ty(ty), 0);
+                self.b.def_var(self.vars[*l], zero);
+            }
+        }
+    }
+
     fn retain(&mut self, v: Value, ty: Ty) {
         match ty {
             Ty::Int => self.if_big(v, "writ_int_retain"),
@@ -759,20 +796,37 @@ impl Gen<'_, '_, '_> {
             Stmt::Set(
                 l,
                 Rvalue::Runtime {
-                    op: RtOp::ListPush,
+                    op: op @ (RtOp::ListPush | RtOp::MapInsert | RtOp::SetInsert),
                     args,
                 },
             ) if args.first() == Some(&Operand::Local(*l)) => {
-                // `l = l.push(x)`: the list is consumed, so it can grow in place.
-                let list = self.b.use_var(self.vars[*l]);
-                let item_ty = self.operand_ty(&args[1]);
-                let item = self.operand(&args[1])?;
-                let bits = self.slot_of(item, item_ty);
-                let v = self.call1("writ_list_push_owned", &[list, bits])?;
+                // `l = l.push(x)`: the collection is consumed, so it can grow in place.
+                let mut values = vec![self.b.use_var(self.vars[*l])];
+                for a in &args[1..] {
+                    let ty = self.operand_ty(a);
+                    let v = self.operand(a)?;
+                    values.push(self.slot_of(v, ty));
+                }
+                let name = match op {
+                    RtOp::ListPush => "writ_list_push_owned",
+                    RtOp::MapInsert => "writ_map_insert_owned",
+                    _ => "writ_set_insert_owned",
+                };
+                let v = self.call1(name, &values)?;
                 self.b.def_var(self.vars[*l], v);
+                self.drop_last_reads(&args[1..].iter().collect::<Vec<_>>());
             }
             Stmt::Set(l, rv) => {
                 let v = self.rvalue(rv, self.var_tys[*l])?;
+                if !matches!(
+                    rv,
+                    Rvalue::Use(_)
+                        | Rvalue::Call { .. }
+                        | Rvalue::New { .. }
+                        | Rvalue::Closure { .. }
+                ) {
+                    self.drop_last_reads(&rv.operands());
+                }
                 self.assign(*l, v);
             }
             Stmt::If { cond, then, els } => {
@@ -1199,10 +1253,52 @@ impl Gen<'_, '_, '_> {
                 let (some, none) = self.option_parts(opt)?;
                 self.call1("writ_map_get", &[values[0], key, some, none])?
             }
-            RtOp::MapInsert => {
-                let key = self.slot_of(values[1], self.operand_ty(&args[1]));
-                let value = self.slot_of(values[2], self.operand_ty(&args[2]));
-                self.call1("writ_map_insert", &[values[0], key, value])?
+            RtOp::MapInsert | RtOp::MapRemove | RtOp::MapContains | RtOp::SetInsert => {
+                let mut all = vec![values[0]];
+                for (a, v) in args[1..].iter().zip(&values[1..]) {
+                    all.push(self.slot_of(*v, self.operand_ty(a)));
+                }
+                let name = match op {
+                    RtOp::MapInsert => "writ_map_insert",
+                    RtOp::MapRemove => "writ_map_remove",
+                    RtOp::MapContains => "writ_map_contains",
+                    _ => "writ_set_insert",
+                };
+                let r = self.call1(name, &all)?;
+                if op == RtOp::MapContains {
+                    self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0)
+                } else {
+                    r
+                }
+            }
+            RtOp::MapLen => {
+                let n = self.call1("writ_map_len", &values)?;
+                self.b.ins().ishl_imm_u(n, 1)
+            }
+            RtOp::MapColumn(which, list) => {
+                let desc_id = self.backend.desc(list, 0)?;
+                let desc = self.data_addr(desc_id);
+                let w = self.b.ins().iconst(types::I64, which);
+                self.call1("writ_map_column", &[values[0], w, desc])?
+            }
+            RtOp::SetOf(ty) => {
+                let desc_id = self.backend.desc(ty, 0)?;
+                let desc = self.data_addr(desc_id);
+                self.call1("writ_set_of", &[desc, values[0]])?
+            }
+            RtOp::SetCombine(which) => {
+                let w = self.b.ins().iconst(types::I64, which);
+                self.call1("writ_set_combine", &[values[0], values[1], w])?
+            }
+            RtOp::SetIsSubset => {
+                let r = self.call1("writ_set_is_subset", &values)?;
+                self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0)
+            }
+            RtOp::Hash(ty) => {
+                let k = self.b.ins().iconst(types::I64, i64::from(kind(ty)));
+                let bits = self.slot_of(values[0], ty);
+                let h = self.call1("writ_hash", &[k, bits])?;
+                self.b.ins().ishl_imm_u(h, 1)
             }
             RtOp::FsRead(res) | RtOp::FsWrite(res) | RtOp::FsList(res) | RtOp::FsRemove(res) => {
                 let table_id = self.backend.fs_table(res)?;
