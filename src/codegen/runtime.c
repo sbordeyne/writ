@@ -134,6 +134,22 @@ int64_t writ_str_len(const obj *s) {
     return count;
 }
 
+obj *writ_list_new(const writ_desc *desc, int64_t cap);
+
+/* `text.chars()`: each Unicode scalar as a string of its own. */
+obj *writ_str_chars(const obj *s, const writ_desc *list) {
+    obj *l = writ_list_new(list, writ_str_len(s));
+    const char *b = bytes(s);
+    int64_t n = blen(s), i = 0;
+    while (i < n) {
+        int64_t j = i + 1;
+        while (j < n && (b[j] & 0xC0) == 0x80) j++;
+        l->slots[2 + l->slots[0]++] = (int64_t)new_string(b + i, (size_t)(j - i));
+        i = j;
+    }
+    return l;
+}
+
 /* ------------------------------------------------------------ text output */
 
 typedef struct buf {

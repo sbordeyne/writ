@@ -1,0 +1,22 @@
+pub extern type Search
+    intent "Searching sorted lists: where an item is, or where it would go."
+
+pub enum Search.Position
+    intent "Where binary_search found the target, or where inserting it would keep the list sorted."
+    Found(Int)
+    Insert(Int)
+end Position
+
+impl<T: Ord> List<T>
+    pub fn binary_search(self, target: T) -> Search.Position
+        requires self.is_sorted()
+        intent "Found(i) when the item at i equals target (the first such i), else Insert(i): where target would go. O(log n)."
+    do
+        let i = self.lower_bound(target)
+        if i < self.len() and self.at(i).compare(target) == Equal then
+            Search.Position.Found(i)
+        else
+            Search.Position.Insert(i)
+        end if
+    end binary_search
+end impl

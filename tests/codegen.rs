@@ -68,6 +68,7 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
         "tests/fixtures/compiled_ord.writ",
         "tests/fixtures/compiled_fakes.writ",
         "tests/fixtures/compiled_hash.writ",
+        "tests/fixtures/compiled_algo.writ",
     ] {
         let src = std::fs::read_to_string(fixture).expect("the fixture");
         let interpreted = outcomes(&src, false);

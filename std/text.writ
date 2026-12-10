@@ -1,0 +1,47 @@
+pub extern type Text
+    intent "Text algorithms: distances between strings. Lengths count Unicode scalars."
+
+impl Text
+    pub fn levenshtein(a: String, b: String) -> Int where >= 0
+        intent "The fewest single-scalar insertions, deletions and substitutions turning a into b. O(len(a) * len(b)) time, O(len(b)) space."
+    do
+        let xs = a.chars()
+        let ys = b.chars()
+        var previous: List<Int> = List.with_capacity(ys.len() + 1)
+        for j in 0..ys.len() + 1 do
+            previous = previous.push(j)
+        end for
+        for i in 0..xs.len() do
+            var current: List<Int> = List.with_capacity(ys.len() + 1)
+            current = current.push(i + 1)
+            for j in 0..ys.len() do
+                let cost = if xs.at(i) == ys.at(j) then 0 else 1 end if
+                var best = previous.at(j + 1) + 1
+                if current.at(j) + 1 < best then
+                    best = current.at(j) + 1
+                end if
+                if previous.at(j) + cost < best then
+                    best = previous.at(j) + cost
+                end if
+                current = current.push(best)
+            end for
+            previous = current
+        end for
+        previous.at(ys.len())
+    end levenshtein
+
+    pub fn hamming(a: String, b: String) -> Int where >= 0
+        requires a.len() == b.len()
+        intent "The number of positions where a and b differ. O(n)."
+    do
+        let xs = a.chars()
+        let ys = b.chars()
+        var count = 0
+        for i in 0..xs.len() do
+            if xs.at(i) != ys.at(i) then
+                count = count + 1
+            end if
+        end for
+        count
+    end hamming
+end impl

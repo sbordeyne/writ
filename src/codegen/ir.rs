@@ -157,6 +157,8 @@ pub enum RtOp {
     StrLen,
     /// `text.to_int()`, a `Result<Int, String>` of type `n`.
     StrToInt(usize),
+    /// `text.chars()`, a `List<String>` of type `n`.
+    StrChars(usize),
     /// A value as the interpreter prints it, as a string.
     Display(Ty),
     /// `a, b`: -1, 0 or 1 as `compare` orders two values of the type.

@@ -50,6 +50,9 @@ impl String
 
     pub extern fn to_int(self) -> Result<Int, String>
         intent "Parse a decimal integer, or explain why the text is not one."
+
+    pub extern fn chars(self) -> List<String>
+        intent "The Unicode scalar values, each as a string of its own."
 end impl
 
 impl<T> List<T>
@@ -216,6 +219,54 @@ impl<T: Ord> List<T>
         end while
         items
     end sort
+
+    pub fn min(self) -> Option<T>
+        intent "The smallest item, the first among equals; None for an empty list. O(n)."
+    do
+        var best: Option<T> = None
+        for x in self do
+            if best.is_none() or x.compare(best.unwrap()) == Less then
+                best = Some(x)
+            end if
+        end for
+        best
+    end min
+
+    pub fn max(self) -> Option<T>
+        intent "The largest item, the first among equals; None for an empty list. O(n)."
+    do
+        var best: Option<T> = None
+        for x in self do
+            if best.is_none() or x.compare(best.unwrap()) == Greater then
+                best = Some(x)
+            end if
+        end for
+        best
+    end max
+
+    pub fn bottom(self, k: Int where >= 0) -> List<T>
+        ensures result.is_sorted()
+        intent "The k smallest items, smallest first (all of them if there are fewer). O(n log n)."
+    do
+        let ordered = self.sort()
+        var out: List<T> = List.empty()
+        for i in 0..if k < ordered.len() then k else ordered.len() end if do
+            out = out.push(ordered.at(i))
+        end for
+        out
+    end bottom
+
+    pub fn top(self, k: Int where >= 0) -> List<T>
+        intent "The k largest items, largest first (all of them if there are fewer); among equal items, later ones first. O(n log n)."
+    do
+        let ordered = self.sort()
+        let n = ordered.len()
+        var out: List<T> = List.empty()
+        for i in 0..if k < n then k else n end if do
+            out = out.push(ordered.at(n - 1 - i))
+        end for
+        out
+    end top
 
     pub fn lower_bound(self, target: T) -> Int where >= 0
         requires self.is_sorted()

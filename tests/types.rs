@@ -628,3 +628,16 @@ fn records_and_enums_are_ordered_when_their_fields_are() {
         ["E0313"]
     );
 }
+
+#[test]
+fn the_standard_library_checks_cleanly() {
+    // A std error is never shown to users, but leaves its code untyped.
+    for report in check(Vec::new()) {
+        let codes: Vec<_> = report
+            .diagnostics
+            .iter()
+            .map(|d| (d.code, d.span))
+            .collect();
+        assert!(codes.is_empty(), "{}: {codes:?}", report.path);
+    }
+}

@@ -1677,6 +1677,60 @@ impl<'e, 'a> Lowering<'e, 'a> {
         ))
     }
 
+    /// `Type.f(args)`: a method without `self`, written in Writ.
+    fn static_method(
+        &mut self,
+        cx: &mut Cx,
+        e: &'a Expr,
+        owner: &DefId,
+        name: &'a Ident,
+        args: &'a [Arg],
+    ) -> R<Operand> {
+        let m = cx.module;
+        let Some(method) = self.find_method(owner, &name.name) else {
+            return Err(self.unsupported(m, name.span, "this static method"));
+        };
+        let Some(body) = method.body else {
+            let what = format!("the built-in function `{}.{}`", short(&owner.0), name.name);
+            return Err(self.unsupported(m, name.span, &what));
+        };
+        let subst = self.bind_generics(cx, method.module, method.sig, args, e);
+        let ret = self.ty_of(cx, e)?;
+        let values = self.args(cx, args)?;
+        let bound = self.checks(
+            cx,
+            method.module,
+            method.sig,
+            None,
+            values,
+            e.span,
+            subst.clone(),
+        )?;
+        let mut key = format!("{}#{}", owner.0, name.name);
+        if !subst.is_empty() {
+            key.push_str(&subst_key(&subst));
+        }
+        let func = self.lower_fn(key, method.module, method.sig, body, None, subst);
+        cx.callees.insert(func);
+        let site = self.site(m, e.span);
+        let mut back = Vec::new();
+        let places = self.var_places(method.sig, args, &bound, cx, &mut back);
+        let call_args = bound.into_iter().map(Operand::Local).collect();
+        let r = cx.set(
+            ret,
+            Rvalue::Call {
+                func,
+                args: call_args,
+                site,
+                back: back.clone(),
+            },
+        );
+        for (place, l) in places.into_iter().zip(back) {
+            self.assign(cx, place, Operand::Local(l))?;
+        }
+        Ok(r)
+    }
+
     /// The IR type of an operand in the current function.
     fn operand_ty(cx: &Cx, o: &Operand) -> Ty {
         match o {
@@ -2319,17 +2373,15 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 };
                 return Ok(cx.set(mt, Rvalue::Runtime { op, args }));
             }
-            return Err(self.unsupported(m, name.span, "this static method"));
+            return self.static_method(cx, e, owner, name, args);
         }
         self.method_call(cx, e, base, name, args)
     }
 
     /// What each generic parameter of `sig` stands for at the call `e`.
     fn bind_generics(&self, cx: &Cx, cm: usize, sig: &FnSig, args: &[Arg], e: &Expr) -> Subst {
+        // Also binds an enclosing impl's parameters, for its static methods.
         let mut out = Subst::new();
-        if sig.generics.is_empty() {
-            return out;
-        }
         if let (Some(r), Some(found)) = (&sig.ret, self.checked_of(cx, e)) {
             bind_params(&self.env.lower(cm, r), &found, &mut out);
         }
@@ -2768,6 +2820,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let rv = match (owner.0.as_str(), name) {
             (checked::STRING, "len") => rt(RtOp::StrLen, args),
             (checked::STRING, "to_int") => rt(RtOp::StrToInt(obj(ret)), args),
+            (checked::STRING, "chars") => rt(RtOp::StrChars(obj(ret)), args),
             (checked::INT, "to_string") => rt(RtOp::Display(Ty::Int), args),
             (checked::LIST, "len") => rt(RtOp::ListLen, args),
             (checked::LIST, "at") => rt(RtOp::ListAt, args),

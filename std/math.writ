@@ -1,0 +1,35 @@
+pub extern type Math
+    intent "Exact integer arithmetic beyond the operators."
+
+impl Math
+    pub fn gcd(a: Int, b: Int) -> Int where >= 0
+        ensures result == 0 => a == 0 and b == 0
+        intent "The greatest common divisor of |a| and |b|; gcd(0, 0) is 0. Euclid's algorithm, O(log min(|a|, |b|)) steps."
+    do
+        var x = if a < 0 then -a else a end if
+        var y = if b < 0 then -b else b end if
+        while y != 0 do
+            let r = x % y
+            x = y
+            y = r
+        end while
+        x
+    end gcd
+
+    pub fn mod_pow(base: Int, exponent: Int where >= 0, modulus: Int where > 0) -> Int where >= 0
+        ensures result < modulus
+        intent "base to the power exponent, modulo modulus, in 0..modulus even for a negative base. Square-and-multiply: O(log exponent) multiplications."
+    do
+        var acc = 1 % modulus
+        var b = (base % modulus + modulus) % modulus
+        var e = exponent
+        while e > 0 do
+            if e % 2 == 1 then
+                acc = acc * b % modulus
+            end if
+            b = b * b % modulus
+            e = e / 2
+        end while
+        acc
+    end mod_pow
+end impl

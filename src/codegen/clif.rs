@@ -104,6 +104,7 @@ const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_int_retain", &['i'], &[]),
     ("writ_int_release", &['i'], &[]),
     ("writ_str_to_int", &['p', 'p', 'p'], &['p']),
+    ("writ_str_chars", &['p', 'p'], &['p']),
     ("writ_main_error", &['i', 'i'], &[]),
 ];
 
@@ -1202,6 +1203,11 @@ impl Gen<'_, '_, '_> {
             RtOp::StrLen => {
                 let n = self.call1("writ_str_len", &values)?;
                 self.b.ins().ishl_imm_u(n, 1)
+            }
+            RtOp::StrChars(list) => {
+                let desc_id = self.backend.desc(list, 0)?;
+                let desc = self.data_addr(desc_id);
+                self.call1("writ_str_chars", &[values[0], desc])?
             }
             RtOp::StrToInt(res) => {
                 let ok = self.backend.desc(res, 0)?;

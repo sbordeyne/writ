@@ -1806,6 +1806,11 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Str(Rc::from(n.to_string().as_str()))
             }
             (ty::STRING, "len", Some(Str(s))) => Int(s.chars().count() as i128),
+            (ty::STRING, "chars", Some(Str(s))) => List(Rc::new(
+                s.chars()
+                    .map(|c| text(c.encode_utf8(&mut [0; 4])))
+                    .collect(),
+            )),
             (ty::STRING, "to_int", Some(Str(s))) => match BigInt::parse(s.trim()) {
                 Some(n) => wrap(res, "Ok", Some(normal(n))),
                 None => wrap(
