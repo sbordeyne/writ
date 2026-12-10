@@ -50,7 +50,7 @@ pub(crate) fn build(
             );
         }
     };
-    let (program, results) = Lowering::new(env, proven, paths).program(&[EntryPoint::Fn(def)]);
+    let (program, results) = Lowering::new(env, proven, paths).program(&[EntryPoint::Main(def)]);
     if let Some(Err(u)) = results.into_iter().next() {
         return (BuildOutcome::Unsupported, vec![u]);
     }
@@ -199,21 +199,34 @@ fn run_one(exe: &Path, entry: usize, module: usize, span: Span) -> Outcome {
         use std::io::Read;
         let _ = pipe.read_to_string(&mut stdout);
     }
-    parse_report(&stdout).unwrap_or_else(|| failed(format!("the compiled test crashed: {status}")))
+    match parse_report(&stdout) {
+        Some(Report::Leak(count)) => failed(format!("compiled code leaked {count} objects")),
+        Some(Report::Outcome(o)) => o,
+        None => failed(format!("the compiled test crashed: {status}")),
+    }
 }
 
-/// `PASS`, or `FAIL\t<module>\t<lo>\t<hi>` followed by the message.
-fn parse_report(stdout: &str) -> Option<Outcome> {
+enum Report {
+    Outcome(Outcome),
+    /// The test passed but left objects allocated.
+    Leak(String),
+}
+
+/// `PASS`, `LEAK\t<count>`, or `FAIL\t<module>\t<lo>\t<hi>` followed by the message.
+fn parse_report(stdout: &str) -> Option<Report> {
     if stdout.starts_with("PASS") {
-        return Some(Outcome::Passed);
+        return Some(Report::Outcome(Outcome::Passed));
+    }
+    if let Some(count) = stdout.strip_prefix("LEAK\t") {
+        return Some(Report::Leak(count.trim().to_string()));
     }
     let (head, message) = stdout.split_once('\n')?;
     let mut fields = head.strip_prefix("FAIL\t")?.split('\t');
     let mut number = || fields.next()?.parse::<usize>().ok();
     let (module, lo, hi) = (number()?, number()?, number()?);
-    Some(Outcome::Failed {
+    Some(Report::Outcome(Outcome::Failed {
         message: message.strip_suffix('\n').unwrap_or(message).to_string(),
         module,
         span: Span::new(lo, hi),
-    })
+    }))
 }

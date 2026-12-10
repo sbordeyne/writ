@@ -204,8 +204,10 @@ Ranked by how much they will hurt the next milestones.
 13. **`writ verify` proves partial correctness.** A proved function does what its contract says *if it
     returns*: recursion and loops are not proved to terminate (the runtime stops runaway ones with its step
     and depth limits). Termination measures (`decreases`) would close this.
-14. **Compiled code covers `Int`, `Float` and `Bool` only,** with 64-bit `Int` (D097, D098). Anything else
-    is E0600 for `writ build`, or a skipped test for `writ test --compiled`. Linking needs a C compiler.
+14. **Compiled code does not cover everything yet:** lambdas, generic functions, `var` parameters, `Map`,
+    and the `Fs`, `Net` and `Db` capabilities are E0600 for `writ build` (a skipped test for `writ test
+    --compiled`); `Int` is 64 bits there (D097). `writ run` runs any program meanwhile. Linking needs a C
+    compiler.
 
 ---
 

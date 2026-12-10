@@ -476,7 +476,7 @@ fn analyze(files: Vec<SourceFile>, jobs: Jobs) -> (Vec<FileReport>, Done) {
                     format!("`writ build` cannot compile {} yet", u.what),
                 )
                 .with_help(
-                    "rewrite this part with Int, Float and Bool values, or run it with `writ test`",
+                    "run the program with `writ run` meanwhile, or rewrite this part without it",
                 );
                 (u.module, d)
             }));

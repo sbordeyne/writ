@@ -59,15 +59,18 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
     if !have_cc() {
         return;
     }
-    let src = std::fs::read_to_string("tests/fixtures/compiled.writ").expect("the fixture");
-    let interpreted = outcomes(&src, false);
-    let compiled = outcomes(&src, true);
-    assert!(
-        compiled.iter().all(|(_, o)| !o.starts_with("skipped")),
-        "{compiled:#?}"
-    );
-    assert!(compiled.iter().filter(|(_, o)| o == "passed").count() >= 2);
-    assert_eq!(interpreted, compiled);
+    for fixture in [
+        "tests/fixtures/compiled.writ",
+        "tests/fixtures/compiled_heap.writ",
+    ] {
+        let src = std::fs::read_to_string(fixture).expect("the fixture");
+        let interpreted = outcomes(&src, false);
+        let compiled = outcomes(&src, true);
+        let skipped = compiled.iter().any(|(_, o)| o.starts_with("skipped"));
+        assert!(!skipped, "{compiled:#?}");
+        assert!(compiled.iter().filter(|(_, o)| o == "passed").count() >= 2);
+        assert_eq!(interpreted, compiled, "{fixture}");
+    }
 }
 
 #[test]
@@ -75,9 +78,9 @@ fn tests_outside_the_compiled_subset_are_skipped_with_the_reason() {
     if !have_cc() {
         return;
     }
-    let src = "pub fn greet(name: String) -> String\n    intent \"A greeting.\"\ndo\n    \"hi \" + name\nend greet\n\ntest \"strings\" do\n    assert greet(\"a\") == \"hi a\"\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
+    let src = "pub fn twice(n: Int) -> Int\n    intent \"Twice n, through a lambda.\"\ndo\n    let f = fn(x) do x * 2 end fn\n    f(n)\nend twice\n\ntest \"lambdas\" do\n    assert twice(2) == 4\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
     let compiled = outcomes(src, true);
-    assert_eq!(compiled[0].0, "strings");
+    assert_eq!(compiled[0].0, "lambdas");
     assert!(
         compiled[0].1.starts_with("skipped: not compiled: "),
         "{compiled:?}"
@@ -193,13 +196,13 @@ fn build_reports_what_it_cannot_compile_as_e0600() {
     if !have_cc() {
         return;
     }
-    let dir = Dir::new("strings");
-    let src = "pub fn main()\n    intent \"Joins two strings.\"\ndo\n    let s = \"a\" + \"b\"\n    assert s == \"ab\"\nend main\n";
+    let dir = Dir::new("lambdas");
+    let src = "pub fn main()\n    intent \"Doubles through a lambda.\"\ndo\n    let f = fn(x) do x * 2 end fn\n    assert f(2) == 4\nend main\n";
     let out = writ_build(&dir.0, src, &[]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("error[E0600]: `writ build` cannot compile strings yet"),
+        stderr.contains("error[E0600]: `writ build` cannot compile lambdas yet"),
         "{stderr}"
     );
     assert!(!dir.0.join("app").exists());
@@ -220,4 +223,42 @@ fn build_needs_a_main_and_a_known_compiler() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("LLVM backend is not implemented yet"));
     let out = writ_build(&dir.0, APP, &["--compiler", "gcc"]);
     assert_eq!(out.status.code(), Some(2));
+}
+
+/// The program `writ run` interprets, built: same output, same exit status.
+#[test]
+fn built_programs_do_io_like_writ_run() {
+    if !have_cc() {
+        return;
+    }
+    let dir = Dir::new("io");
+    let src = "use std.console.Console\nuse std.env.Env\n\nrecord Greeting\n    intent \"Whom to greet, and how often.\"\n    name: String\n    times: Int where 1..10\nend Greeting\n\npub fn main(console: Console, env: Env) -> Result<Unit, String>\n    intent \"Greet each argument; fail without any.\"\ndo\n    let args = env.args()\n    if args.len() == 0 then\n        return Err(\"no names\")\n    end if\n    for name in args do\n        let g = Greeting { name: name, times: 2 }\n        for _ in 0..g.times do\n            console.print(f\"hello {g.name}\")\n        end for\n    end for\n    let line = console.read_line()\n    if line.is_some() then\n        console.error(\"read: \" + line.unwrap())\n    end if\n    Ok(Unit)\nend main\n";
+    let out = writ_build(&dir.0, src, &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = |args: &[&str]| {
+        use std::io::Write;
+        let mut child = Command::new(dir.0.join("app"))
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("the program runs");
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(b"line\n").expect("input");
+        drop(stdin);
+        child.wait_with_output().expect("the program exits")
+    };
+    let out = run(&["ada", "bob"]);
+    assert_eq!(out.status.code(), Some(0));
+    let expected = "hello ada\nhello ada\nhello bob\nhello bob\n";
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "read: line\n");
+    let out = run(&[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "error: no names\n");
 }

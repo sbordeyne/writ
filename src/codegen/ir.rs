@@ -1,29 +1,74 @@
 //! Writ IR: the typed, explicit form a backend compiles. Every contract check
-//! that `writ test` would run is a `Check`-like `If` + `Fail`; every value is a
-//! local or a constant, so a backend never evaluates nested expressions.
-//! Control flow stays structured (`If`, `Loop`), which suits both Cranelift and
-//! LLVM.
+//! that `writ test` would run is an `If` + `Fail`; every value is a local or
+//! a constant, so a backend never evaluates nested expressions. Control flow
+//! stays structured (`If`, `Loop`), which suits both Cranelift and LLVM.
+//!
+//! Heap values (strings, records, enums, lists, capabilities) are reference
+//! counted. The IR does not show the counts: a backend inserts them by one
+//! rule. Every heap local owns its value, copying a local retains it,
+//! assigning releases the old value, a callee owns its arguments, and a
+//! function releases its locals when it returns.
 
 use crate::span::Span;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
     Int,
     Float,
     Bool,
     Unit,
+    Str,
+    /// A heap object whose type is `Program::types[n]`.
+    Obj(usize),
+}
+
+impl Ty {
+    /// True for values that live on the heap and are reference counted.
+    pub fn is_heap(self) -> bool {
+        matches!(self, Ty::Str | Ty::Obj(_))
+    }
+}
+
+/// A heap type, monomorphised: `Option<Int>` and `Option<String>` differ.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ObjType {
+    /// A record (one variant) or an enum (one per variant).
+    Data {
+        name: String,
+        record: bool,
+        variants: Vec<Variant>,
+    },
+    List {
+        item: Ty,
+    },
+    /// A capability. Its value is null, or for a narrowed `Env` the list of
+    /// visible variable names.
+    Cap {
+        id: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Variant {
+    pub name: String,
+    /// A positional payload is the single field `0`.
+    pub fields: Vec<(String, Ty)>,
 }
 
 /// A local variable of the function, by index into `Func::locals`.
 pub type Local = usize;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Operand {
     Local(Local),
     Int(i64),
     Float(f64),
     Bool(bool),
     Unit,
+    /// A string literal: a static object, never freed.
+    Str(String),
+    /// The null heap value: a capability without state.
+    Null,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,11 +101,47 @@ pub struct Site {
     pub location: String,
 }
 
+/// Operations the runtime library performs. Arguments are borrowed; a heap
+/// result is owned by the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RtOp {
+    /// Unicode scalar values in a string.
+    StrLen,
+    /// A value as the interpreter prints it, as a string.
+    Display(Ty),
+    ListLen,
+    /// `list, index`: the item, retained. The index is checked before.
+    ListAt,
+    /// `list, item`: a new list with the item added.
+    ListPush,
+    /// An empty list of type `Program::types[n]`.
+    ListNew(usize),
+    ConsolePrint,
+    ConsoleWrite,
+    ConsoleError,
+    /// The next line of input as an `Option<String>` of type `n`.
+    ConsoleReadLine(usize),
+    /// The arguments, a `List<String>` of type `n`.
+    EnvArgs(usize),
+    /// `env, name`: an `Option<String>` of type `n`.
+    EnvGet(usize),
+    /// `env, names`: a narrowed `Env`.
+    EnvOnly,
+    ClockNow,
+    /// `low, high`, with `low < high` checked before.
+    RandomInt,
+    /// Ends the program with an exit status.
+    Exit,
+    /// Prints `error: <value>` and ends the program with status 1.
+    MainError(Ty),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Rvalue {
     Use(Operand),
     /// `ty` is the operands' type. Integer arithmetic fails at `site` on
-    /// overflow or division by zero.
+    /// overflow or division by zero. On strings, `Add` concatenates and the
+    /// comparisons order by bytes; on objects, `Eq` and `Ne` compare deeply.
     Binary {
         op: Op,
         ty: Ty,
@@ -79,6 +160,25 @@ pub enum Rvalue {
         func: usize,
         args: Vec<Operand>,
         site: Site,
+    },
+    /// A new object of type `ty`, variant `variant`, owning its fields.
+    New {
+        ty: usize,
+        variant: usize,
+        fields: Vec<Operand>,
+    },
+    /// Field `index` of an object whose variant is known, retained.
+    Field {
+        obj: Operand,
+        ty: usize,
+        variant: usize,
+        index: usize,
+    },
+    /// The variant number of an enum value.
+    Tag(Operand),
+    Runtime {
+        op: RtOp,
+        args: Vec<Operand>,
     },
 }
 
@@ -132,6 +232,7 @@ pub struct Func {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
     pub funcs: Vec<Func>,
+    pub types: Vec<ObjType>,
     /// Functions taking no argument, by entry number.
     pub entries: Vec<usize>,
 }

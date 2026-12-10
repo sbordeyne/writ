@@ -99,10 +99,11 @@ contract is a bug, not an outcome to handle (Q20).
 2. ✅ `writ test --compiled`. It runs the same tests as the interpreter and must agree: a differential fuzzer
    checks it. Built ahead of time and run one process per test, rather than in a JIT: it tests the same
    path as `writ build`, and needs no `cranelift-jit`.
-3. Records, enums and `String` with reference counting, plus the runtime library (allocation, counts,
-   strings, lists).
-4. ◐ `writ build`: object files, linked with the runtime into an executable running `main`. Real
-   capabilities come with step 3 (they need strings).
+3. ✅ Records, enums and `String` with reference counting, plus the runtime library (allocation, counts,
+   strings, lists) (D108). Next: in-place updates of unique values, exact `Int` (D099), lambdas and
+   generic functions.
+4. ✅ `writ build`: object files, linked with the runtime into an executable running `main`, with
+   `Console`, `Env`, `Clock` and `Random`. `Fs` and `Net` come next.
 5. LLVM behind `--compiler llvm`, compiling the same Writ IR.
 
 Dependencies: `cranelift-codegen`, `cranelift-frontend`, `cranelift-module`, `cranelift-object` and
@@ -122,10 +123,12 @@ flowchart LR
     cc --> exe[executable]
 ```
 
-* **Compiled:** `Int`, `Float`, `Bool` and `Unit` code: contracts (`requires`, `ensures`, `old`),
-  refinements on parameters, results and `let`s (also through aliases and predicate functions),
-  `if`, `match` on literals with guards, `while`, `for` over `lo..hi`, `break`, `continue`, `return`,
-  constants and recursion (D098).
+* **Compiled:** `Int`, `Float`, `Bool`, `Unit`, `String`, records, enums, `List` and capabilities:
+  contracts (`requires`, `ensures`, `old`), refinements on parameters, results, fields and `let`s,
+  record invariants, `if`, `match` with nested patterns and guards, loops, `?`, methods, constants and
+  recursion (D098, D108). Not yet: lambdas, generic functions, `var` parameters, `Map`, `Fs`, `Net`.
+* **Memory:** reference counting, inserted by the backend from one ownership rule; the test runtime
+  checks that every passing compiled test frees everything it allocated.
 * **Same behaviour as `writ test`:** every check the interpreter runs is compiled, in the same order, with
   the same message and location. Floats print as the interpreter prints them; NaN fails `cannot compare`;
   calls nested deeper than 2,000 fail. The only difference is `Int` overflow past 64 bits (D097).

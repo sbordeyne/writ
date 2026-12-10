@@ -1,8 +1,14 @@
 //! Cranelift backend: Writ IR to a native object file for the host. The
-//! object calls a small C runtime (`runtime.c`) to build failure messages and
-//! stop the program; it exports `writ_entry(n)`, which runs entry point n.
+//! object calls the C runtime (`runtime.c`) for heap values, messages and
+//! capabilities; it exports `writ_entry(n)`, which runs entry point n.
+//!
+//! A heap value is a pointer to `{ count, descriptor, slots... }`. Every field
+//! takes one 64-bit slot. Descriptors, string literals and unit variants are
+//! static data in the object. Reference counts follow the rule in `ir.rs`.
 
-use super::ir::{Func, MAX_DEPTH, Op, Operand, Part, Program, Rvalue, Site, Stmt, Ty};
+use super::ir::{
+    Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty,
+};
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -16,23 +22,63 @@ use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::collections::HashMap;
 
 const OVERFLOW: &str = "integer overflow: compiled `Int` is 64 bits for now";
+/// Bytes before an object's first slot: the count and the descriptor.
+const HEADER: i32 = 16;
 
-/// The runtime functions the generated code calls.
+/// The runtime functions and data the generated code uses, by name.
 struct Runtime {
-    msg_text: FuncId,
-    msg_int: FuncId,
-    msg_float: FuncId,
-    msg_bool: FuncId,
-    fail: FuncId,
-    fmod: FuncId,
+    funcs: HashMap<&'static str, FuncId>,
     depth: DataId,
+    string_desc: DataId,
 }
 
-struct Backend {
+/// Name, parameter kinds and result kinds: `i` is i64, `f` f64, `p` a pointer.
+const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
+    ("writ_msg_text", &['p', 'i'], &[]),
+    ("writ_msg_int", &['i'], &[]),
+    ("writ_msg_float", &['f'], &[]),
+    ("writ_msg_bool", &['i'], &[]),
+    ("writ_msg_obj", &['p'], &[]),
+    ("writ_fail", &['p', 'i', 'i', 'i', 'i'], &[]),
+    ("fmod", &['f', 'f'], &['f']),
+    ("writ_alloc", &['p', 'i'], &['p']),
+    ("writ_retain", &['p'], &[]),
+    ("writ_release", &['p'], &[]),
+    ("writ_str_concat", &['p', 'p'], &['p']),
+    ("writ_str_cmp", &['p', 'p'], &['i']),
+    ("writ_str_len", &['p'], &['i']),
+    ("writ_display", &['i', 'i'], &['p']),
+    ("writ_eq", &['p', 'p'], &['i']),
+    ("writ_list_new", &['p', 'i'], &['p']),
+    ("writ_list_len", &['p'], &['i']),
+    ("writ_list_at", &['p', 'i'], &['i']),
+    ("writ_list_push", &['p', 'i'], &['p']),
+    ("writ_console_print", &['p'], &[]),
+    ("writ_console_write", &['p'], &[]),
+    ("writ_console_error", &['p'], &[]),
+    ("writ_console_read_line", &['p', 'p'], &['p']),
+    ("writ_env_args", &['p'], &['p']),
+    ("writ_env_get", &['p', 'p', 'p', 'p'], &['p']),
+    ("writ_env_only", &['p', 'p'], &['p']),
+    ("writ_clock_now", &[], &['i']),
+    ("writ_random_int", &['i', 'i'], &['i']),
+    ("writ_exit", &['i'], &[]),
+    ("writ_main_error", &['i', 'i'], &[]),
+];
+
+struct Backend<'p> {
     module: ObjectModule,
     runtime: Runtime,
+    program: &'p Program,
     funcs: Vec<FuncId>,
+    /// Plain byte strings (messages, names), by content.
+    bytes: HashMap<Vec<u8>, DataId>,
+    /// Static string objects, by content.
     strings: HashMap<String, DataId>,
+    /// Descriptors by (type, variant).
+    descs: HashMap<(usize, usize), DataId>,
+    /// Static objects of variants without fields, by (type, variant).
+    units: HashMap<(usize, usize), DataId>,
     ptr: Type,
 }
 
@@ -58,8 +104,12 @@ pub fn object(program: &Program) -> Result<Vec<u8>, String> {
     let mut backend = Backend {
         module,
         runtime,
+        program,
         funcs: Vec::new(),
+        bytes: HashMap::new(),
         strings: HashMap::new(),
+        descs: HashMap::new(),
+        units: HashMap::new(),
         ptr,
     };
     for (i, f) in program.funcs.iter().enumerate() {
@@ -99,65 +149,188 @@ fn symbol(name: &str) -> String {
 }
 
 fn declare_runtime(module: &mut ObjectModule, ptr: Type) -> Result<Runtime, String> {
-    let mut import = |name: &str, params: &[Type], returns: &[Type]| {
+    let mut funcs = HashMap::new();
+    let ty = |k: &char| match k {
+        'f' => types::F64,
+        'p' => ptr,
+        _ => types::I64,
+    };
+    for (name, params, results) in RUNTIME_FUNCS {
         let mut sig = module.make_signature();
-        sig.params.extend(params.iter().map(|t| AbiParam::new(*t)));
+        sig.params
+            .extend(params.iter().map(|k| AbiParam::new(ty(k))));
         sig.returns
-            .extend(returns.iter().map(|t| AbiParam::new(*t)));
-        module
+            .extend(results.iter().map(|k| AbiParam::new(ty(k))));
+        let id = module
             .declare_function(name, Linkage::Import, &sig)
+            .map_err(|e| e.to_string())?;
+        funcs.insert(*name, id);
+    }
+    let data = |module: &mut ObjectModule, name: &str| {
+        module
+            .declare_data(name, Linkage::Import, true, false)
             .map_err(|e| e.to_string())
     };
-    let i64 = types::I64;
-    let f64 = types::F64;
-    let runtime = Runtime {
-        msg_text: import("writ_msg_text", &[ptr, i64], &[])?,
-        msg_int: import("writ_msg_int", &[i64], &[])?,
-        msg_float: import("writ_msg_float", &[f64], &[])?,
-        // Booleans cross into C as 64-bit words: C callees may not extend bytes.
-        msg_bool: import("writ_msg_bool", &[i64], &[])?,
-        fail: import("writ_fail", &[ptr, i64, i64, i64, i64], &[])?,
-        fmod: import("fmod", &[f64, f64], &[f64])?,
-        depth: module
-            .declare_data("writ_depth", Linkage::Import, true, false)
-            .map_err(|e| e.to_string())?,
-    };
-    Ok(runtime)
+    Ok(Runtime {
+        funcs,
+        depth: data(module, "writ_depth")?,
+        string_desc: data(module, "writ_string_desc")?,
+    })
 }
 
-fn clif_ty(t: Ty) -> Type {
+/// The runtime's letter for a field of this type.
+fn kind(t: Ty) -> u8 {
     match t {
-        Ty::Int => types::I64,
-        Ty::Float => types::F64,
-        Ty::Bool | Ty::Unit => types::I8,
+        Ty::Int => b'i',
+        Ty::Float => b'f',
+        Ty::Bool => b'b',
+        Ty::Unit => b'u',
+        Ty::Str | Ty::Obj(_) => b'h',
     }
 }
 
-impl Backend {
+impl Backend<'_> {
+    fn clif_ty(&self, t: Ty) -> Type {
+        match t {
+            Ty::Int => types::I64,
+            Ty::Float => types::F64,
+            Ty::Bool | Ty::Unit => types::I8,
+            Ty::Str | Ty::Obj(_) => self.ptr,
+        }
+    }
+
     fn signature(&self, f: &Func) -> Signature {
         let mut sig = self.module.make_signature();
         for p in &f.params {
-            sig.params.push(AbiParam::new(clif_ty(f.locals[*p])));
+            sig.params.push(AbiParam::new(self.clif_ty(f.locals[*p])));
         }
-        sig.returns.push(AbiParam::new(clif_ty(f.ret)));
+        sig.returns.push(AbiParam::new(self.clif_ty(f.ret)));
         sig
     }
 
-    fn string(&mut self, s: &str) -> Result<DataId, String> {
-        if let Some(id) = self.strings.get(s) {
-            return Ok(*id);
-        }
-        let name = format!("writ_str_{}", self.strings.len());
+    fn data(&mut self, name: String, contents: DataDescription) -> Result<DataId, String> {
         let id = self
             .module
             .declare_data(&name, Linkage::Local, false, false)
             .map_err(|e| e.to_string())?;
-        let mut data = DataDescription::new();
-        data.define(s.as_bytes().to_vec().into_boxed_slice());
         self.module
-            .define_data(id, &data)
+            .define_data(id, &contents)
             .map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    /// Raw bytes in the object, for messages and names.
+    fn bytes(&mut self, b: &[u8]) -> Result<DataId, String> {
+        if let Some(id) = self.bytes.get(b) {
+            return Ok(*id);
+        }
+        let mut d = DataDescription::new();
+        // A trailing NUL keeps an empty string a valid, distinct symbol.
+        let mut contents = b.to_vec();
+        contents.push(0);
+        d.define(contents.into_boxed_slice());
+        let id = self.data(format!("writ_bytes_{}", self.bytes.len()), d)?;
+        self.bytes.insert(b.to_vec(), id);
+        Ok(id)
+    }
+
+    /// A static string object for a literal.
+    fn string(&mut self, s: &str) -> Result<DataId, String> {
+        if let Some(id) = self.strings.get(s) {
+            return Ok(*id);
+        }
+        let mut contents = Vec::new();
+        contents.extend((-1i64).to_le_bytes());
+        contents.extend(0i64.to_le_bytes());
+        contents.extend((s.len() as i64).to_le_bytes());
+        contents.extend(s.as_bytes());
+        while contents.len() % 8 != 0 {
+            contents.push(0);
+        }
+        let mut d = DataDescription::new();
+        d.define(contents.into_boxed_slice());
+        d.set_align(8);
+        let desc = self
+            .module
+            .declare_data_in_data(self.runtime.string_desc, &mut d);
+        d.write_data_addr(8, desc, 0);
+        let id = self.data(format!("writ_string_{}", self.strings.len()), d)?;
         self.strings.insert(s.to_string(), id);
+        Ok(id)
+    }
+
+    /// The descriptor of `ty`'s variant `variant` (0 for records and lists).
+    fn desc(&mut self, ty: usize, variant: usize) -> Result<DataId, String> {
+        if let Some(id) = self.descs.get(&(ty, variant)) {
+            return Ok(*id);
+        }
+        let (kind_no, name, kinds, names, positional, nfields) = match &self.program.types[ty] {
+            ObjType::Data { variants, .. } => {
+                let v = &variants[variant];
+                let mut names = Vec::new();
+                for (n, _) in &v.fields {
+                    names.extend(n.as_bytes());
+                    names.push(0);
+                }
+                let positional = v.fields.len() == 1 && v.fields[0].0 == "0";
+                let kinds: Vec<u8> = v.fields.iter().map(|(_, t)| kind(*t)).collect();
+                (0, v.name.clone(), kinds, names, positional, v.fields.len())
+            }
+            ObjType::List { item } => (
+                1,
+                "List".to_string(),
+                vec![kind(*item)],
+                Vec::new(),
+                false,
+                0,
+            ),
+            ObjType::Cap { id } => (0, id.clone(), Vec::new(), Vec::new(), false, 0),
+        };
+        let name_id = self.bytes(name.as_bytes())?;
+        let kinds_id = self.bytes(&kinds)?;
+        let names_id = self.bytes(&names)?;
+        let mut contents = Vec::new();
+        let words = [
+            kind_no,
+            variant as i64,
+            0,
+            name.len() as i64,
+            nfields as i64,
+            0,
+            0,
+            i64::from(positional),
+        ];
+        for word in words {
+            contents.extend(word.to_le_bytes());
+        }
+        let mut d = DataDescription::new();
+        d.define(contents.into_boxed_slice());
+        d.set_align(8);
+        for (offset, id) in [(16, name_id), (40, kinds_id), (48, names_id)] {
+            let gv = self.module.declare_data_in_data(id, &mut d);
+            d.write_data_addr(offset, gv, 0);
+        }
+        let id = self.data(format!("writ_desc_{ty}_{variant}"), d)?;
+        self.descs.insert((ty, variant), id);
+        Ok(id)
+    }
+
+    /// The static object of a variant without fields.
+    fn unit(&mut self, ty: usize, variant: usize) -> Result<DataId, String> {
+        if let Some(id) = self.units.get(&(ty, variant)) {
+            return Ok(*id);
+        }
+        let desc = self.desc(ty, variant)?;
+        let mut contents = Vec::new();
+        contents.extend((-1i64).to_le_bytes());
+        contents.extend(0i64.to_le_bytes());
+        let mut d = DataDescription::new();
+        d.define(contents.into_boxed_slice());
+        d.set_align(8);
+        let gv = self.module.declare_data_in_data(desc, &mut d);
+        d.write_data_addr(8, gv, 0);
+        let id = self.data(format!("writ_unit_{ty}_{variant}"), d)?;
+        self.units.insert((ty, variant), id);
         Ok(id)
     }
 
@@ -172,31 +345,45 @@ impl Backend {
             backend: self,
             b,
             vars: Vec::new(),
-            var_tys: f.locals.iter().map(|t| clif_ty(*t)).collect(),
+            var_tys: f.locals.clone(),
             loops: Vec::new(),
             epilogue: None,
-            result: None,
+            result: f.result,
             refs: HashMap::new(),
         };
         g.vars = f
             .locals
             .iter()
-            .map(|t| g.b.declare_var(clif_ty(*t)))
+            .map(|t| {
+                let ty = g.backend.clif_ty(*t);
+                g.b.declare_var(ty)
+            })
             .collect();
         let entry = g.b.create_block();
         g.b.append_block_params_for_function_params(entry);
         g.b.switch_to_block(entry);
+        for (l, t) in f.locals.iter().enumerate() {
+            if t.is_heap() && !f.params.contains(&l) {
+                let null = g.b.ins().iconst(g.backend.ptr, 0);
+                g.b.def_var(g.vars[l], null);
+            }
+        }
         for (i, p) in f.params.iter().enumerate() {
             let v = g.b.block_params(entry)[i];
             g.b.def_var(g.vars[*p], v);
         }
         let epilogue = g.b.create_block();
         g.epilogue = Some(epilogue);
-        g.result = Some((g.vars[f.result], clif_ty(f.ret)));
         g.stmts(&f.body)?;
         g.b.ins().jump(epilogue, &[]);
         g.b.switch_to_block(epilogue);
         g.stmts(&f.post)?;
+        for (l, t) in f.locals.iter().enumerate() {
+            if t.is_heap() && l != f.result {
+                let v = g.b.use_var(g.vars[l]);
+                g.call("writ_release", &[v]);
+            }
+        }
         let r = g.b.use_var(g.vars[f.result]);
         g.b.ins().return_(&[r]);
         g.b.seal_all_blocks();
@@ -250,19 +437,19 @@ impl Backend {
 }
 
 /// The state of one function being generated.
-struct Gen<'b, 'f> {
-    backend: &'b mut Backend,
+struct Gen<'b, 'p, 'f> {
+    backend: &'b mut Backend<'p>,
     b: FunctionBuilder<'f>,
     vars: Vec<Variable>,
-    var_tys: Vec<Type>,
+    var_tys: Vec<Ty>,
     /// (continue target, break target) of each enclosing loop.
     loops: Vec<(Block, Block)>,
     epilogue: Option<Block>,
-    result: Option<(Variable, Type)>,
+    result: usize,
     refs: HashMap<FuncId, FuncRef>,
 }
 
-impl Gen<'_, '_> {
+impl Gen<'_, '_, '_> {
     fn func_ref(&mut self, id: FuncId) -> FuncRef {
         if let Some(r) = self.refs.get(&id) {
             return *r;
@@ -272,25 +459,92 @@ impl Gen<'_, '_> {
         r
     }
 
+    /// Calls a runtime function; its first result, if any.
+    fn call(&mut self, name: &str, args: &[Value]) -> Option<Value> {
+        let id = self.backend.runtime.funcs[name];
+        let r = self.func_ref(id);
+        let call = self.b.ins().call(r, args);
+        self.b.inst_results(call).first().copied()
+    }
+
+    /// Calls a runtime function that returns a value.
+    fn call1(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        self.call(name, args)
+            .ok_or_else(|| format!("`{name}` returns nothing"))
+    }
+
+    fn data_addr(&mut self, id: DataId) -> Value {
+        let gv = self.backend.module.declare_data_in_func(id, self.b.func);
+        self.b.ins().symbol_value(self.backend.ptr, gv)
+    }
+
     /// After a jump: later code is unreachable but still needs a block.
     fn dead(&mut self) {
         let block = self.b.create_block();
         self.b.switch_to_block(block);
     }
 
-    fn operand(&mut self, o: Operand) -> Value {
-        match o {
-            Operand::Local(l) => self.b.use_var(self.vars[l]),
-            Operand::Int(n) => self.b.ins().iconst(types::I64, n),
-            Operand::Float(x) => self.b.ins().f64const(x),
-            Operand::Bool(v) => self.b.ins().iconst(types::I8, i64::from(v)),
+    fn operand(&mut self, o: &Operand) -> Result<Value, String> {
+        Ok(match o {
+            Operand::Local(l) => self.b.use_var(self.vars[*l]),
+            Operand::Int(n) => self.b.ins().iconst(types::I64, *n),
+            Operand::Float(x) => self.b.ins().f64const(*x),
+            Operand::Bool(v) => self.b.ins().iconst(types::I8, i64::from(*v)),
             Operand::Unit => self.b.ins().iconst(types::I8, 0),
+            Operand::Str(s) => {
+                let id = self.backend.string(s)?;
+                self.data_addr(id)
+            }
+            Operand::Null => self.b.ins().iconst(self.backend.ptr, 0),
+        })
+    }
+
+    /// An operand as an owned value: a heap local is retained (copied).
+    fn owned(&mut self, o: &Operand) -> Result<Value, String> {
+        let v = self.operand(o)?;
+        if let Operand::Local(l) = o
+            && self.var_tys[*l].is_heap()
+        {
+            self.call("writ_retain", &[v]);
+        }
+        Ok(v)
+    }
+
+    fn operand_ty(&self, o: &Operand) -> Ty {
+        match o {
+            Operand::Local(l) => self.var_tys[*l],
+            Operand::Int(_) => Ty::Int,
+            Operand::Float(_) => Ty::Float,
+            Operand::Bool(_) => Ty::Bool,
+            Operand::Unit => Ty::Unit,
+            Operand::Str(_) => Ty::Str,
+            Operand::Null => Ty::Obj(usize::MAX),
         }
     }
 
-    /// Assigns `v` to a variable. A type mismatch only happens in code after a
-    /// `return` or `break`, which never runs.
-    fn assign(&mut self, var: Variable, v: Value, want: Type) {
+    /// A value as a 64-bit slot.
+    fn slot_of(&mut self, v: Value, ty: Ty) -> Value {
+        match ty {
+            Ty::Float => self.b.ins().bitcast(types::I64, MemFlagsData::new(), v),
+            Ty::Bool | Ty::Unit => self.b.ins().uextend(types::I64, v),
+            _ => v,
+        }
+    }
+
+    /// A 64-bit slot as a value of `ty`.
+    fn value_of_slot(&mut self, v: Value, ty: Ty) -> Value {
+        match ty {
+            Ty::Float => self.b.ins().bitcast(types::F64, MemFlagsData::new(), v),
+            Ty::Bool | Ty::Unit => self.b.ins().ireduce(types::I8, v),
+            _ => v,
+        }
+    }
+
+    /// Assigns `v` to local `l`, releasing its old heap value. A type mismatch
+    /// only happens in code after a `return` or `break`, which never runs.
+    fn assign(&mut self, l: usize, v: Value) {
+        let ty = self.var_tys[l];
+        let want = self.backend.clif_ty(ty);
         let v = if self.b.func.dfg.value_type(v) == want {
             v
         } else if want == types::F64 {
@@ -298,7 +552,13 @@ impl Gen<'_, '_> {
         } else {
             self.b.ins().iconst(want, 0)
         };
-        self.b.def_var(var, v);
+        if ty.is_heap() {
+            let old = self.b.use_var(self.vars[l]);
+            self.b.def_var(self.vars[l], v);
+            self.call("writ_release", &[old]);
+        } else {
+            self.b.def_var(self.vars[l], v);
+        }
     }
 
     fn stmts(&mut self, stmts: &[Stmt]) -> Result<(), String> {
@@ -311,11 +571,11 @@ impl Gen<'_, '_> {
     fn stmt(&mut self, s: &Stmt) -> Result<(), String> {
         match s {
             Stmt::Set(l, rv) => {
-                let v = self.rvalue(rv)?;
-                self.assign(self.vars[*l], v, self.var_tys[*l]);
+                let v = self.rvalue(rv, self.var_tys[*l])?;
+                self.assign(*l, v);
             }
             Stmt::If { cond, then, els } => {
-                let c = self.operand(*cond);
+                let c = self.operand(cond)?;
                 let (t, e, merge) = (
                     self.b.create_block(),
                     self.b.create_block(),
@@ -354,9 +614,8 @@ impl Gen<'_, '_> {
                 self.dead();
             }
             Stmt::Return(o) => {
-                let v = self.operand(*o);
-                let (var, want) = self.result.ok_or("no result variable")?;
-                self.assign(var, v, want);
+                let v = self.owned(o)?;
+                self.assign(self.result, v);
                 let epilogue = self.epilogue.ok_or("no epilogue")?;
                 self.b.ins().jump(epilogue, &[]);
                 self.dead();
@@ -371,22 +630,20 @@ impl Gen<'_, '_> {
             match part {
                 Part::Text(t) => self.text(t)?,
                 Part::Value(o, ty) => {
-                    let v = self.operand(*o);
-                    let rt = &self.backend.runtime;
-                    let (f, v) = match ty {
-                        Ty::Int => (rt.msg_int, v),
-                        Ty::Float => (rt.msg_float, v),
+                    let v = self.operand(o)?;
+                    match ty {
+                        Ty::Int => self.call("writ_msg_int", &[v]),
+                        Ty::Float => self.call("writ_msg_float", &[v]),
                         Ty::Bool => {
-                            let f = rt.msg_bool;
-                            (f, self.b.ins().uextend(types::I64, v))
+                            let wide = self.b.ins().uextend(types::I64, v);
+                            self.call("writ_msg_bool", &[wide])
                         }
                         Ty::Unit => {
                             self.text("Unit")?;
-                            continue;
+                            None
                         }
+                        Ty::Str | Ty::Obj(_) => self.call("writ_msg_obj", &[v]),
                     };
-                    let r = self.func_ref(f);
-                    self.b.ins().call(r, &[v]);
                 }
             }
         }
@@ -394,25 +651,22 @@ impl Gen<'_, '_> {
         let module = self.b.ins().iconst(types::I64, site.module as i64);
         let lo = self.b.ins().iconst(types::I64, site.span.lo as i64);
         let hi = self.b.ins().iconst(types::I64, site.span.hi as i64);
-        let r = self.func_ref(self.backend.runtime.fail);
-        self.b.ins().call(r, &[ptr, len, module, lo, hi]);
+        self.call("writ_fail", &[ptr, len, module, lo, hi]);
         self.b.ins().trap(TrapCode::unwrap_user(1));
         self.dead();
         Ok(())
     }
 
     fn str_value(&mut self, s: &str) -> Result<(Value, Value), String> {
-        let data = self.backend.string(s)?;
-        let gv = self.backend.module.declare_data_in_func(data, self.b.func);
-        let ptr = self.b.ins().symbol_value(self.backend.ptr, gv);
+        let data = self.backend.bytes(s.as_bytes())?;
+        let ptr = self.data_addr(data);
         let len = self.b.ins().iconst(types::I64, s.len() as i64);
         Ok((ptr, len))
     }
 
     fn text(&mut self, t: &str) -> Result<(), String> {
         let (ptr, len) = self.str_value(t)?;
-        let r = self.func_ref(self.backend.runtime.msg_text);
-        self.b.ins().call(r, &[ptr, len]);
+        self.call("writ_msg_text", &[ptr, len]);
         Ok(())
     }
 
@@ -428,15 +682,16 @@ impl Gen<'_, '_> {
         Ok(())
     }
 
-    fn rvalue(&mut self, rv: &Rvalue) -> Result<Value, String> {
+    /// The value of `rv`, owned, as a value of `want` (the local it goes to).
+    fn rvalue(&mut self, rv: &Rvalue, want: Ty) -> Result<Value, String> {
         Ok(match rv {
-            Rvalue::Use(o) => self.operand(*o),
+            Rvalue::Use(o) => self.owned(o)?,
             Rvalue::Not(o) => {
-                let v = self.operand(*o);
+                let v = self.operand(o)?;
                 self.b.ins().icmp_imm_s(IntCC::Equal, v, 0)
             }
             Rvalue::Neg { ty, operand, site } => {
-                let v = self.operand(*operand);
+                let v = self.operand(operand)?;
                 if *ty == Ty::Float {
                     self.b.ins().fneg(v)
                 } else {
@@ -452,49 +707,198 @@ impl Gen<'_, '_> {
                 rhs,
                 site,
             } => {
-                let (x, y) = (self.operand(*lhs), self.operand(*rhs));
-                match ty {
-                    Ty::Int => self.int_op(*op, x, y, site)?,
-                    Ty::Float => self.float_op(*op, x, y),
-                    Ty::Bool | Ty::Unit => {
-                        let cc = if *op == Op::Eq {
-                            IntCC::Equal
-                        } else {
-                            IntCC::NotEqual
-                        };
-                        self.b.ins().icmp(cc, x, y)
-                    }
-                }
+                let (x, y) = (self.operand(lhs)?, self.operand(rhs)?);
+                self.binary(*op, *ty, x, y, site)?
             }
-            Rvalue::Call { func, args, site } => {
-                let args: Vec<Value> = args.iter().map(|a| self.operand(*a)).collect();
-                let gv = self
-                    .backend
-                    .module
-                    .declare_data_in_func(self.backend.runtime.depth, self.b.func);
-                let addr = self.b.ins().symbol_value(self.backend.ptr, gv);
-                let depth = self
+            Rvalue::Call { func, args, site } => self.user_call(*func, args, site)?,
+            Rvalue::New {
+                ty,
+                variant,
+                fields,
+            } => self.new_obj(*ty, *variant, fields)?,
+            Rvalue::Field {
+                obj,
+                ty,
+                variant,
+                index,
+            } => {
+                let o = self.operand(obj)?;
+                let offset = HEADER + 8 * *index as i32;
+                let bits = self
                     .b
                     .ins()
-                    .load(types::I64, MemFlagsData::trusted(), addr, 0);
-                let deeper = self.b.ins().iadd_imm_s(depth, 1);
-                let too_deep = self
-                    .b
+                    .load(types::I64, MemFlagsData::trusted(), o, offset);
+                let field_ty = match &self.backend.program.types[*ty] {
+                    ObjType::Data { variants, .. } => variants[*variant].fields[*index].1,
+                    _ => return Err("a field of something other than a record".into()),
+                };
+                if field_ty.is_heap() {
+                    self.call("writ_retain", &[bits]);
+                }
+                self.value_of_slot(bits, field_ty)
+            }
+            Rvalue::Tag(o) => {
+                let o = self.operand(o)?;
+                let ptr = self.backend.ptr;
+                let desc = self.b.ins().load(ptr, MemFlagsData::trusted(), o, 8);
+                self.b
                     .ins()
-                    .icmp_imm_s(IntCC::SignedGreaterThan, deeper, MAX_DEPTH);
-                self.fail_if(too_deep, "recursion too deep", site)?;
-                self.b.ins().store(MemFlagsData::trusted(), deeper, addr, 0);
-                let callee = self.func_ref(self.backend.funcs[*func]);
-                let call = self.b.ins().call(callee, &args);
-                let r = self.b.inst_results(call)[0];
-                self.b.ins().store(MemFlagsData::trusted(), depth, addr, 0);
-                r
+                    .load(types::I64, MemFlagsData::trusted(), desc, 8)
+            }
+            Rvalue::Runtime { op, args } => self.runtime(*op, args, want)?,
+        })
+    }
+
+    fn binary(&mut self, op: Op, ty: Ty, x: Value, y: Value, site: &Site) -> Result<Value, String> {
+        Ok(match ty {
+            Ty::Int => self.int_op(op, x, y, site)?,
+            Ty::Float => self.float_op(op, x, y)?,
+            Ty::Bool | Ty::Unit => {
+                let cc = if op == Op::Eq {
+                    IntCC::Equal
+                } else {
+                    IntCC::NotEqual
+                };
+                self.b.ins().icmp(cc, x, y)
+            }
+            Ty::Str if op == Op::Add => self.call1("writ_str_concat", &[x, y])?,
+            Ty::Str => {
+                let c = self.call1("writ_str_cmp", &[x, y])?;
+                let zero = self.b.ins().iconst(types::I64, 0);
+                self.b.ins().icmp(int_cc(op), c, zero)
+            }
+            Ty::Obj(_) => {
+                let same = self.call1("writ_eq", &[x, y])?;
+                let cc = if op == Op::Eq {
+                    IntCC::NotEqual
+                } else {
+                    IntCC::Equal
+                };
+                self.b.ins().icmp_imm_s(cc, same, 0)
             }
         })
     }
 
+    fn user_call(&mut self, func: usize, args: &[Operand], site: &Site) -> Result<Value, String> {
+        let mut values = Vec::new();
+        for a in args {
+            values.push(self.owned(a)?);
+        }
+        let depth = self.backend.runtime.depth;
+        let addr = self.data_addr(depth);
+        let flags = MemFlagsData::trusted();
+        let before = self.b.ins().load(types::I64, flags, addr, 0);
+        let deeper = self.b.ins().iadd_imm_s(before, 1);
+        let too_deep = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThan, deeper, MAX_DEPTH);
+        self.fail_if(too_deep, "recursion too deep", site)?;
+        self.b.ins().store(flags, deeper, addr, 0);
+        let callee = self.func_ref(self.backend.funcs[func]);
+        let call = self.b.ins().call(callee, &values);
+        let r = self.b.inst_results(call)[0];
+        self.b.ins().store(flags, before, addr, 0);
+        Ok(r)
+    }
+
+    fn new_obj(&mut self, ty: usize, variant: usize, fields: &[Operand]) -> Result<Value, String> {
+        if fields.is_empty() {
+            let id = self.backend.unit(ty, variant)?;
+            return Ok(self.data_addr(id));
+        }
+        let desc_id = self.backend.desc(ty, variant)?;
+        let desc = self.data_addr(desc_id);
+        let n = self.b.ins().iconst(types::I64, fields.len() as i64);
+        let o = self.call1("writ_alloc", &[desc, n])?;
+        for (i, f) in fields.iter().enumerate() {
+            let fty = self.operand_ty(f);
+            let v = self.owned(f)?;
+            let bits = self.slot_of(v, fty);
+            let offset = HEADER + 8 * i as i32;
+            self.b.ins().store(MemFlagsData::trusted(), bits, o, offset);
+        }
+        Ok(o)
+    }
+
+    fn runtime(&mut self, op: RtOp, args: &[Operand], want: Ty) -> Result<Value, String> {
+        let mut values = Vec::new();
+        for a in args {
+            values.push(self.operand(a)?);
+        }
+        // A capability is the first argument of its methods; most ignore it.
+        let rest: Vec<Value> = values.get(1..).unwrap_or(&[]).to_vec();
+        let unit = |g: &mut Self| g.b.ins().iconst(types::I8, 0);
+        Ok(match op {
+            RtOp::StrLen => self.call1("writ_str_len", &values)?,
+            RtOp::Display(ty) => {
+                let k = self.b.ins().iconst(types::I64, i64::from(kind(ty)));
+                let bits = self.slot_of(values[0], ty);
+                self.call1("writ_display", &[k, bits])?
+            }
+            RtOp::ListLen => self.call1("writ_list_len", &values)?,
+            RtOp::ListAt => {
+                let bits = self.call1("writ_list_at", &values)?;
+                self.value_of_slot(bits, want)
+            }
+            RtOp::ListPush => {
+                let item_ty = self.operand_ty(&args[1]);
+                let bits = self.slot_of(values[1], item_ty);
+                self.call1("writ_list_push", &[values[0], bits])?
+            }
+            RtOp::ListNew(ty) => {
+                let desc_id = self.backend.desc(ty, 0)?;
+                let desc = self.data_addr(desc_id);
+                let cap = self.b.ins().iconst(types::I64, 4);
+                self.call1("writ_list_new", &[desc, cap])?
+            }
+            RtOp::ConsolePrint | RtOp::ConsoleWrite | RtOp::ConsoleError => {
+                let name = match op {
+                    RtOp::ConsolePrint => "writ_console_print",
+                    RtOp::ConsoleWrite => "writ_console_write",
+                    _ => "writ_console_error",
+                };
+                self.call(name, &rest);
+                unit(self)
+            }
+            RtOp::ConsoleReadLine(opt) => {
+                let (some, none) = self.option_parts(opt)?;
+                self.call1("writ_console_read_line", &[some, none])?
+            }
+            RtOp::EnvArgs(list) => {
+                let desc_id = self.backend.desc(list, 0)?;
+                let desc = self.data_addr(desc_id);
+                self.call1("writ_env_args", &[desc])?
+            }
+            RtOp::EnvGet(opt) => {
+                let (some, none) = self.option_parts(opt)?;
+                self.call1("writ_env_get", &[values[0], values[1], some, none])?
+            }
+            RtOp::EnvOnly => self.call1("writ_env_only", &values)?,
+            RtOp::ClockNow => self.call1("writ_clock_now", &[])?,
+            RtOp::RandomInt => self.call1("writ_random_int", &rest)?,
+            RtOp::Exit => {
+                self.call("writ_exit", &values);
+                unit(self)
+            }
+            RtOp::MainError(ty) => {
+                let k = self.b.ins().iconst(types::I64, i64::from(kind(ty)));
+                let bits = self.slot_of(values[0], ty);
+                self.call("writ_main_error", &[k, bits]);
+                unit(self)
+            }
+        })
+    }
+
+    /// The `Some` descriptor and the static `None` of an `Option` type.
+    fn option_parts(&mut self, opt: usize) -> Result<(Value, Value), String> {
+        let some = self.backend.desc(opt, 0)?;
+        let none = self.backend.unit(opt, 1)?;
+        Ok((self.data_addr(some), self.data_addr(none)))
+    }
+
     fn int_op(&mut self, op: Op, x: Value, y: Value, site: &Site) -> Result<Value, String> {
-        let cc = match op {
+        match op {
             Op::Add | Op::Sub | Op::Mul => {
                 let (r, overflow) = match op {
                     Op::Add => self.b.ins().sadd_overflow(x, y),
@@ -502,7 +906,7 @@ impl Gen<'_, '_> {
                     _ => self.b.ins().smul_overflow(x, y),
                 };
                 self.fail_if(overflow, OVERFLOW, site)?;
-                return Ok(r);
+                Ok(r)
             }
             Op::Div | Op::Rem => {
                 let zero = self.b.ins().icmp_imm_s(IntCC::Equal, y, 0);
@@ -517,29 +921,19 @@ impl Gen<'_, '_> {
                 // x % -1 is 0, but the hardware may trap on i64::MIN % -1.
                 let one = self.b.ins().iconst(types::I64, 1);
                 let y = self.b.ins().select(minus_one, one, y);
-                return Ok(self.b.ins().srem(x, y));
+                Ok(self.b.ins().srem(x, y))
             }
-            Op::Eq => IntCC::Equal,
-            Op::Ne => IntCC::NotEqual,
-            Op::Lt => IntCC::SignedLessThan,
-            Op::Le => IntCC::SignedLessThanOrEqual,
-            Op::Gt => IntCC::SignedGreaterThan,
-            Op::Ge => IntCC::SignedGreaterThanOrEqual,
-        };
-        Ok(self.b.ins().icmp(cc, x, y))
+            _ => Ok(self.b.ins().icmp(int_cc(op), x, y)),
+        }
     }
 
-    fn float_op(&mut self, op: Op, x: Value, y: Value) -> Value {
+    fn float_op(&mut self, op: Op, x: Value, y: Value) -> Result<Value, String> {
         let cc = match op {
-            Op::Add => return self.b.ins().fadd(x, y),
-            Op::Sub => return self.b.ins().fsub(x, y),
-            Op::Mul => return self.b.ins().fmul(x, y),
-            Op::Div => return self.b.ins().fdiv(x, y),
-            Op::Rem => {
-                let r = self.func_ref(self.backend.runtime.fmod);
-                let call = self.b.ins().call(r, &[x, y]);
-                return self.b.inst_results(call)[0];
-            }
+            Op::Add => return Ok(self.b.ins().fadd(x, y)),
+            Op::Sub => return Ok(self.b.ins().fsub(x, y)),
+            Op::Mul => return Ok(self.b.ins().fmul(x, y)),
+            Op::Div => return Ok(self.b.ins().fdiv(x, y)),
+            Op::Rem => return self.call1("fmod", &[x, y]),
             Op::Eq => FloatCC::Equal,
             Op::Ne => FloatCC::NotEqual,
             Op::Lt => FloatCC::LessThan,
@@ -547,6 +941,18 @@ impl Gen<'_, '_> {
             Op::Gt => FloatCC::GreaterThan,
             Op::Ge => FloatCC::GreaterThanOrEqual,
         };
-        self.b.ins().fcmp(cc, x, y)
+        Ok(self.b.ins().fcmp(cc, x, y))
+    }
+}
+
+/// The signed integer condition of a comparison.
+fn int_cc(op: Op) -> IntCC {
+    match op {
+        Op::Eq => IntCC::Equal,
+        Op::Ne => IntCC::NotEqual,
+        Op::Lt => IntCC::SignedLessThan,
+        Op::Le => IntCC::SignedLessThanOrEqual,
+        Op::Gt => IntCC::SignedGreaterThan,
+        _ => IntCC::SignedGreaterThanOrEqual,
     }
 }

@@ -112,7 +112,7 @@ the same reason.
 
 | Code | Severity | Rule | Fix provided |
 |------|----------|------|--------------|
-| `E0600` | error | `writ build` reached a construct the backend cannot compile yet: strings, lists, records, enums, lambdas, methods, generics, `var` parameters, capabilities. Only `Int` (64 bits for now), `Float` and `Bool` code compiles. | – |
+| `E0600` | error | `writ build` reached a construct the backend cannot compile yet: lambdas and function values, generic functions, `var` parameters and `var self` methods, `Map`, and the `Fs`, `Net` and `Db` capabilities (D108). | – |
 
 Tests and `main` receive capabilities as parameters: `test "saves"(db: Db.Write) do` and
 `pub fn main(net: Net, fs: Fs) -> Result<Unit, Error>`. The runtime creates only what they ask for; the

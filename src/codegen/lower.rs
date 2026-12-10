@@ -2,13 +2,19 @@
 //! same checks, in the same order, with the same messages and locations, so a
 //! compiled program fails exactly where `writ test` does. What the backend
 //! cannot compile yet is reported as `Unsupported`, never guessed.
+//!
+//! Types are monomorphised: each instantiation (`Option<Int>`,
+//! `Option<String>`) gets its own `ObjType`. Generic user functions and
+//! lambdas are not compiled yet.
 
-use super::ir::{Func, Local, Op, Operand, Part, Program, Rvalue, Site, Stmt, Ty};
+use super::ir::{
+    Func, Local, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty, Variant,
+};
 use crate::ast::*;
 use crate::resolve::DefId;
 use crate::span::{LineIndex, Span};
 use crate::types::env::{Env, Item};
-use crate::types::ty::Ty as CheckedTy;
+use crate::types::ty::{self as checked, Ty as CheckedTy};
 use std::collections::{HashMap, HashSet};
 
 /// A construct the backend cannot compile yet.
@@ -23,13 +29,20 @@ type R<T> = Result<T, Unsupported>;
 
 /// What an executable can start from.
 pub(crate) enum EntryPoint<'a> {
-    /// A function without parameters: `main`.
-    Fn(DefId),
+    /// `main`: its capabilities are created, and its result becomes the exit status.
+    Main(DefId),
     Test {
         module: usize,
         decl: &'a TestDecl,
     },
 }
+
+const CONSOLE: &str = "std.console::Console";
+const ENV: &str = "std.env::Env";
+const CLOCK: &str = "std.sys::Clock";
+const RANDOM: &str = "std.sys::Random";
+const ENV_EXIT: &str = "std.env::Env::Exit";
+const CAPABILITY: &str = "std.prelude::Capability";
 
 pub(crate) struct Lowering<'e, 'a> {
     env: &'e Env<'a>,
@@ -39,8 +52,12 @@ pub(crate) struct Lowering<'e, 'a> {
     lines: HashMap<usize, LineIndex<'a>>,
     funcs: Vec<Option<Func>>,
     calls: Vec<HashSet<usize>>,
-    by_def: HashMap<DefId, usize>,
+    /// Functions by key: a function's id, or `Type#method` for a method.
+    by_key: HashMap<String, usize>,
     failed: HashMap<usize, Unsupported>,
+    types: Vec<ObjType>,
+    /// Heap types by the checked type they come from.
+    type_ids: HashMap<String, usize>,
 }
 
 /// The state of the function being lowered.
@@ -52,6 +69,13 @@ struct Cx {
     names: HashMap<(usize, String), Local>,
     olds: HashMap<(usize, Span), Local>,
     result: Option<Local>,
+    /// The value `self` stands for in a record invariant.
+    self_value: Option<Operand>,
+    /// The function's return type, for `?`.
+    ret: Ty,
+    /// Generic parameters of a standard-library method, by id, while its
+    /// contract is lowered for one receiver type.
+    subst: HashMap<String, CheckedTy>,
     out: Vec<Vec<Stmt>>,
     callees: HashSet<usize>,
 }
@@ -64,6 +88,9 @@ impl Cx {
             names: HashMap::new(),
             olds: HashMap::new(),
             result: None,
+            self_value: None,
+            ret: Ty::Unit,
+            subst: HashMap::new(),
             out: vec![Vec::new()],
             callees: HashSet::new(),
         }
@@ -84,6 +111,13 @@ impl Cx {
         Operand::Local(l)
     }
 
+    /// `o` in a local of its own.
+    fn hold(&mut self, ty: Ty, o: Operand) -> Local {
+        let l = self.local(ty);
+        self.emit(Stmt::Set(l, Rvalue::Use(o)));
+        l
+    }
+
     /// Runs `f` with a fresh statement list and returns what it emitted.
     fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<(Vec<Stmt>, T)> {
         self.out.push(Vec::new());
@@ -101,6 +135,18 @@ fn text(s: &str) -> Part {
     Part::Text(s.to_string())
 }
 
+fn short(id: &str) -> &str {
+    id.rsplit("::").next().unwrap_or(id)
+}
+
+/// A method found in an `impl`.
+struct MethodDecl<'a> {
+    module: usize,
+    sig: &'a FnSig,
+    body: Option<&'a Block>,
+    generics: Vec<String>,
+}
+
 impl<'e, 'a> Lowering<'e, 'a> {
     pub(crate) fn new(
         env: &'e Env<'a>,
@@ -114,8 +160,10 @@ impl<'e, 'a> Lowering<'e, 'a> {
             lines: HashMap::new(),
             funcs: Vec::new(),
             calls: Vec::new(),
-            by_def: HashMap::new(),
+            by_key: HashMap::new(),
             failed: HashMap::new(),
+            types: Vec::new(),
+            type_ids: HashMap::new(),
         }
     }
 
@@ -125,7 +173,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let roots: Vec<R<usize>> = entries
             .iter()
             .map(|entry| match entry {
-                EntryPoint::Fn(def) => self.main(def),
+                EntryPoint::Main(def) => self.main(def),
                 EntryPoint::Test { module, decl } => self.test(*module, decl),
             })
             .collect();
@@ -133,8 +181,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let mut results = Vec::new();
         let mut entry_funcs = Vec::new();
         for root in roots {
-            let reached = root.and_then(|f| self.reached(f).map(|all| (f, all)));
-            match reached {
+            match root.and_then(|f| self.reached(f).map(|all| (f, all))) {
                 Ok((f, all)) => {
                     for g in all {
                         if !keep.contains(&g) {
@@ -160,6 +207,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             .collect();
         let program = Program {
             funcs,
+            types: self.types,
             entries: entry_funcs.iter().map(|f| index[f]).collect(),
         };
         (program, results)
@@ -186,18 +234,113 @@ impl<'e, 'a> Lowering<'e, 'a> {
         Ok(seen)
     }
 
+    /// A function that creates `main`'s capabilities, calls it, and turns its
+    /// result into the exit status.
     fn main(&mut self, def: &DefId) -> R<usize> {
-        let f = self.function(def, None)?;
-        if let Some(Item::Fn { module, sig }) = self.env.items.get(def)
-            && !sig.params.is_empty()
-        {
-            return Err(self.unsupported(
-                *module,
-                sig.name.span,
-                "`main` with capability parameters: compiled programs cannot do I/O yet",
-            ));
+        let Some(Item::Fn { module, sig }) = self.env.items.get(def) else {
+            return Err(self.unsupported(0, Span::new(0, 0), "a program without `main`"));
+        };
+        let (module, sig) = (*module, *sig);
+        let main = self.function(def, None)?;
+        let mut cx = Cx::new(module);
+        let result = cx.local(Ty::Unit);
+        let mut args = Vec::new();
+        for p in &sig.params {
+            if let Param::Named { ty, .. } = p {
+                let t = self.declared(module, ty)?;
+                let l = cx.hold(t, Operand::Null);
+                args.push(Operand::Local(l));
+            }
         }
-        Ok(f)
+        let ret = match &sig.ret {
+            Some(t) => self.declared(module, t)?,
+            None => Ty::Unit,
+        };
+        let site = self.site(module, sig.name.span);
+        cx.callees.insert(main);
+        let r = cx.set(
+            ret,
+            Rvalue::Call {
+                func: main,
+                args,
+                site,
+            },
+        );
+        let checked_ret = sig.ret.as_ref().map(|t| self.env.lower(module, t));
+        match (checked_ret, ret) {
+            (Some(t), Ty::Obj(ty)) if t.is(ENV_EXIT) => {
+                let code = cx.set(
+                    Ty::Int,
+                    Rvalue::Field {
+                        obj: r,
+                        ty,
+                        variant: 0,
+                        index: 0,
+                    },
+                );
+                cx.emit(Stmt::Set(
+                    result,
+                    Rvalue::Runtime {
+                        op: RtOp::Exit,
+                        args: vec![code],
+                    },
+                ));
+            }
+            (Some(CheckedTy::Named(d, _)), Ty::Obj(ty)) if d.0 == checked::RESULT => {
+                let err_ty = self.field_ty(ty, 1, 0);
+                let tag = cx.set(Ty::Int, Rvalue::Tag(r.clone()));
+                let site = self.site(module, sig.name.span);
+                let is_err = cx.set(
+                    Ty::Bool,
+                    Rvalue::Binary {
+                        op: Op::Eq,
+                        ty: Ty::Int,
+                        lhs: tag,
+                        rhs: Operand::Int(1),
+                        site,
+                    },
+                );
+                let (report, ()) = cx.nested(|cx| {
+                    let e = cx.set(
+                        err_ty,
+                        Rvalue::Field {
+                            obj: r,
+                            ty,
+                            variant: 1,
+                            index: 0,
+                        },
+                    );
+                    cx.emit(Stmt::Set(
+                        result,
+                        Rvalue::Runtime {
+                            op: RtOp::MainError(err_ty),
+                            args: vec![e],
+                        },
+                    ));
+                    Ok(())
+                })?;
+                cx.emit(Stmt::If {
+                    cond: is_err,
+                    then: report,
+                    els: Vec::new(),
+                });
+            }
+            _ => {}
+        }
+        cx.emit(Stmt::Return(Operand::Unit));
+        let body = cx.take();
+        self.push(
+            Func {
+                name: "main entry".to_string(),
+                params: Vec::new(),
+                locals: cx.locals,
+                ret: Ty::Unit,
+                body,
+                result,
+                post: Vec::new(),
+            },
+            cx.callees,
+        )
     }
 
     fn test(&mut self, module: usize, decl: &'a TestDecl) -> R<usize> {
@@ -273,48 +416,171 @@ impl<'e, 'a> Lowering<'e, 'a> {
 
     // ------------------------------------------------------------ types
 
-    fn ir_ty(&self, module: usize, span: Span, ty: &CheckedTy) -> R<Ty> {
-        match ty {
-            CheckedTy::Named(def, args) if args.is_empty() => match def.0.as_str() {
-                "std.prelude::Int" => Ok(Ty::Int),
-                "std.prelude::Float" => Ok(Ty::Float),
-                "std.prelude::Bool" => Ok(Ty::Bool),
-                "std.prelude::Unit" => Ok(Ty::Unit),
-                other => Err(self.unsupported(
-                    module,
-                    span,
-                    &format!(
-                        "values of type `{}`: compiled code handles Int, Float and Bool only",
-                        short(other)
-                    ),
-                )),
+    fn ir_ty(&mut self, module: usize, span: Span, ty: &CheckedTy) -> R<Ty> {
+        let CheckedTy::Named(def, args) = ty else {
+            let what = match ty {
+                CheckedTy::Fn(..) => "function values".to_string(),
+                CheckedTy::Param(..) => "generic code".to_string(),
+                _ => format!("values of type `{ty}`"),
+            };
+            return Err(self.unsupported(module, span, &what));
+        };
+        match def.0.as_str() {
+            checked::INT => return Ok(Ty::Int),
+            checked::FLOAT => return Ok(Ty::Float),
+            checked::BOOL => return Ok(Ty::Bool),
+            checked::UNIT => return Ok(Ty::Unit),
+            checked::STRING => return Ok(Ty::Str),
+            _ => {}
+        }
+        let key = format!("{ty:?}");
+        if let Some(id) = self.type_ids.get(&key) {
+            return Ok(Ty::Obj(*id));
+        }
+        let capability = DefId(CAPABILITY.to_string());
+        if self.env.implements(def, &capability) {
+            if ![CONSOLE, ENV, CLOCK, RANDOM].contains(&def.0.as_str()) {
+                let what = format!("the `{}` capability", short(&def.0));
+                return Err(self.unsupported(module, span, &what));
+            }
+            return Ok(Ty::Obj(
+                self.intern(key, ObjType::Cap { id: def.0.clone() }),
+            ));
+        }
+        if def.0 == checked::LIST {
+            let item_checked = args.first().cloned().unwrap_or(CheckedTy::Error);
+            let item = self.ir_ty(module, span, &item_checked)?;
+            return Ok(Ty::Obj(self.intern(key, ObjType::List { item })));
+        }
+        let (record, name, decl_module) = match self.env.items.get(def) {
+            Some(Item::Record { module, decl }) => (true, decl.name.name.clone(), *module),
+            Some(Item::Enum { module, decl }) => (false, decl.name.name.clone(), *module),
+            _ => {
+                let what = format!("values of type `{}`", short(&def.0));
+                return Err(self.unsupported(module, span, &what));
+            }
+        };
+        // A placeholder first, so recursive types find themselves.
+        let id = self.intern(
+            key,
+            ObjType::Data {
+                name: name.clone(),
+                record,
+                variants: Vec::new(),
             },
-            other => Err(self.unsupported(
-                module,
-                span,
-                &format!(
-                    "values of type `{other}`: compiled code handles Int, Float and Bool only"
-                ),
-            )),
+        );
+        let map = self.env.subst_for(def, args);
+        let mut variants = Vec::new();
+        for (vname, fields) in self.declared_variants(def) {
+            let mut out = Vec::new();
+            for (fname, fty) in fields {
+                let t = self.env.lower(decl_module, fty).subst(&map);
+                out.push((fname, self.ir_ty(module, span, &t)?));
+            }
+            variants.push(Variant {
+                name: vname,
+                fields: out,
+            });
+        }
+        self.types[id] = ObjType::Data {
+            name,
+            record,
+            variants,
+        };
+        Ok(Ty::Obj(id))
+    }
+
+    fn intern(&mut self, key: String, t: ObjType) -> usize {
+        self.types.push(t);
+        let id = self.types.len() - 1;
+        self.type_ids.insert(key, id);
+        id
+    }
+
+    /// The variants of a record (one, named after it) or an enum, with their
+    /// declared fields; a positional payload is field `0`.
+    fn declared_variants(&self, def: &DefId) -> Vec<(String, Vec<(String, &'a Type)>)> {
+        let named = |fields: &'a [FieldDecl]| {
+            fields
+                .iter()
+                .map(|f| (f.name.name.clone(), &f.ty))
+                .collect::<Vec<_>>()
+        };
+        match self.env.items.get(def) {
+            Some(Item::Record { decl, .. }) => vec![(decl.name.name.clone(), named(&decl.fields))],
+            Some(Item::Enum { decl, .. }) => decl
+                .variants
+                .iter()
+                .map(|v| {
+                    let fields = match &v.payload {
+                        VariantPayload::Unit => Vec::new(),
+                        VariantPayload::Positional(t) => vec![("0".to_string(), t)],
+                        VariantPayload::Fields(fs) => named(fs),
+                    };
+                    (v.name.name.clone(), fields)
+                })
+                .collect(),
+            _ => Vec::new(),
         }
     }
 
-    fn ty_of(&self, cx: &Cx, e: &Expr) -> R<Ty> {
-        match self.env.modules[cx.module].types.get(&e.span) {
-            Some(t) => self.ir_ty(cx.module, e.span, t),
+    fn checked_of(&self, cx: &Cx, e: &Expr) -> Option<CheckedTy> {
+        let t = self.env.modules[cx.module].types.get(&e.span)?;
+        Some(if cx.subst.is_empty() {
+            t.clone()
+        } else {
+            t.subst(&cx.subst)
+        })
+    }
+
+    fn ty_of(&mut self, cx: &Cx, e: &Expr) -> R<Ty> {
+        match self.checked_of(cx, e) {
+            Some(t) => self.ir_ty(cx.module, e.span, &t),
             None => Err(self.unsupported(cx.module, e.span, "an expression without a known type")),
         }
     }
 
-    fn declared(&self, module: usize, t: &Type) -> R<Ty> {
-        self.ir_ty(module, t.span, &self.env.lower(module, t))
+    fn declared(&mut self, module: usize, t: &Type) -> R<Ty> {
+        let lowered = self.env.lower(module, t);
+        self.ir_ty(module, t.span, &lowered)
+    }
+
+    fn data(&self, ty: usize) -> &[Variant] {
+        match &self.types[ty] {
+            ObjType::Data { variants, .. } => variants,
+            _ => &[],
+        }
+    }
+
+    fn field_ty(&self, ty: usize, variant: usize, index: usize) -> Ty {
+        self.data(ty)[variant].fields[index].1
+    }
+
+    fn field_index(&self, ty: usize, name: &str) -> Option<usize> {
+        self.data(ty)
+            .first()
+            .and_then(|v| v.fields.iter().position(|(n, _)| *n == name))
+    }
+
+    fn variant_index(&self, ty: usize, name: &str) -> Option<usize> {
+        self.data(ty).iter().position(|v| v.name == name)
+    }
+
+    fn list_item(&self, ty: Ty) -> Option<Ty> {
+        match ty {
+            Ty::Obj(t) => match &self.types[t] {
+                ObjType::List { item } => Some(*item),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     // ------------------------------------------------------------ functions
 
     /// The function `def`, lowered once. `site` is where it is called from.
     fn function(&mut self, def: &DefId, site: Option<(usize, Span)>) -> R<usize> {
-        if let Some(&i) = self.by_def.get(def) {
+        if let Some(&i) = self.by_key.get(&def.0) {
             return Ok(i);
         }
         let Some(Item::Fn { module, sig }) = self.env.items.get(def) else {
@@ -322,17 +588,31 @@ impl<'e, 'a> Lowering<'e, 'a> {
             return Err(self.unsupported(m, span, "a call of something other than a function"));
         };
         let (module, sig) = (*module, *sig);
-        if let Some((m, span)) = site
-            && self.body_of(module, sig).is_none()
-        {
+        let Some(body) = self.body_of(module, sig) else {
+            let (m, span) = site.unwrap_or((module, sig.name.span));
             let what = format!("the built-in function `{}`", sig.name.name);
             return Err(self.unsupported(m, span, &what));
+        };
+        Ok(self.lower_fn(def.0.clone(), module, sig, body, None))
+    }
+
+    /// Lowers a function body once per key; failures are kept for `reached`.
+    fn lower_fn(
+        &mut self,
+        key: String,
+        module: usize,
+        sig: &'a FnSig,
+        body: &'a Block,
+        self_ty: Option<Ty>,
+    ) -> usize {
+        if let Some(&i) = self.by_key.get(&key) {
+            return i;
         }
         let index = self.funcs.len();
         self.funcs.push(None);
         self.calls.push(HashSet::new());
-        self.by_def.insert(def.clone(), index);
-        match self.fn_decl(module, sig) {
+        self.by_key.insert(key, index);
+        match self.fn_decl(module, sig, body, self_ty) {
             Ok((func, callees)) => {
                 self.funcs[index] = Some(func);
                 self.calls[index] = callees;
@@ -341,7 +621,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 self.failed.insert(index, u);
             }
         }
-        Ok(index)
+        index
     }
 
     fn body_of(&self, module: usize, sig: &'a FnSig) -> Option<&'a Block> {
@@ -355,15 +635,14 @@ impl<'e, 'a> Lowering<'e, 'a> {
             })
     }
 
-    fn fn_decl(&mut self, module: usize, sig: &'a FnSig) -> R<(Func, HashSet<usize>)> {
+    fn fn_decl(
+        &mut self,
+        module: usize,
+        sig: &'a FnSig,
+        body: &'a Block,
+        self_ty: Option<Ty>,
+    ) -> R<(Func, HashSet<usize>)> {
         let name = &sig.name;
-        let Some(body) = self.body_of(module, sig) else {
-            return Err(self.unsupported(
-                module,
-                name.span,
-                &format!("the built-in function `{}`", name.name),
-            ));
-        };
         if let Some(g) = sig.generics.first() {
             return Err(self.unsupported(module, g.name.span, "a generic function"));
         }
@@ -384,8 +663,14 @@ impl<'e, 'a> Lowering<'e, 'a> {
                         .insert((module, format!("local:{}", pname.span.lo)), l);
                     params.push(l);
                 }
-                Param::SelfParam(s) | Param::VarSelf(s) => {
-                    return Err(self.unsupported(module, *s, "a method"));
+                Param::SelfParam(s) => {
+                    let t = self_ty.ok_or_else(|| self.unsupported(module, *s, "a method"))?;
+                    let l = cx.local(t);
+                    cx.names.insert((module, format!("local:{}", s.lo)), l);
+                    params.push(l);
+                }
+                Param::VarSelf(s) => {
+                    return Err(self.unsupported(module, *s, "a `var self` method"));
                 }
             }
         }
@@ -393,6 +678,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             Some(t) => self.declared(module, t)?,
             None => Ty::Unit,
         };
+        cx.ret = ret;
         let result = cx.local(ret);
         let mut olds = Vec::new();
         for e in &sig.ensures {
@@ -404,8 +690,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             {
                 let v = self.expr(&mut cx, &arg.value)?;
                 let ty = self.ty_of(&cx, &arg.value)?;
-                let l = cx.local(ty);
-                cx.emit(Stmt::Set(l, Rvalue::Use(v)));
+                let l = cx.hold(ty, v);
                 cx.olds.insert((module, call.span), l);
             }
         }
@@ -416,15 +701,8 @@ impl<'e, 'a> Lowering<'e, 'a> {
         if let Some(t) = &sig.ret
             && !self.proved(module, t.span)
         {
-            self.refinement(
-                &mut cx,
-                module,
-                t,
-                Operand::Local(result),
-                ret,
-                "the result",
-                None,
-            )?;
+            let subject = Operand::Local(result);
+            self.refinement(&mut cx, module, t, subject, ret, "the result", None)?;
         }
         for e in &sig.ensures {
             if self.proved(module, e.span) {
@@ -482,9 +760,9 @@ impl<'e, 'a> Lowering<'e, 'a> {
     ) -> R<()> {
         match &t.kind {
             TypeKind::Refined { base, refinement } => {
-                self.refinement(cx, module, base, subject, ty, what, blame)?;
+                self.refinement(cx, module, base, subject.clone(), ty, what, blame)?;
                 let saved = std::mem::replace(&mut cx.module, module);
-                let ok = self.holds(cx, refinement, subject, ty);
+                let ok = self.holds(cx, refinement, subject.clone(), ty);
                 cx.module = saved;
                 let ok = ok?;
                 let message = vec![
@@ -524,45 +802,18 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 let op = self.comparison(m, *op, r.span)?;
                 if ty == Ty::Float {
                     // The interpreter cannot order NaN, and says so.
-                    self.ordered(cx, subject, r.span)?;
-                    self.ordered(cx, other, r.span)?;
+                    self.ordered(cx, subject.clone(), r.span)?;
+                    self.ordered(cx, other.clone(), r.span)?;
                 }
                 let site = self.site(m, r.span);
-                Ok(cx.set(
-                    Ty::Bool,
-                    Rvalue::Binary {
-                        op,
-                        ty,
-                        lhs: subject,
-                        rhs: other,
-                        site,
-                    },
-                ))
+                self.compare(cx, op, ty, subject, other, site)
             }
             RefinementKind::Range { lo, hi } => {
                 let lo = self.expr(cx, lo)?;
                 let hi = self.expr(cx, hi)?;
                 let site = self.site(m, r.span);
-                let above = cx.set(
-                    Ty::Bool,
-                    Rvalue::Binary {
-                        op: Op::Ge,
-                        ty,
-                        lhs: subject,
-                        rhs: lo,
-                        site: site.clone(),
-                    },
-                );
-                let below = cx.set(
-                    Ty::Bool,
-                    Rvalue::Binary {
-                        op: Op::Lt,
-                        ty,
-                        lhs: subject,
-                        rhs: hi,
-                        site,
-                    },
-                );
+                let above = self.compare(cx, Op::Ge, ty, subject.clone(), lo, site.clone())?;
+                let below = self.compare(cx, Op::Lt, ty, subject, hi, site)?;
                 Ok(self.both(cx, above, below))
             }
             RefinementKind::Predicate { name, args } => {
@@ -576,10 +827,11 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     Param::Named { name, .. } => Some(name.name.clone()),
                     _ => None,
                 });
-                let mut values = vec![(first, subject)];
+                let mut values = vec![(first, subject, ty)];
                 for a in args {
                     let v = self.expr(cx, &a.value)?;
-                    values.push((a.label.as_ref().map(|l| l.name.clone()), v));
+                    let t = self.ty_of(cx, &a.value)?;
+                    values.push((a.label.as_ref().map(|l| l.name.clone()), v, t));
                 }
                 self.call_fn(cx, &def, values, r.span, Ty::Bool)
             }
@@ -589,11 +841,10 @@ impl<'e, 'a> Lowering<'e, 'a> {
             }
             RefinementKind::All(items) | RefinementKind::Any(items) => {
                 let all = matches!(r.kind, RefinementKind::All(_));
-                let res = cx.local(Ty::Bool);
-                cx.emit(Stmt::Set(res, Rvalue::Use(Operand::Bool(all))));
+                let res = cx.hold(Ty::Bool, Operand::Bool(all));
                 for item in items {
-                    let (stmts, v) = cx.nested(|cx| self.holds(cx, item, subject, ty))?;
-                    let mut stmts = stmts;
+                    let (mut stmts, v) =
+                        cx.nested(|cx| self.holds(cx, item, subject.clone(), ty))?;
                     stmts.push(Stmt::Set(res, Rvalue::Use(v)));
                     let (then, els) = if all {
                         (stmts, Vec::new())
@@ -611,6 +862,35 @@ impl<'e, 'a> Lowering<'e, 'a> {
         }
     }
 
+    /// A comparison of two values of type `ty`.
+    fn compare(
+        &mut self,
+        cx: &mut Cx,
+        op: Op,
+        ty: Ty,
+        lhs: Operand,
+        rhs: Operand,
+        site: Site,
+    ) -> R<Operand> {
+        let ordered = matches!(ty, Ty::Int | Ty::Float | Ty::Str);
+        if !ordered && !matches!(op, Op::Eq | Op::Ne) {
+            return Err(self.unsupported(site.module, site.span, "ordering these values"));
+        }
+        if ty == Ty::Unit {
+            return Ok(Operand::Bool(op == Op::Eq));
+        }
+        Ok(cx.set(
+            Ty::Bool,
+            Rvalue::Binary {
+                op,
+                ty,
+                lhs,
+                rhs,
+                site,
+            },
+        ))
+    }
+
     /// Fails with "cannot compare" if `x` is NaN.
     fn ordered(&mut self, cx: &mut Cx, x: Operand, span: Span) -> R<()> {
         let site = self.site(cx.module, span);
@@ -619,7 +899,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             Rvalue::Binary {
                 op: Op::Eq,
                 ty: Ty::Float,
-                lhs: x,
+                lhs: x.clone(),
                 rhs: x,
                 site: site.clone(),
             },
@@ -646,8 +926,126 @@ impl<'e, 'a> Lowering<'e, 'a> {
             BinOp::Le => Op::Le,
             BinOp::Gt => Op::Gt,
             BinOp::Ge => Op::Ge,
-            _ => return Err(self.unsupported(m, span, "this refinement operator")),
+            _ => return Err(self.unsupported(m, span, "this operator")),
         })
+    }
+
+    // ------------------------------------------------------------ records
+
+    /// The refinements of a record's fields, as the interpreter checks them
+    /// when the record is built or changed with `with`.
+    fn field_refinements(&mut self, cx: &mut Cx, obj: Operand, ty: usize, def: &DefId) -> R<()> {
+        let Some(Item::Record { module, decl }) = self.env.items.get(def) else {
+            return Ok(());
+        };
+        let (module, decl) = (*module, *decl);
+        for (i, fd) in decl.fields.iter().enumerate() {
+            let fty = self.field_ty(ty, 0, i);
+            let f = cx.set(
+                fty,
+                Rvalue::Field {
+                    obj: obj.clone(),
+                    ty,
+                    variant: 0,
+                    index: i,
+                },
+            );
+            let what = format!("field `{}` of `{}`", fd.name.name, decl.name.name);
+            self.refinement(cx, module, &fd.ty, f, fty, &what, None)?;
+        }
+        Ok(())
+    }
+
+    fn invariants(&mut self, cx: &mut Cx, obj: Operand, ty: Ty, def: &DefId) -> R<()> {
+        let Some(Item::Record { module, decl }) = self.env.items.get(def) else {
+            return Ok(());
+        };
+        let (module, decl) = (*module, *decl);
+        if decl.invariants.is_empty() {
+            return Ok(());
+        }
+        let saved_module = std::mem::replace(&mut cx.module, module);
+        let saved_self = cx.self_value.replace(obj.clone());
+        let mut outcome = Ok(());
+        for inv in &decl.invariants {
+            let ok = match self.expr(cx, inv) {
+                Ok(ok) => ok,
+                Err(u) => {
+                    outcome = Err(u);
+                    break;
+                }
+            };
+            let message = vec![
+                Part::Text(format!(
+                    "invariant of `{}` violated: `{}` is false for ",
+                    decl.name.name,
+                    self.src(module, inv.span)
+                )),
+                Part::Value(obj.clone(), ty),
+            ];
+            let site = self.site(module, inv.span);
+            self.check(cx, ok, message, site);
+        }
+        cx.module = saved_module;
+        cx.self_value = saved_self;
+        outcome
+    }
+
+    /// The record or variant a constructor names, its type and variant.
+    fn ctor(&mut self, cx: &Cx, ctor: &Expr, e: &Expr) -> R<(DefId, usize, usize)> {
+        let m = cx.module;
+        let span = match &ctor.kind {
+            ExprKind::Field { name, .. } => name.span,
+            _ => ctor.span,
+        };
+        let Some(def) = self.env.def_at(m, span).cloned() else {
+            return Err(self.unsupported(m, e.span, "an unknown constructor"));
+        };
+        let Ty::Obj(ty) = self.ty_of(cx, e)? else {
+            return Err(self.unsupported(m, e.span, "this constructor"));
+        };
+        let variant = match self.env.items.get(&def) {
+            Some(Item::Variant { index, .. }) => *index,
+            _ => 0,
+        };
+        Ok((def, ty, variant))
+    }
+
+    /// A copy of record `obj` with field `index` set to `v`.
+    fn replace_field(
+        &mut self,
+        cx: &mut Cx,
+        obj: Operand,
+        ty: usize,
+        index: usize,
+        v: Operand,
+    ) -> Operand {
+        let count = self.data(ty)[0].fields.len();
+        let mut fields = Vec::new();
+        for i in 0..count {
+            if i == index {
+                fields.push(v.clone());
+            } else {
+                let fty = self.field_ty(ty, 0, i);
+                fields.push(cx.set(
+                    fty,
+                    Rvalue::Field {
+                        obj: obj.clone(),
+                        ty,
+                        variant: 0,
+                        index: i,
+                    },
+                ));
+            }
+        }
+        cx.set(
+            Ty::Obj(ty),
+            Rvalue::New {
+                ty,
+                variant: 0,
+                fields,
+            },
+        )
     }
 
     // ------------------------------------------------------------ statements
@@ -672,19 +1070,14 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 let v = self.expr(cx, value)?;
                 let vt = self.ty_of(cx, value)?;
                 if let Some(t) = ty {
-                    self.refinement(cx, m, t, v, vt, &name.name, None)?;
+                    self.refinement(cx, m, t, v.clone(), vt, &name.name, None)?;
                 }
-                let l = cx.local(vt);
-                cx.emit(Stmt::Set(l, Rvalue::Use(v)));
+                let l = cx.hold(vt, v);
                 cx.names.insert((m, format!("local:{}", name.span.lo)), l);
             }
             StmtKind::Assign { target, value } => {
                 let v = self.expr(cx, value)?;
-                let ExprKind::Name(_) = target.kind else {
-                    return Err(self.unsupported(m, target.span, "assigning to a field"));
-                };
-                let l = self.place(cx, target.span)?;
-                cx.emit(Stmt::Set(l, Rvalue::Use(v)));
+                self.assign(cx, target, v)?;
             }
             StmtKind::Return(v) => {
                 let v = match v {
@@ -700,7 +1093,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 invariants,
                 body,
             } => {
-                self.invariants(cx, invariants, "on entry")?;
+                self.loop_invariants(cx, invariants, "on entry")?;
                 let (body, ()) = cx.nested(|cx| {
                     let c = self.expr(cx, cond)?;
                     cx.emit(Stmt::If {
@@ -711,7 +1104,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     self.block(cx, body).map(|_| ())
                 })?;
                 let (step, ()) =
-                    cx.nested(|cx| self.invariants(cx, invariants, "after an iteration"))?;
+                    cx.nested(|cx| self.loop_invariants(cx, invariants, "after an iteration"))?;
                 cx.emit(Stmt::Loop { body, step });
             }
             StmtKind::For {
@@ -719,7 +1112,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 iter,
                 invariants,
                 body,
-            } => self.for_range(cx, var.as_ref(), iter, invariants, body)?,
+            } => self.for_loop(cx, var.as_ref(), iter, invariants, body)?,
             StmtKind::Assert(e) => {
                 let ok = self.expr(cx, e)?;
                 let message = vec![Part::Text(format!(
@@ -737,9 +1130,38 @@ impl<'e, 'a> Lowering<'e, 'a> {
         Ok(())
     }
 
-    /// A `for` over `lo..hi`. In an invariant, the variable is the next
-    /// position (D086).
-    fn for_range(
+    /// Writes `v` into a place: a variable or a field of one. Changing a field
+    /// rebuilds the record and checks its invariants, as the interpreter does.
+    fn assign(&mut self, cx: &mut Cx, target: &'a Expr, v: Operand) -> R<()> {
+        let m = cx.module;
+        match &target.kind {
+            ExprKind::Name(_) => {
+                let l = self.place(cx, target.span)?;
+                cx.emit(Stmt::Set(l, Rvalue::Use(v)));
+                Ok(())
+            }
+            ExprKind::Field { base, name } => {
+                let current = self.expr(cx, base)?;
+                let bt = self.ty_of(cx, base)?;
+                let Ty::Obj(ty) = bt else {
+                    return Err(self.unsupported(m, target.span, "assigning here"));
+                };
+                let Some(index) = self.field_index(ty, &name.name) else {
+                    return Err(self.unsupported(m, name.span, "this field"));
+                };
+                let updated = self.replace_field(cx, current, ty, index, v);
+                if let Some(CheckedTy::Named(def, _)) = self.checked_of(cx, base) {
+                    self.invariants(cx, updated.clone(), bt, &def)?;
+                }
+                self.assign(cx, base, updated)
+            }
+            _ => Err(self.unsupported(m, target.span, "assigning here")),
+        }
+    }
+
+    /// A `for` over `lo..hi` (in an invariant, the variable is the next
+    /// position: D086) or over a list.
+    fn for_loop(
         &mut self,
         cx: &mut Cx,
         var: Option<&Ident>,
@@ -748,33 +1170,61 @@ impl<'e, 'a> Lowering<'e, 'a> {
         body: &'a Block,
     ) -> R<()> {
         let m = cx.module;
-        let ExprKind::Binary {
-            op: BinOp::Range,
-            lhs,
-            rhs,
-        } = &iter.kind
-        else {
-            return Err(self.unsupported(m, iter.span, "a `for` over anything but `lo..hi`"));
+        let range = match &iter.kind {
+            ExprKind::Binary {
+                op: BinOp::Range,
+                lhs,
+                rhs,
+            } => Some((lhs, rhs)),
+            _ => None,
         };
-        let lo = self.expr(cx, lhs)?;
-        let hi = self.expr(cx, rhs)?;
-        let i = cx.local(Ty::Int);
-        let end = cx.local(Ty::Int);
-        cx.emit(Stmt::Set(i, Rvalue::Use(lo)));
-        cx.emit(Stmt::Set(end, Rvalue::Use(hi)));
+        let site = self.site(m, iter.span);
+        let (start, end, list, item_ty) = match range {
+            Some((lhs, rhs)) => {
+                let lo = self.expr(cx, lhs)?;
+                let hi = self.expr(cx, rhs)?;
+                (lo, hi, None, Ty::Int)
+            }
+            None => {
+                let l = self.expr(cx, iter)?;
+                let lt = self.ty_of(cx, iter)?;
+                let Some(item) = self.list_item(lt) else {
+                    return Err(self.unsupported(m, iter.span, "a `for` over this"));
+                };
+                let list = cx.hold(lt, l);
+                let len = cx.set(
+                    Ty::Int,
+                    Rvalue::Runtime {
+                        op: RtOp::ListLen,
+                        args: vec![Operand::Local(list)],
+                    },
+                );
+                (Operand::Int(0), len, Some(list), item)
+            }
+        };
+        let i = cx.hold(Ty::Int, start);
+        let end = cx.hold(Ty::Int, end);
         let item = var.map(|v| {
-            let l = cx.local(Ty::Int);
+            let l = cx.local(item_ty);
             cx.names.insert((m, format!("local:{}", v.span.lo)), l);
             l
         });
         let bind = |cx: &mut Cx| {
             if let Some(l) = item {
-                cx.emit(Stmt::Set(l, Rvalue::Use(Operand::Local(i))));
+                let rv = match list {
+                    Some(list) => Rvalue::Runtime {
+                        op: RtOp::ListAt,
+                        args: vec![Operand::Local(list), Operand::Local(i)],
+                    },
+                    None => Rvalue::Use(Operand::Local(i)),
+                };
+                cx.emit(Stmt::Set(l, rv));
             }
         };
-        bind(cx);
-        self.invariants(cx, invariants, "on entry")?;
-        let site = self.site(m, iter.span);
+        if list.is_none() {
+            bind(cx);
+        }
+        self.loop_invariants(cx, invariants, "on entry")?;
         let (body, ()) = cx.nested(|cx| {
             let more = cx.set(
                 Ty::Bool,
@@ -805,14 +1255,16 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     site,
                 },
             ));
-            bind(cx);
-            self.invariants(cx, invariants, "after an iteration")
+            if list.is_none() {
+                bind(cx);
+            }
+            self.loop_invariants(cx, invariants, "after an iteration")
         })?;
         cx.emit(Stmt::Loop { body, step });
         Ok(())
     }
 
-    fn invariants(&mut self, cx: &mut Cx, invariants: &'a [Expr], when: &str) -> R<()> {
+    fn loop_invariants(&mut self, cx: &mut Cx, invariants: &'a [Expr], when: &str) -> R<()> {
         let m = cx.module;
         for inv in invariants {
             let ok = self.expr(cx, inv)?;
@@ -849,10 +1301,38 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 t.replace('_', "").parse().unwrap_or(f64::NAN),
             )),
             ExprKind::Lit(Lit::Bool(b)) => Ok(Operand::Bool(*b)),
-            ExprKind::Name(_) => self.name(cx, e.span),
+            ExprKind::Lit(Lit::Str(s)) => Ok(Operand::Str(s.clone())),
+            ExprKind::Interpolated(parts) => self.interpolated(cx, parts),
+            ExprKind::Name(_) => self.name(cx, e, e.span),
             ExprKind::Field { name, .. } if self.env.def_at(m, name.span).is_some() => {
-                self.name(cx, name.span)
+                self.name(cx, e, name.span)
             }
+            ExprKind::Field { base, name } => {
+                let b = self.expr(cx, base)?;
+                let Ty::Obj(ty) = self.ty_of(cx, base)? else {
+                    return Err(self.unsupported(m, name.span, "this field"));
+                };
+                let Some(index) = self.field_index(ty, &name.name) else {
+                    return Err(self.unsupported(m, name.span, "this field"));
+                };
+                let fty = self.field_ty(ty, 0, index);
+                Ok(cx.set(
+                    fty,
+                    Rvalue::Field {
+                        obj: b,
+                        ty,
+                        variant: 0,
+                        index,
+                    },
+                ))
+            }
+            ExprKind::SelfRef => match self.env.def_at(m, e.span) {
+                Some(d) if d.0.starts_with("local:") => self.place(cx, e.span).map(Operand::Local),
+                _ => cx
+                    .self_value
+                    .clone()
+                    .ok_or_else(|| self.unsupported(m, e.span, "`self` here")),
+            },
             ExprKind::Hole(name) => {
                 let hole = name.as_deref().map_or("?".to_string(), |n| format!("?{n}"));
                 let site = self.site(m, e.span);
@@ -912,21 +1392,206 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 Ok(Operand::Local(res))
             }
             ExprKind::Match { scrutinee, arms } => self.matching(cx, e, scrutinee, arms),
-            ExprKind::Lit(Lit::Str(_)) | ExprKind::Interpolated(_) => {
-                Err(self.unsupported(m, e.span, "strings"))
+            ExprKind::List(items) => {
+                let lt = self.ty_of(cx, e)?;
+                let Ty::Obj(t) = lt else {
+                    return Err(self.unsupported(m, e.span, "this list"));
+                };
+                let mut list = cx.set(
+                    lt,
+                    Rvalue::Runtime {
+                        op: RtOp::ListNew(t),
+                        args: Vec::new(),
+                    },
+                );
+                for item in items {
+                    let v = self.expr(cx, item)?;
+                    list = cx.set(
+                        lt,
+                        Rvalue::Runtime {
+                            op: RtOp::ListPush,
+                            args: vec![list, v],
+                        },
+                    );
+                }
+                Ok(list)
             }
-            ExprKind::List(_) => Err(self.unsupported(m, e.span, "lists")),
-            ExprKind::Record { .. } | ExprKind::With { .. } | ExprKind::Field { .. } => {
-                Err(self.unsupported(m, e.span, "records"))
+            ExprKind::Record { ctor, fields } => self.record(cx, e, ctor, fields),
+            ExprKind::With { base, fields } => {
+                let mut v = self.expr(cx, base)?;
+                let bt = self.ty_of(cx, e)?;
+                let Ty::Obj(ty) = bt else {
+                    return Err(self.unsupported(m, e.span, "`with` here"));
+                };
+                for fi in fields {
+                    let x = self.expr(cx, &fi.value)?;
+                    let Some(index) = self.field_index(ty, &fi.name.name) else {
+                        return Err(self.unsupported(m, fi.name.span, "this field"));
+                    };
+                    v = self.replace_field(cx, v, ty, index, x);
+                }
+                if let Some(CheckedTy::Named(def, _)) = self.checked_of(cx, e) {
+                    self.field_refinements(cx, v.clone(), ty, &def)?;
+                    self.invariants(cx, v.clone(), bt, &def)?;
+                }
+                Ok(v)
             }
-            ExprKind::Try(_) => Err(self.unsupported(m, e.span, "the `?` operator")),
+            ExprKind::Try(inner) => self.try_expr(cx, e, inner),
             ExprKind::Lambda { .. } => Err(self.unsupported(m, e.span, "lambdas")),
-            ExprKind::SelfRef => Err(self.unsupported(m, e.span, "methods")),
             ExprKind::Error => Err(self.unsupported(m, e.span, "a broken expression")),
         }
     }
 
-    fn name(&mut self, cx: &mut Cx, span: Span) -> R<Operand> {
+    fn interpolated(&mut self, cx: &mut Cx, parts: &'a [StrPart]) -> R<Operand> {
+        let mut out = Operand::Str(String::new());
+        for part in parts {
+            let piece = match part {
+                StrPart::Text(t) => Operand::Str(t.clone()),
+                StrPart::Expr(x) => {
+                    let v = self.expr(cx, x)?;
+                    let t = self.ty_of(cx, x)?;
+                    self.display(cx, v, t)
+                }
+            };
+            let site = self.site(cx.module, Span::new(0, 0));
+            out = cx.set(
+                Ty::Str,
+                Rvalue::Binary {
+                    op: Op::Add,
+                    ty: Ty::Str,
+                    lhs: out,
+                    rhs: piece,
+                    site,
+                },
+            );
+        }
+        Ok(out)
+    }
+
+    /// A value as a string, as the interpreter prints it.
+    fn display(&mut self, cx: &mut Cx, v: Operand, t: Ty) -> Operand {
+        match t {
+            Ty::Str => v,
+            Ty::Unit => Operand::Str("Unit".to_string()),
+            _ => cx.set(
+                Ty::Str,
+                Rvalue::Runtime {
+                    op: RtOp::Display(t),
+                    args: vec![v],
+                },
+            ),
+        }
+    }
+
+    fn record(
+        &mut self,
+        cx: &mut Cx,
+        e: &'a Expr,
+        ctor: &'a Expr,
+        fields: &'a [FieldInit],
+    ) -> R<Operand> {
+        let m = cx.module;
+        let (def, ty, variant) = self.ctor(cx, ctor, e)?;
+        let order: Vec<String> = self.data(ty)[variant]
+            .fields
+            .iter()
+            .map(|(n, _)| n.clone())
+            .collect();
+        let mut values = Vec::new();
+        for name in &order {
+            let Some(fi) = fields.iter().find(|fi| fi.name.name == *name) else {
+                return Err(self.unsupported(m, e.span, "a record with a missing field"));
+            };
+            values.push(self.expr(cx, &fi.value)?);
+        }
+        let v = cx.set(
+            Ty::Obj(ty),
+            Rvalue::New {
+                ty,
+                variant,
+                fields: values,
+            },
+        );
+        self.field_refinements(cx, v.clone(), ty, &def)?;
+        self.invariants(cx, v.clone(), Ty::Obj(ty), &def)?;
+        Ok(v)
+    }
+
+    fn try_expr(&mut self, cx: &mut Cx, e: &'a Expr, inner: &'a Expr) -> R<Operand> {
+        let m = cx.module;
+        let v = self.expr(cx, inner)?;
+        let Ty::Obj(ty) = self.ty_of(cx, inner)? else {
+            return Err(self.unsupported(m, e.span, "`?` here"));
+        };
+        let Ty::Obj(ret) = cx.ret else {
+            return Err(self.unsupported(m, e.span, "`?` in this function"));
+        };
+        let failed = self.data(ty)[1].clone();
+        let Some(ret_variant) = self.variant_index(ret, &failed.name) else {
+            return Err(self.unsupported(m, e.span, "`?` in this function"));
+        };
+        let out_ty = self.ty_of(cx, e)?;
+        let res = cx.local(out_ty);
+        let site = self.site(m, e.span);
+        let tag = cx.set(Ty::Int, Rvalue::Tag(v.clone()));
+        let ok = cx.set(
+            Ty::Bool,
+            Rvalue::Binary {
+                op: Op::Eq,
+                ty: Ty::Int,
+                lhs: tag,
+                rhs: Operand::Int(0),
+                site,
+            },
+        );
+        let has_payload = !self.data(ty)[0].fields.is_empty();
+        let (then, ()) = cx.nested(|cx| {
+            if out_ty != Ty::Unit && has_payload {
+                cx.emit(Stmt::Set(
+                    res,
+                    Rvalue::Field {
+                        obj: v.clone(),
+                        ty,
+                        variant: 0,
+                        index: 0,
+                    },
+                ));
+            }
+            Ok(())
+        })?;
+        let (els, ()) = cx.nested(|cx| {
+            let mut fields = Vec::new();
+            if let Some((_, fty)) = failed.fields.first() {
+                fields.push(cx.set(
+                    *fty,
+                    Rvalue::Field {
+                        obj: v.clone(),
+                        ty,
+                        variant: 1,
+                        index: 0,
+                    },
+                ));
+            }
+            let back = cx.set(
+                Ty::Obj(ret),
+                Rvalue::New {
+                    ty: ret,
+                    variant: ret_variant,
+                    fields,
+                },
+            );
+            cx.emit(Stmt::Return(back));
+            Ok(())
+        })?;
+        cx.emit(Stmt::If {
+            cond: ok,
+            then,
+            els,
+        });
+        Ok(Operand::Local(res))
+    }
+
+    fn name(&mut self, cx: &mut Cx, e: &'a Expr, span: Span) -> R<Operand> {
         let m = cx.module;
         let Some(def) = self.env.def_at(m, span).cloned() else {
             return Err(self.unsupported(m, span, "an unresolved name"));
@@ -947,10 +1612,23 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 cx.module = saved;
                 v
             }
-            Some(Item::Variant { enum_id, .. }) if enum_id.0 == "std.prelude::Unit" => {
-                Ok(Operand::Unit)
+            Some(Item::Variant { enum_id, index, .. }) => {
+                if enum_id.0 == checked::UNIT {
+                    return Ok(Operand::Unit);
+                }
+                let index = *index;
+                let Ty::Obj(ty) = self.ty_of(cx, e)? else {
+                    return Err(self.unsupported(m, span, "this variant"));
+                };
+                Ok(cx.set(
+                    Ty::Obj(ty),
+                    Rvalue::New {
+                        ty,
+                        variant: index,
+                        fields: Vec::new(),
+                    },
+                ))
             }
-            Some(Item::Variant { .. }) => Err(self.unsupported(m, span, "enums")),
             Some(Item::Fn { .. }) => Err(self.unsupported(m, span, "a function used as a value")),
             _ => Err(self.unsupported(m, span, "this name")),
         }
@@ -984,36 +1662,34 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let a = self.expr(cx, lhs)?;
         let b = self.expr(cx, rhs)?;
         let ty = self.ty_of(cx, lhs)?;
-        let op = match op {
-            BinOp::Add => Op::Add,
-            BinOp::Sub => Op::Sub,
-            BinOp::Mul => Op::Mul,
-            BinOp::Div => Op::Div,
-            BinOp::Rem => Op::Rem,
-            other => self.comparison(m, other, span)?,
-        };
-        let valid = match ty {
-            Ty::Int | Ty::Float => true,
-            Ty::Bool | Ty::Unit => matches!(op, Op::Eq | Op::Ne),
-        };
-        if !valid {
-            return Err(self.unsupported(m, span, "this operator on these operands"));
-        }
-        if ty == Ty::Unit {
-            return Ok(Operand::Bool(op == Op::Eq));
-        }
-        let result = if op.is_comparison() { Ty::Bool } else { ty };
         let site = self.site(m, span);
-        Ok(cx.set(
-            result,
-            Rvalue::Binary {
-                op,
-                ty,
-                lhs: a,
-                rhs: b,
-                site,
-            },
-        ))
+        let arith = match op {
+            BinOp::Add => Some(Op::Add),
+            BinOp::Sub => Some(Op::Sub),
+            BinOp::Mul => Some(Op::Mul),
+            BinOp::Div => Some(Op::Div),
+            BinOp::Rem => Some(Op::Rem),
+            _ => None,
+        };
+        match arith {
+            Some(op) if matches!(ty, Ty::Int | Ty::Float) || (ty == Ty::Str && op == Op::Add) => {
+                Ok(cx.set(
+                    ty,
+                    Rvalue::Binary {
+                        op,
+                        ty,
+                        lhs: a,
+                        rhs: b,
+                        site,
+                    },
+                ))
+            }
+            Some(_) => Err(self.unsupported(m, span, "this operator on these operands")),
+            None => {
+                let op = self.comparison(m, op, span)?;
+                self.compare(cx, op, ty, a, b, site)
+            }
+        }
     }
 
     fn matching(
@@ -1028,24 +1704,14 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let vt = self.ty_of(cx, scrutinee)?;
         let ty = self.ty_of(cx, e).unwrap_or(Ty::Unit);
         let res = cx.local(ty);
-        let matched = cx.local(Ty::Bool);
-        cx.emit(Stmt::Set(matched, Rvalue::Use(Operand::Bool(false))));
+        let matched = cx.hold(Ty::Bool, Operand::Bool(false));
         for arm in arms {
             let (stmts, ()) = cx.nested(|cx| {
-                let cond = self.pattern(cx, &arm.pattern, v, vt)?;
-                let (mut inner, ()) = cx.nested(|cx| {
-                    if let PatternKind::Binding(_) = arm.pattern.kind {
-                        let l = cx.local(vt);
-                        cx.emit(Stmt::Set(l, Rvalue::Use(v)));
-                        cx.names
-                            .insert((m, format!("local:{}", arm.pattern.span.lo)), l);
-                    }
-                    Ok(())
-                })?;
+                let cond = self.pattern(cx, &arm.pattern, v.clone(), vt)?;
                 let (mut taken, value) = cx.nested(|cx| self.block(cx, &arm.body))?;
                 taken.push(Stmt::Set(res, Rvalue::Use(value)));
                 taken.push(Stmt::Set(matched, Rvalue::Use(Operand::Bool(true))));
-                match &arm.guard {
+                let inner = match &arm.guard {
                     Some(g) => {
                         let (mut guard, ok) = cx.nested(|cx| self.expr(cx, g))?;
                         guard.push(Stmt::If {
@@ -1053,10 +1719,10 @@ impl<'e, 'a> Lowering<'e, 'a> {
                             then: taken,
                             els: Vec::new(),
                         });
-                        inner.extend(guard);
+                        guard
                     }
-                    None => inner.extend(taken),
-                }
+                    None => taken,
+                };
                 cx.emit(Stmt::If {
                     cond,
                     then: inner,
@@ -1080,10 +1746,16 @@ impl<'e, 'a> Lowering<'e, 'a> {
         Ok(Operand::Local(res))
     }
 
+    /// Whether `v` matches `p`, binding its names along the way.
     fn pattern(&mut self, cx: &mut Cx, p: &'a Pattern, v: Operand, vt: Ty) -> R<Operand> {
         let m = cx.module;
         let literal = match &p.kind {
-            PatternKind::Wildcard | PatternKind::Binding(_) => return Ok(Operand::Bool(true)),
+            PatternKind::Wildcard => return Ok(Operand::Bool(true)),
+            PatternKind::Binding(_) => {
+                let l = cx.hold(vt, v);
+                cx.names.insert((m, format!("local:{}", p.span.lo)), l);
+                return Ok(Operand::Bool(true));
+            }
             PatternKind::Lit { negative, lit } => match lit {
                 Lit::Int(t) => {
                     let n = crate::interp::parse_int(t)
@@ -1101,22 +1773,116 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     Operand::Float(if *negative { -x } else { x })
                 }
                 Lit::Bool(b) => Operand::Bool(*b),
-                Lit::Str(_) => return Err(self.unsupported(m, p.span, "strings")),
+                Lit::Str(s) => Operand::Str(s.clone()),
             },
-            PatternKind::Ctor { .. } => return Err(self.unsupported(m, p.span, "enums")),
+            PatternKind::Ctor { path, payload } => {
+                return self.ctor_pattern(cx, p, path, payload, v, vt);
+            }
             PatternKind::Error => return Err(self.unsupported(m, p.span, "a broken pattern")),
         };
         let site = self.site(m, p.span);
-        Ok(cx.set(
-            Ty::Bool,
-            Rvalue::Binary {
-                op: Op::Eq,
-                ty: vt,
-                lhs: v,
-                rhs: literal,
-                site,
-            },
-        ))
+        self.compare(cx, Op::Eq, vt, v, literal, site)
+    }
+
+    fn ctor_pattern(
+        &mut self,
+        cx: &mut Cx,
+        p: &'a Pattern,
+        path: &'a [Ident],
+        payload: &'a CtorPayload,
+        v: Operand,
+        vt: Ty,
+    ) -> R<Operand> {
+        let m = cx.module;
+        let Some(def) = path
+            .last()
+            .and_then(|i| self.env.def_at(m, i.span))
+            .cloned()
+        else {
+            return Err(self.unsupported(m, p.span, "this pattern"));
+        };
+        let Ty::Obj(ty) = vt else {
+            // The only constructor of `Unit`.
+            return Ok(Operand::Bool(true));
+        };
+        let variant = match self.env.items.get(&def) {
+            Some(Item::Variant { index, .. }) => *index,
+            _ => 0,
+        };
+        let res = cx.hold(Ty::Bool, Operand::Bool(false));
+        let site = self.site(m, p.span);
+        let same = if matches!(self.types[ty], ObjType::Data { record: true, .. }) {
+            Operand::Bool(true)
+        } else {
+            let tag = cx.set(Ty::Int, Rvalue::Tag(v.clone()));
+            cx.set(
+                Ty::Bool,
+                Rvalue::Binary {
+                    op: Op::Eq,
+                    ty: Ty::Int,
+                    lhs: tag,
+                    rhs: Operand::Int(variant as i64),
+                    site,
+                },
+            )
+        };
+        let subs: Vec<(usize, &'a Pattern)> = match payload {
+            CtorPayload::None => Vec::new(),
+            CtorPayload::Positional(inner) => vec![(0, &**inner)],
+            CtorPayload::Fields { fields, .. } => {
+                let mut out = Vec::new();
+                for fp in fields {
+                    let Some(i) = self.data(ty)[variant]
+                        .fields
+                        .iter()
+                        .position(|(n, _)| *n == fp.name.name)
+                    else {
+                        return Err(self.unsupported(m, fp.name.span, "this field"));
+                    };
+                    out.push((i, &fp.pattern));
+                }
+                out
+            }
+        };
+        let (then, ()) = cx.nested(|cx| {
+            // Each sub-pattern is tried only while the ones before it match.
+            let mut tests = Vec::new();
+            for (i, sub) in subs {
+                let fty = self.field_ty(ty, variant, i);
+                let (stmts, ok) = cx.nested(|cx| {
+                    let f = cx.set(
+                        fty,
+                        Rvalue::Field {
+                            obj: v.clone(),
+                            ty,
+                            variant,
+                            index: i,
+                        },
+                    );
+                    self.pattern(cx, sub, f, fty)
+                })?;
+                tests.push((stmts, ok));
+            }
+            let mut tail = vec![Stmt::Set(res, Rvalue::Use(Operand::Bool(true)))];
+            for (mut stmts, ok) in tests.into_iter().rev() {
+                stmts.push(Stmt::If {
+                    cond: ok,
+                    then: tail,
+                    els: Vec::new(),
+                });
+                tail = stmts;
+            }
+            for s in tail {
+                cx.emit(s);
+            }
+            Ok(())
+        })?;
+        cx.emit(Stmt::If {
+            cond: same,
+            then,
+            els: Vec::new(),
+        });
+        Ok(Operand::Local(res))
     }
 
     // ------------------------------------------------------------ calls
@@ -1128,32 +1894,242 @@ impl<'e, 'a> Lowering<'e, 'a> {
             ExprKind::Field { name, .. } => Some(name.span),
             _ => None,
         };
-        let Some(def) = target.and_then(|s| self.env.def_at(m, s)).cloned() else {
-            return Err(self.unsupported(m, callee.span, "a method call"));
-        };
-        if def.0 == "builtin::old" {
-            if let Some(l) = cx.olds.get(&(m, e.span)) {
-                return Ok(Operand::Local(*l));
+        if let Some(def) = target.and_then(|s| self.env.def_at(m, s)).cloned() {
+            if def.0 == "builtin::old" {
+                if let Some(l) = cx.olds.get(&(m, e.span)) {
+                    return Ok(Operand::Local(*l));
+                }
+                return match args {
+                    [arg] => self.expr(cx, &arg.value),
+                    _ => Err(self.unsupported(m, e.span, "`old` without one argument")),
+                };
             }
-            return match args {
-                [arg] => self.expr(cx, &arg.value),
-                _ => Err(self.unsupported(m, e.span, "`old` without one argument")),
-            };
+            match self.env.items.get(&def) {
+                Some(Item::Fn { .. }) => {
+                    let ret = self.ty_of(cx, e)?;
+                    let values = self.args(cx, args)?;
+                    return self.call_fn(cx, &def, values, e.span, ret);
+                }
+                Some(Item::Variant { index, .. }) => {
+                    let index = *index;
+                    let Ty::Obj(ty) = self.ty_of(cx, e)? else {
+                        return Err(self.unsupported(m, e.span, "this variant"));
+                    };
+                    let mut fields = Vec::new();
+                    for a in args.iter().take(1) {
+                        fields.push(self.expr(cx, &a.value)?);
+                    }
+                    return Ok(cx.set(
+                        Ty::Obj(ty),
+                        Rvalue::New {
+                            ty,
+                            variant: index,
+                            fields,
+                        },
+                    ));
+                }
+                _ => {}
+            }
         }
-        if !matches!(self.env.items.get(&def), Some(Item::Fn { .. })) {
-            return Err(self.unsupported(
-                m,
-                callee.span,
-                "a call of something other than a function",
-            ));
+        let ExprKind::Field { base, name } = &callee.kind else {
+            return Err(self.unsupported(m, callee.span, "calling a function value"));
+        };
+        let base_def = self.env.def_at(m, base.span).cloned();
+        let static_type = base_def.as_ref().filter(|d| {
+            matches!(
+                self.env.items.get(d),
+                Some(Item::Extern { .. } | Item::Record { .. } | Item::Enum { .. })
+            )
+        });
+        if let Some(owner) = static_type {
+            if owner.0 == checked::LIST && matches!(name.name.as_str(), "empty" | "with_capacity") {
+                let lt = self.ty_of(cx, e)?;
+                let Ty::Obj(t) = lt else {
+                    return Err(self.unsupported(m, e.span, "this list"));
+                };
+                // The capacity is only a hint, but it is still evaluated.
+                self.args(cx, args)?;
+                return Ok(cx.set(
+                    lt,
+                    Rvalue::Runtime {
+                        op: RtOp::ListNew(t),
+                        args: Vec::new(),
+                    },
+                ));
+            }
+            return Err(self.unsupported(m, name.span, "this static method"));
         }
-        let ret = self.ty_of(cx, e)?;
+        self.method_call(cx, e, base, name, args)
+    }
+
+    fn args(&mut self, cx: &mut Cx, args: &'a [Arg]) -> R<Vec<(Option<String>, Operand, Ty)>> {
         let mut values = Vec::new();
         for a in args {
             let v = self.expr(cx, &a.value)?;
-            values.push((a.label.as_ref().map(|l| l.name.clone()), v));
+            let t = self.ty_of(cx, &a.value)?;
+            values.push((a.label.as_ref().map(|l| l.name.clone()), v, t));
         }
-        self.call_fn(cx, &def, values, e.span, ret)
+        Ok(values)
+    }
+
+    /// The method `name` declared for the type `owner`.
+    fn find_method(&self, owner: &DefId, name: &str) -> Option<MethodDecl<'a>> {
+        for imp in &self.env.impls {
+            if imp.target.as_ref() != Some(owner) {
+                continue;
+            }
+            for meth in &imp.decl.methods {
+                if meth.decl.sig.name.name == name {
+                    return Some(MethodDecl {
+                        module: imp.module,
+                        sig: &meth.decl.sig,
+                        body: (!meth.external).then_some(&meth.decl.body),
+                        generics: self.env.generic_ids(imp.module, &imp.decl.generics),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    fn method_call(
+        &mut self,
+        cx: &mut Cx,
+        e: &'a Expr,
+        base: &'a Expr,
+        name: &'a Ident,
+        args: &'a [Arg],
+    ) -> R<Operand> {
+        let m = cx.module;
+        let recv = self.expr(cx, base)?;
+        let recv_ty = self.ty_of(cx, base)?;
+        let checked_recv = self.checked_of(cx, base);
+        let owner = match &checked_recv {
+            Some(CheckedTy::Named(d, _)) => d.clone(),
+            _ => return Err(self.unsupported(m, name.span, "a method on this value")),
+        };
+        let Some(method) = self.find_method(&owner, &name.name) else {
+            return Err(self.unsupported(m, name.span, "this method"));
+        };
+        let ret = self.ty_of(cx, e)?;
+        let values = self.args(cx, args)?;
+        // A generic impl's parameters, for the method's contract.
+        let mut subst = HashMap::new();
+        if let Some(CheckedTy::Named(_, targs)) = &checked_recv {
+            for (id, t) in method.generics.iter().zip(targs) {
+                subst.insert(id.clone(), t.clone());
+            }
+        }
+        let recv_local = cx.hold(recv_ty, recv);
+        let bound = self.checks(
+            cx,
+            method.module,
+            method.sig,
+            Some(recv_local),
+            values,
+            e.span,
+            subst,
+        )?;
+        let mut all = vec![Operand::Local(recv_local)];
+        all.extend(bound.into_iter().map(Operand::Local));
+        if let Some(body) = method.body {
+            if !method.generics.is_empty() {
+                return Err(self.unsupported(m, name.span, "a method of a generic type"));
+            }
+            let key = format!("{}#{}", owner.0, name.name);
+            let func = self.lower_fn(key, method.module, method.sig, body, Some(recv_ty));
+            cx.callees.insert(func);
+            let site = self.site(m, e.span);
+            return Ok(cx.set(
+                ret,
+                Rvalue::Call {
+                    func,
+                    args: all,
+                    site,
+                },
+            ));
+        }
+        self.builtin(cx, e, &owner, &name.name, all, recv_ty, ret)
+    }
+
+    /// The standard library's `extern` methods, once their checks have run.
+    #[allow(clippy::too_many_arguments)]
+    fn builtin(
+        &mut self,
+        cx: &mut Cx,
+        e: &'a Expr,
+        owner: &DefId,
+        name: &str,
+        args: Vec<Operand>,
+        recv_ty: Ty,
+        ret: Ty,
+    ) -> R<Operand> {
+        let m = cx.module;
+        let rt = |op: RtOp, args: Vec<Operand>| Rvalue::Runtime { op, args };
+        let recv = args[0].clone();
+        let obj = |t: Ty| match t {
+            Ty::Obj(n) => n,
+            _ => usize::MAX,
+        };
+        let rv = match (owner.0.as_str(), name) {
+            (checked::STRING, "len") => rt(RtOp::StrLen, args),
+            (checked::INT, "to_string") => rt(RtOp::Display(Ty::Int), args),
+            (checked::LIST, "len") => rt(RtOp::ListLen, args),
+            (checked::LIST, "at") => rt(RtOp::ListAt, args),
+            (checked::LIST, "push") => rt(RtOp::ListPush, args),
+            (checked::OPTION | checked::RESULT, "is_some" | "is_ok" | "is_none" | "is_err") => {
+                let tag = cx.set(Ty::Int, Rvalue::Tag(recv));
+                let site = self.site(m, e.span);
+                let want = i64::from(matches!(name, "is_none" | "is_err"));
+                Rvalue::Binary {
+                    op: Op::Eq,
+                    ty: Ty::Int,
+                    lhs: tag,
+                    rhs: Operand::Int(want),
+                    site,
+                }
+            }
+            (checked::OPTION | checked::RESULT, "unwrap") => {
+                let ty = obj(recv_ty);
+                let tag = cx.set(Ty::Int, Rvalue::Tag(recv.clone()));
+                let site = self.site(m, e.span);
+                let ok = cx.set(
+                    Ty::Bool,
+                    Rvalue::Binary {
+                        op: Op::Eq,
+                        ty: Ty::Int,
+                        lhs: tag,
+                        rhs: Operand::Int(0),
+                        site: site.clone(),
+                    },
+                );
+                let message = vec![text("`unwrap` on "), Part::Value(recv.clone(), recv_ty)];
+                self.check(cx, ok, message, site);
+                if ret == Ty::Unit {
+                    return Ok(Operand::Unit);
+                }
+                Rvalue::Field {
+                    obj: recv,
+                    ty,
+                    variant: 0,
+                    index: 0,
+                }
+            }
+            (CONSOLE, "print") => rt(RtOp::ConsolePrint, args),
+            (CONSOLE, "write") => rt(RtOp::ConsoleWrite, args),
+            (CONSOLE, "error") => rt(RtOp::ConsoleError, args),
+            (CONSOLE, "read_line") => rt(RtOp::ConsoleReadLine(obj(ret)), Vec::new()),
+            (ENV, "args") => rt(RtOp::EnvArgs(obj(ret)), Vec::new()),
+            (ENV, "get") => rt(RtOp::EnvGet(obj(ret)), args),
+            (ENV, "only") => rt(RtOp::EnvOnly, args),
+            (CLOCK, "now") => rt(RtOp::ClockNow, Vec::new()),
+            (RANDOM, "int") => rt(RtOp::RandomInt, args),
+            _ => {
+                let what = format!("the built-in method `{}.{name}`", short(&owner.0));
+                return Err(self.unsupported(m, e.span, &what));
+            }
+        };
+        Ok(cx.set(ret, rv))
     }
 
     /// Calls `def` with evaluated arguments: checks the parameters'
@@ -1162,7 +2138,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         &mut self,
         cx: &mut Cx,
         def: &DefId,
-        values: Vec<(Option<String>, Operand)>,
+        values: Vec<(Option<String>, Operand, Ty)>,
         span: Span,
         ret: Ty,
     ) -> R<Operand> {
@@ -1173,6 +2149,28 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let (cm, sig) = (*cm, *sig);
         let func = self.function(def, Some((m, span)))?;
         cx.callees.insert(func);
+        let bound = self.checks(cx, cm, sig, None, values, span, HashMap::new())?;
+        let site = self.site(m, span);
+        let args = bound.into_iter().map(Operand::Local).collect();
+        Ok(cx.set(ret, Rvalue::Call { func, args, site }))
+    }
+
+    /// Binds a call's arguments to the callee's parameters, then checks the
+    /// parameters' refinements and the preconditions unless they were
+    /// proved, as the interpreter does before a call. Returns the argument
+    /// locals in parameter order.
+    #[allow(clippy::too_many_arguments)]
+    fn checks(
+        &mut self,
+        cx: &mut Cx,
+        cm: usize,
+        sig: &'a FnSig,
+        recv: Option<Local>,
+        values: Vec<(Option<String>, Operand, Ty)>,
+        span: Span,
+        subst: HashMap<String, CheckedTy>,
+    ) -> R<Vec<Local>> {
+        let m = cx.module;
         let named: Vec<(&'a Ident, &'a Type)> = sig
             .params
             .iter()
@@ -1184,9 +2182,17 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let checked = !self.proved(m, span);
         let mut bound: Vec<Option<Local>> = vec![None; named.len()];
         let mut saved = Vec::new();
+        let saved_subst = std::mem::replace(&mut cx.subst, subst);
+        if let Some(r) = recv
+            && let Some(Param::SelfParam(s) | Param::VarSelf(s)) =
+                sig.params.iter().find(|p| p.is_self())
+        {
+            let key = (cm, format!("local:{}", s.lo));
+            saved.push((key.clone(), cx.names.insert(key, r)));
+        }
         let mut positional = 0..named.len();
         let mut outcome = Ok(());
-        for (label, v) in values {
+        for (label, v, ty) in values {
             let slot = match &label {
                 Some(l) => named.iter().position(|(n, _)| n.name == *l),
                 None => positional.next(),
@@ -1196,23 +2202,15 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 break;
             };
             let (pname, pty) = named[slot];
-            let ty = match self.declared(cm, pty) {
-                Ok(t) => t,
-                Err(u) => {
-                    outcome = Err(u);
-                    break;
-                }
-            };
-            let l = cx.local(ty);
-            cx.emit(Stmt::Set(l, Rvalue::Use(v)));
+            let l = cx.hold(ty, v);
             bound[slot] = Some(l);
             let key = (cm, format!("local:{}", pname.span.lo));
             saved.push((key.clone(), cx.names.insert(key, l)));
             if checked {
                 let what = format!("`{}`", pname.name);
-                if let Err(u) =
-                    self.refinement(cx, cm, pty, Operand::Local(l), ty, &what, Some((m, span)))
-                {
+                let subject = Operand::Local(l);
+                let r = self.refinement(cx, cm, pty, subject, ty, &what, Some((m, span)));
+                if let Err(u) = r {
                     outcome = Err(u);
                     break;
                 }
@@ -1227,14 +2225,12 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 None => cx.names.remove(&key),
             };
         }
+        cx.subst = saved_subst;
         outcome?;
-        let args = bound
+        bound
             .into_iter()
-            .map(|l| l.map(Operand::Local))
             .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| self.unsupported(m, span, "a call with a missing argument"))?;
-        let site = self.site(m, span);
-        Ok(cx.set(ret, Rvalue::Call { func, args, site }))
+            .ok_or_else(|| self.unsupported(m, span, "a call with a missing argument"))
     }
 
     fn requires(&mut self, cx: &mut Cx, cm: usize, sig: &'a FnSig, m: usize, span: Span) -> R<()> {
@@ -1252,10 +2248,6 @@ impl<'e, 'a> Lowering<'e, 'a> {
         }
         Ok(())
     }
-}
-
-fn short(id: &str) -> &str {
-    id.rsplit("::").next().unwrap_or(id)
 }
 
 /// Rewrites call targets after unused functions are dropped.

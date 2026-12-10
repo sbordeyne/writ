@@ -1,0 +1,196 @@
+record Account
+    intent "A bank account with a non-negative balance."
+    owner: String
+    balance: Int where >= 0
+    invariant self.owner.len() > 0
+end Account
+
+enum Shape
+    intent "A shape on a plane."
+    Circle(Int)
+    Rect { width: Int, height: Int }
+    Empty
+end Shape
+
+impl Account
+    pub fn describe(self) -> String
+        intent "The owner and balance, for messages."
+    do
+        f"{self.owner}: {self.balance}"
+    end describe
+
+    pub fn deposit(self, amount: Int where > 0) -> Account
+        ensures result.balance == self.balance + amount
+        intent "The account with more money in it."
+    do
+        self with { balance: self.balance + amount }
+    end deposit
+end impl
+
+pub fn area(shape: Shape) -> Int where >= 0
+    intent "The area of a shape, with pi as 3."
+do
+    match shape
+    case Shape.Circle(r) then
+        3 * r * r
+    case Shape.Rect { width: w, height: h } if w >= 0 and h >= 0 then
+        w * h
+    case Shape.Rect { .. } then
+        0 - 1
+    case Shape.Empty then
+        0
+    end match
+end area
+
+pub fn parse_digit(text: String) -> Result<Int, String>
+    intent "The value of a one-character digit."
+do
+    match text
+    case "0" then
+        Ok(0)
+    case "1" then
+        Ok(1)
+    case "2" then
+        Ok(2)
+    case _ then
+        Err(f"not a digit: {text}")
+    end match
+end parse_digit
+
+pub fn sum_digits(a: String, b: String) -> Result<Int, String>
+    intent "The sum of two digits, or why one is not one."
+do
+    let x = parse_digit(a)?
+    let y = parse_digit(b)?
+    Ok(x + y)
+end sum_digits
+
+pub fn first_even(items: List<Int>) -> Option<Int>
+    intent "The first even item, if any."
+do
+    for x in items do
+        if x % 2 == 0 then
+            return Some(x)
+        end if
+    end for
+    None
+end first_even
+
+pub fn names(accounts: List<Account>) -> String
+    intent "The owners, separated by commas."
+do
+    var out = ""
+    for i in 0..accounts.len() do
+        if i > 0 then
+            out = out + ", "
+        end if
+        out = out + accounts.at(i).owner
+    end for
+    out
+end names
+
+pub fn squares(n: Int where >= 0) -> List<Int>
+    ensures result.len() == n
+    intent "The squares below n."
+do
+    var out = List.with_capacity(n)
+    for i in 0..n
+        invariant out.len() == i
+    do
+        out = out.push(i * i)
+    end for
+    out
+end squares
+
+pub fn reset(account: Account) -> Account
+    ensures result.balance == account.balance
+    intent "Claims to keep the balance, but empties it."
+do
+    account with { balance: 0 }
+end reset
+
+pub fn rename(account: Account, owner: String) -> Account
+    intent "The same account under another name."
+do
+    var a = account
+    a.owner = owner
+    a
+end rename
+
+test "strings" do
+    let s = "héllo"
+    assert s.len() == 5
+    assert s + " world" == "héllo world"
+    assert "abc" < "abd"
+    assert f"{1 + 2} and {2.5} and {true}" == "3 and 2.5 and true"
+    assert 42.to_string() == "42"
+end test
+
+test "records" do
+    let a = Account { owner: "ada", balance: 10 }
+    let b = a.deposit(5)
+    assert b.balance == 15
+    assert a.balance == 10
+    assert b == Account { owner: "ada", balance: 15 }
+    assert b != a
+    assert b.describe() == "ada: 15"
+    assert rename(account: b, owner: "bob").owner == "bob"
+    assert names([a, b, rename(account: a, owner: "cy")]) == "ada, ada, cy"
+end test
+
+test "enums" do
+    assert area(Shape.Circle(2)) == 12
+    assert area(Shape.Rect { width: 3, height: 4 }) == 12
+    assert area(Shape.Empty) == 0
+    assert Shape.Circle(1) == Shape.Circle(1)
+    assert Shape.Circle(1) != Shape.Empty
+end test
+
+test "options and results" do
+    assert sum_digits(a: "1", b: "2") == Ok(3)
+    assert sum_digits(a: "1", b: "x") == Err("not a digit: x")
+    assert first_even([1, 3, 4, 6]) == Some(4)
+    assert first_even([1, 3]).is_none()
+    assert first_even([8]).unwrap() == 8
+    assert squares(4) == [0, 1, 4, 9]
+end test
+
+test "a field refinement" do
+    let a = Account { owner: "ada", balance: 0 - 1 }
+    assert a.balance == 0
+end test
+
+test "an invariant" do
+    let a = Account { owner: "", balance: 1 }
+    assert a.balance == 1
+end test
+
+test "an invariant after assignment" do
+    let a = rename(account: Account { owner: "ada", balance: 1 }, owner: "")
+    assert a.balance == 1
+end test
+
+test "a precondition of a method" do
+    let a = Account { owner: "ada", balance: 1 }
+    assert a.deposit(0).balance == 1
+end test
+
+test "a postcondition printing a record" do
+    assert reset(Account { owner: "ada", balance: 5 }).balance == 0
+end test
+
+test "unwrap on None" do
+    assert first_even([1]).unwrap() == 0
+end test
+
+test "an index out of range" do
+    assert squares(2).at(5) == 0
+end test
+
+test "a failed assertion on strings" do
+    assert sum_digits(a: "9", b: "1") == Ok(10)
+end test
+
+test "a result refinement" do
+    assert area(Shape.Rect { width: 0 - 2, height: 3 }) == 0
+end test
