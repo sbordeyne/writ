@@ -325,6 +325,7 @@ keep going. Simon will confirm or overturn them in batches.
 | Q17 | Should tests that take `Net` run by default now that its fake only answers stubs? | Yes: `--allow-net` is gone (D091). |
 | Q18–Q22 | Code generation | Exact `Int` with an `i64` fast path (D099); non-atomic counts; a failed contract stops the program; monomorphisation; Cranelift first, LLVM later (D095). See `docs/design/codegen.md`. |
 | Q23–Q40 | Standard library | Accepted (D100–D103): see `docs/design/standard-library.md`. Notably everything in Writ, crypto included (D101), and attributes for format options (D102). |
+| Q41–Q54 | Algorithms and the package survey | Accepted (D105, D106): see `docs/design/standard-library-algorithms.md` and `standard-library.md`. Notably full autodiff tensors (CPU first) and Word/PowerPoint formats. |
 | – | Termination, helper opacity, `binary_search` invariant | Optional `decreases`; contracts only; keep it (D104). |
 
 ## 7. Working agreement

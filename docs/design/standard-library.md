@@ -1,6 +1,6 @@
 # Design: the standard library
 
-Status: **accepted** (Simon answered Q23–Q40 in Iteration 15). The package-survey additions are a proposal (Q48–Q54). Nothing here is implemented yet, except the modules already in
+Status: **accepted** (Simon answered Q23–Q40 and Q48–Q54 in Iteration 15). Nothing here is implemented yet, except the modules already in
 `std/` (`prelude`, `collections`, `sys`, `db`, `money`). Questions are at the end (Q23–Q40, then Q48–Q54; Q41–Q47 are in the algorithms document). They continue
 the numbering of `docs/design/codegen.md`.
 
@@ -39,7 +39,6 @@ who reads `std.http` once does not re-learn the routing library of every project
 | Not in `std` | Why |
 |---|---|
 | GUI toolkits, game engines, 3D rendering | Large, fast-moving and platform-specific. Python's `tkinter` is the counter-example. Terminal UIs are in (`std.term`). |
-| Deep learning (GPU tensors, automatic differentiation) | A framework of its own (algorithms Q44). Classic machine learning, arrays and small networks are in (`std.ml`, `std.array`). |
 | Vendor SDKs: cloud provider APIs beyond S3-compatible storage, LLM APIs, payment and messaging services | Vendor APIs that change often. `std.http`, `std.data` and `std.jose` make a client a few lines (Q50). |
 | ORMs | Typed rows, a query builder and migrations cover the need without hiding SQL (Q53). |
 | A web framework beyond router, middleware and templates | Go shows that `net/http` + a router is enough; frameworks belong to packages. |
@@ -226,6 +225,8 @@ service, P1 for parity with Python's everyday modules, P2 for the rest of the co
 | `std.objectstore` | S3-compatible object storage (AWS S3, Google Cloud Storage interop, Cloudflare R2, MinIO), SigV4 signing | – | – | `Net` | P2 (Q50) |
 | `std.xlsx` | Read and write spreadsheets | – | – | no | P2 (Q52) |
 | `std.pdf` | Generate simple documents; extract text | – | – | no | P3 (Q52) |
+| `std.docx`, `std.pptx` | Read and write Word documents and PowerPoint decks (Office Open XML, via `std.archive` and `std.xml`) | – | – | no | P3 (Q52) |
+| `std.tensor` | Tensors with reverse-mode automatic differentiation, layers, losses, optimizers; CPU first, GPU later | – | – | no | P2 (GPU P3; algorithms Q44) |
 | `std.system` | CPU, memory, disk and network statistics; process list | – | `runtime` (partly) | `System` | P2 |
 | `std.ssh` | SSH client: commands, SFTP | – | `x/crypto/ssh` | `Net` | P3 |
 | `std.image`, `std.array`, `std.graph`, `std.ml` and the other algorithm modules | See [`standard-library-algorithms.md`](standard-library-algorithms.md) | `heapq`, `bisect`, `difflib` | `sort`, `container/*` | no | P0–P3 |
@@ -326,7 +327,7 @@ flowchart LR
 | Decimals and big numbers | – · num-bigint · decimal.js, bignumber.js · shopspring/decimal | `Int` (unbounded), `std.decimal` | P0 / P1 |
 | Arrays, scientific computing, data frames | numpy, scipy, pandas, pyarrow · ndarray, polars | `std.array`, `std.linalg`, `std.numeric`, `std.stats`, `std.frame` | P2 / P3 (algorithms Q43) |
 | Images, QR codes | pillow · image · sharp, qrcode · imaging | `std.image` | P2 (algorithms Q45) |
-| Spreadsheets, PDF | openpyxl, xlsxwriter, pypdf, reportlab · exceljs, pdfkit · excelize, gofpdf | `std.xlsx`, `std.pdf` | P2 / P3 (Q52) |
+| Spreadsheets, PDF, Word, PowerPoint | openpyxl, xlsxwriter, pypdf, reportlab, python-docx, python-pptx · exceljs, pdfkit · excelize, gofpdf | `std.xlsx`, `std.pdf`, `std.docx`, `std.pptx` | P2 / P3 (Q52) |
 | Markdown, syntax highlighting | markdown-it-py, pygments · pulldown-cmark · marked, markdown-it · goldmark | `std.markdown`; highlighting P3 | P1 |
 | Templates | jinja2, markupsafe · tera, askama · ejs, handlebars · sprig, templ | `std.template` (inheritance, blocks, filters, auto-escaping) | P1 |
 | HTML: parsing, selectors, sanitizing | beautifulsoup4, lxml · scraper · parse5, cheerio, jsdom, dompurify · goquery, bluemonday | `std.html` | P1 |
@@ -350,9 +351,9 @@ flowchart LR
   `std.compress`.
 * **New modules:** `std.term`, `std.config`, `std.schema`, `std.resilience`, `std.cache`, `std.markdown`,
   `std.jose`, `std.oauth`, `std.i18n`, `std.trace`, `std.id`, `std.graphql`, `std.msgpack`, `std.redis`,
-  `std.queue`, `std.objectstore`, `std.xlsx`, `std.pdf`, `std.system`, `std.ssh`, and the algorithm modules.
-* **Out of the non-goals:** arrays, images, Markdown, GraphQL and Redis are now in `std`; vendor SDKs,
-  ORMs and deep learning stay out.
+  `std.queue`, `std.objectstore`, `std.xlsx`, `std.pdf`, `std.docx`, `std.pptx`, `std.tensor`, `std.system`, `std.ssh`, and the algorithm modules.
+* **Out of the non-goals:** arrays, images, deep learning, Markdown, GraphQL and Redis are now in `std`;
+  vendor SDKs and ORMs stay out.
 * **Not needed in Writ** because the language already does it: deep equality and cloning (structural `==`,
   immutable values), mocking libraries (capabilities have fakes, interfaces can be implemented in a test),
   `immer` (immutable updates are the default), error-wrapping libraries (`Result` with `context`), event
@@ -1570,7 +1571,7 @@ flowchart LR
 | S5 | 21–22 | P1 | `std.crypto` (hashes, HMAC, AEAD, signatures, in Writ), `std.jose`, `std.compress` (all formats), `std.markdown`, `std.html`, `std.metrics`, `std.trace`, `std.websocket`; algorithms A4; `std.archive`, `std.template`, `std.diff`, `std.process`, `std.tasks`, `std.decimal`, `std.stats`, `std.collections` additions | constant-time primitives in the runtime |
 | S6 | 23–25 | P1/P2 | `std.tls` (in Writ), `std.proto` + `writ proto gen`, HTTP/2, `std.grpc` server and client, health, reflection | S5 crypto |
 | S7 | 26+ | P2 | `std.sql` (SQLite-compatible engine in Writ, Postgres and MySQL clients, migrations), `std.xml`, `std.cbor`, `std.msgpack`, `std.mail`, TCP/UDP sockets, `std.redis`, `std.queue`, `std.objectstore`, `std.oauth`, `std.i18n`, `std.graphql`, `std.xlsx`, `std.system`, `std.ratio`; algorithms A5 | Q29 scoped capabilities or resource types |
-| S8 | later | P3 | `std.pdf`, `std.ssh`, full-screen TUI, Kafka, HTTP/3, syntax highlighting; algorithms A6 | – |
+| S8 | later | P3 | `std.pdf`, `std.docx`, `std.pptx`, GPU tensors, `std.ssh`, full-screen TUI, Kafka, HTTP/3, syntax highlighting; algorithms A6 | – |
 
 ## Questions
 
@@ -1594,13 +1595,13 @@ flowchart LR
 | Q38 | HTTP handler shape | **A.** `fn(Http.Request) -> Http.Response`, with `Http.respond(result)` for handlers that return `Result<Http.Response, Http.Problem>`. **B.** Handlers return `Result` directly. | **Answered (Simon):** A. |
 | Q39 | Time zone data | **A.** Embed IANA tzdata in programs that use zones. **B.** Read the system's `/usr/share/zoneinfo`. | **Answered (Simon):** A. |
 | Q40 | Regex engine | **A.** Linear time (RE2: no backreferences, no look-around). **B.** Backtracking (PCRE features). | **Answered (Simon):** A. |
-| Q48 | msgpack besides CBOR (revisits Q36) | **A.** Both, as P2. **B.** CBOR only. | **A**: msgpack has more users (msgpackr, Redis, Fluentd); both map onto `Data`, so the second costs little. |
-| Q49 | Network database and queue clients | **A.** Open, documented protocols in `std`, in Writ: Postgres, MySQL, Redis (RESP 3), AMQP 0-9-1, MQTT 5, NATS (P2); Kafka later (P3). **B.** Packages. | **A**: drivers are the biggest gap in both Python's and Go's `std`, and the protocols are stable. |
-| Q50 | Cloud storage | **A.** An S3-compatible client (`std.objectstore`); other vendor SDKs stay out. **B.** No cloud code at all. | **A**: the S3 API is the de facto standard (S3, R2, MinIO, GCS interoperability), and boto3 is PyPI's #1 package. |
-| Q51 | GraphQL | **A.** `std.graphql` (P2): parser, schema, execution, server. **B.** A package. | **A**: `graphql` has 79M weekly downloads on npm and gqlgen is a top-100 Go module. |
-| Q52 | Office documents | **A.** `std.xlsx` (P2) and `std.pdf` (P3: generate, extract text); Word and PowerPoint out. **B.** None. | **A**: spreadsheets and PDFs are everyday business I/O; Word and PowerPoint formats are much larger for less use. |
-| Q53 | ORM | **A.** No ORM: typed rows into records, a query builder (`Sql.Query`) and migrations. **B.** An ORM. | **A**: SQL stays visible to reviewers; records already give the mapping. |
-| Q54 | Terminal UI | **A.** `std.term` widgets and prompts (P1); full-screen, Elm-style TUI later (P3). **B.** Prompts only. | **A**: bubbletea and ink show demand; the widgets come first. |
+| Q48 | msgpack besides CBOR (revisits Q36) | **A.** Both, as P2. **B.** CBOR only. | **Answered (Simon):** A. |
+| Q49 | Network database and queue clients | **A.** Open, documented protocols in `std`, in Writ: Postgres, MySQL, Redis (RESP 3), AMQP 0-9-1, MQTT 5, NATS (P2); Kafka later (P3). **B.** Packages. | **Answered (Simon):** A. |
+| Q50 | Cloud storage | **A.** An S3-compatible client (`std.objectstore`); other vendor SDKs stay out. **B.** No cloud code at all. | **Answered (Simon):** A. |
+| Q51 | GraphQL | **A.** `std.graphql` (P2): parser, schema, execution, server. **B.** A package. | **Answered (Simon):** A. |
+| Q52 | Office documents | **A.** `std.xlsx` (P2) and `std.pdf` (P3: generate, extract text); Word and PowerPoint out. **B.** None. | **Answered (Simon):** A plus Word and PowerPoint (`std.docx`, `std.pptx`, P3). |
+| Q53 | ORM | **A.** No ORM: typed rows into records, a query builder (`Sql.Query`) and migrations. **B.** An ORM. | **Answered (Simon):** A. |
+| Q54 | Terminal UI | **A.** `std.term` widgets and prompts (P1); full-screen, Elm-style TUI later (P3). **B.** Prompts only. | **Answered (Simon):** A. |
 
 ### Points that touch existing decisions
 

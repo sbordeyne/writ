@@ -1,6 +1,6 @@
 # Design: algorithms in the standard library
 
-Status: **proposal**, for Simon's review (Iteration 15). Companion to
+Status: **accepted** (Simon answered Q41–Q47 in Iteration 15). Companion to
 [`standard-library.md`](standard-library.md), which covers I/O, formats and services. This document covers
 the algorithms: every one a programmer would otherwise copy from a blog post or pull in a package for.
 Questions continue the numbering at Q41.
@@ -94,7 +94,8 @@ flowchart TB
         crypto[crypto]
     end
     subgraph applied[Applied: P2-P3]
-        ml[ml: clustering, classifiers, PCA, small networks]
+        ml[ml: clustering, classifiers, PCA, networks]
+        tensor[tensor: autodiff, layers, optimizers]
         signal[signal: FFT, filters, Kalman]
         image[image: codecs, transforms, edges]
         geometry[geometry + geo]
@@ -565,8 +566,10 @@ variance), so "mean of nothing" is a contract violation, not a NaN.
 ## Machine learning: `std.ml`
 
 Classic machine learning, in Writ, for data that fits in memory: what people reach for `scikit-learn` for.
-It is not a deep-learning framework (no GPU, no automatic differentiation of arbitrary code): that stays
-out of `std` (Q44).
+Deep learning is in too (Q44): `std.tensor` provides `Tensor<Float>` with reverse-mode automatic
+differentiation, layers (dense, convolution, recurrent, attention, normalization, embedding), losses and
+optimizers (SGD, Adam, AdamW), on the CPU first (P2). A GPU backend comes later (P3), once code generation
+is mature; it is a design of its own. `Mlp` below is built on `std.tensor`.
 
 | Family | Functions (algorithm) | Tier |
 |---|---|---|
@@ -575,7 +578,7 @@ out of `std` (Q44).
 | Dimensionality | `pca` (SVD), `kernel_pca`, `lda` (Fisher's linear discriminant), `ica` (FastICA), `nmf`, `truncated_svd`, `tsne`, `umap`, `mds`, `isomap`, `random_projection` | P2 / P3 (t-SNE, UMAP) |
 | Classifiers and regressors | `knn` (k-d or ball tree), `naive_bayes` (Gaussian, multinomial, Bernoulli), `decision_tree` (CART; ID3 and C4.5 named), `random_forest`, `extra_trees`, `gradient_boosting` (histogram-based, like LightGBM), `adaboost`, `svm` (SMO; linear, RBF, polynomial kernels), `logistic_regression`, `linear_regression`, `ridge`, `lasso`, `elastic_net`, `perceptron`, `sgd` | P2 |
 | Ensembles | `bagging`, `voting`, `stacking` | P2 |
-| Small neural networks | `Mlp` with dense layers, activations (ReLU, sigmoid, tanh, softmax), losses, backpropagation, SGD/momentum/Adam, batch normalization, dropout, early stopping | P2 |
+| Neural networks | `std.tensor` (above); `Mlp` with dense layers, activations (ReLU, sigmoid, tanh, softmax), losses, backpropagation, SGD/momentum/Adam, batch normalization, dropout, early stopping | P2 |
 | Other networks | `SelfOrganizingMap` (Kohonen), `Hopfield`, `RbfNetwork` | P3 |
 | Association rules | `apriori`, `fp_growth`, `eclat`, rules with support, confidence, lift | P2 |
 | Recommendation | `matrix_factorization` (ALS), `item_similarity` (cosine), `collaborative_filtering` | P3 |
@@ -900,7 +903,7 @@ Every algorithm in the list Simon sent, and where it lives.
 | Computer graphics | `std.image`, `std.geometry` | Global illumination, ray tracing, shading: rendering engines are packages |
 | Cryptography | `std.crypto` | Broken ciphers (DES, RC4, TEA) |
 | Digital logic | – | Quine–McCluskey, Espresso: P3 |
-| Machine learning | `std.ml` | Deep learning beyond small MLPs (Q44) |
+| Machine learning | `std.ml`, `std.tensor` | GPU training until the GPU backend (Q44) |
 | Programming language theory, parsing | `std.parse`, `std.graph` (C3 linearisation as an example) | Hindley–Milner, Rete, Chaitin, Sethi–Ullman: compiler internals |
 | Quantum algorithms | – | No quantum hardware to run them on; a simulator is a package |
 | Automata | `std.parse` (`Automaton`) | Tarski–Kuratowski |
@@ -952,10 +955,10 @@ These steps slot into the S-steps of `standard-library.md`:
 
 | # | Question | Options | Recommended |
 |---|----------|---------|-------------|
-| Q41 | Ordering, equality, hashing and numbers | **A.** Prelude interfaces `Ord`, `Eq`, `Hash`, `Num`, implemented by the compiler for records and enums (as Q23), with a `Self` type in interface signatures. **B.** Pass comparators and hash functions explicitly everywhere. | **A**: `items.sort()` must just work; `sort_by(key)` covers the exceptions. |
-| Q42 | Named algorithm variants | **A.** One default per task plus named variants with stated guarantees (`Sort.heap`, `Graph.edmonds_karp`). **B.** Defaults only; variants belong to packages. | **A**: Simon asked for all the common algorithms, and each variant has a reason to exist (memory, worst case, teaching). |
-| Q43 | N-dimensional arrays (`numpy`) and data frames (`pandas`) | **A.** `std.array` (P2) and `std.frame` (P3) over `std.linalg`. **B.** Out of `std`. | **A**: they are in PyPI's top 40, and "all the bases" includes data work. |
-| Q44 | Deep learning | **A.** Small MLPs in `std.ml` only; no tensors on GPU, no automatic differentiation. **B.** A full autodiff tensor library. | **A**: a deep-learning framework is a project of its own; small networks cover teaching and tabular data. |
-| Q45 | Images | **A.** `std.image` with the common codecs and transforms (P2), revising the non-goal. **B.** Keep images out. | **A**: `pillow` is top 50 on PyPI; QR codes, thumbnails and PNG output are everyday needs. |
-| Q46 | Exponential algorithms | **A.** A `budget` parameter and `Result<_, Search.Exhausted>`. **B.** Rely on the runtime's limits. | **A**: the caller decides how much work is acceptable, and the type shows it can stop early. |
-| Q47 | Floating-point reproducibility | **A.** Correctly rounded math functions, the same results on every machine. **B.** Platform `libm`. | **A**: tests and proofs must not depend on the CPU; the cost is small with modern algorithms. |
+| Q41 | Ordering, equality, hashing and numbers | **A.** Prelude interfaces `Ord`, `Eq`, `Hash`, `Num`, implemented by the compiler for records and enums (as Q23), with a `Self` type in interface signatures. **B.** Pass comparators and hash functions explicitly everywhere. | **Answered (Simon):** A. |
+| Q42 | Named algorithm variants | **A.** One default per task plus named variants with stated guarantees (`Sort.heap`, `Graph.edmonds_karp`). **B.** Defaults only; variants belong to packages. | **Answered (Simon):** A. |
+| Q43 | N-dimensional arrays (`numpy`) and data frames (`pandas`) | **A.** `std.array` (P2) and `std.frame` (P3) over `std.linalg`. **B.** Out of `std`. | **Answered (Simon):** A, `std.array` P2 and `std.frame` P3. |
+| Q44 | Deep learning | **A.** Small MLPs in `std.ml` only; no tensors on GPU, no automatic differentiation. **B.** A full autodiff tensor library. | **Answered (Simon):** B, `std.tensor` with reverse-mode autodiff, CPU first (P2), GPU later (P3). |
+| Q45 | Images | **A.** `std.image` with the common codecs and transforms (P2), revising the non-goal. **B.** Keep images out. | **Answered (Simon):** A. |
+| Q46 | Exponential algorithms | **A.** A `budget` parameter and `Result<_, Search.Exhausted>`. **B.** Rely on the runtime's limits. | **Answered (Simon):** A. |
+| Q47 | Floating-point reproducibility | **A.** Correctly rounded math functions, the same results on every machine. **B.** Platform `libm`. | **Answered (Simon):** A. |
