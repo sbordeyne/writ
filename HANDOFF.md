@@ -14,7 +14,7 @@
   * a CLI.
 
   It is about 21,000 lines of Rust. The dependencies are `serde`, `serde_json` and Cranelift (D095).
-* **State:** after Iteration 16, 194 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 17, 200 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and both examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
@@ -30,11 +30,13 @@
   IEEE 754, and functions taking capabilities are verified. A refuted contract is a W0500 warning with its
   counterexample (`writ check --verify`, and the LSP on open and save). A soundness fuzzer checks that no
   proved obligation ever fails at runtime (`WRIT_FUZZ=<n>` for longer runs). Programs do I/O through the `Console` and `Env` capabilities,
-  and `writ run` interprets `main` with the real terminal, arguments, environment and files. M8 has a
-  Cranelift backend: `writ build` compiles `main` (with `Console`, `Env`, strings, records, enums and
-  lists, reference counted) to a native executable, and `writ test --compiled` runs tests compiled,
-  failing exactly where the interpreter does (`docs/design/codegen.md`). The
-  standard library is designed in `docs/design/standard-library.md`, awaiting review.
+  and `writ run` interprets `main` with the real terminal, arguments, environment, files and HTTP. M8 has a
+  Cranelift backend: `writ build` compiles `main` (exact `Int`, strings, records, enums, lists, maps,
+  lambdas, generics, interfaces, `var` parameters, `Console`, `Env`, `Fs`, reference counted) to a native
+  executable, and `writ test --compiled` runs tests compiled, failing exactly where the interpreter does;
+  both examples run compiled (`docs/design/codegen.md`). The standard library is designed
+  (`docs/design/standard-library.md`, accepted); the prelude has `Ord`, `Eq` and `List.sort`, written in
+  Writ.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
   default, record it as *Provisional* in `docs/DECISIONS.md`, and report at the end of the iteration (§7).
@@ -206,10 +208,11 @@ Ranked by how much they will hurt the next milestones.
 13. **`writ verify` proves partial correctness.** A proved function does what its contract says *if it
     returns*: recursion and loops are not proved to terminate (the runtime stops runaway ones with its step
     and depth limits). Termination measures (`decreases`) would close this.
-14. **Compiled code does not cover everything yet:** lambdas, generic functions, `var` parameters, `Map`,
-    and the `Fs`, `Net` and `Db` capabilities are E0600 for `writ build` (a skipped test for `writ test
-    --compiled`). `writ run` runs any program meanwhile. Linking needs a C
-    compiler.
+14. **Compiled code does not cover everything yet:** the `Net` and `Db` capabilities, interfaces
+    implemented by primitives or generic types, and functions used as values (`map(f)` with a named `f`)
+    are E0600 for `writ build`; tests taking capabilities are skipped by `writ test --compiled` (no fakes
+    compiled yet). `writ run` runs any program meanwhile. Linking needs a C compiler. `Net` under `writ
+    run` speaks plain HTTP only: `https://` waits for TLS (D101, D112).
 
 ---
 
@@ -303,8 +306,10 @@ Each step ends green on the quality gate, with tests and docs updated.
 ### M8: Code generation
 
 * Cranelift for fast debug builds; LLVM later behind `writ build --compiler llvm` (D095). Done: Writ IR,
-  the Cranelift backend, `writ build`, `writ test --compiled` (D096-D098). Next: heap values with reference
-  counting, capabilities for `main`, then LLVM. See `docs/design/codegen.md`.
+  the Cranelift backend, `writ build`, `writ test --compiled` (D096-D098), heap values with reference
+  counting and capabilities for `main` (D108), exact `Int` (D110), lambdas, generics, interfaces, `var`
+  parameters and `Map` (D111), `Fs` (D112). Next: compiled capability fakes, `Net`, in-place `with`, then
+  LLVM. See `docs/design/codegen.md`.
 
 ---
 

@@ -45,8 +45,8 @@ writ test   file.writ|dir               # run the tests; contracts are checked a
 writ test   dir --properties            # also call every pub fn with generated valid inputs
 writ verify file.writ [--smt]           # prove contracts with z3 (--smt prints the SMT-LIB); results are cached
 writ test   dir --verified              # prove first, then skip the runtime checks of proved contracts
-writ test   dir --compiled              # run the tests as native code (Int, Float and Bool code for now)
-writ run    file.writ [-- args]         # run `main` with the real terminal, environment and files
+writ test   dir --compiled              # run the tests as native code, failing where `writ test` does
+writ run    file.writ [-- args]         # run `main` with the real terminal, environment, files and HTTP
 writ build  file.writ [-o out]          # compile `main` into an executable (Cranelift; needs `cc` to link)
 writ query  file at --at 45:20 --json   # type, name and definition at a position
 writ query  dir refs|callers|matches --name Ledger.find   # uses, calls, or `match`es over an enum
@@ -123,7 +123,7 @@ arguments in `check(from, to)`.
 | `src/suggest.rs` | Edit distance for "did you mean" fixes. |
 | `src/main.rs` | CLI. |
 | `std/` | Standard library stubs, written in Writ and compiled into the binary. |
-| `tests/` | 190 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
+| `tests/` | 195 integration tests: lexer, parser, resolver, type checker, CLI, every diagnostic code, formatter round-trips, robustness. |
 
 ## Implementation notes
 
@@ -150,6 +150,7 @@ This is the front end only. Next, roughly in this order:
 
 1. More of static verification (M5): termination (`decreases`), and `%` on floats.
 2. More of the agent API (M6): incremental, per-definition checking, and more LSP features.
-3. Confirming the `Fs`, `Db` and `Net` APIs (`docs/design/io-capabilities.md`), then real implementations.
+3. Real `Db`, `Net` over TLS, and the rest of the standard library (`docs/design/standard-library.md`).
 4. More of the review layer (M7): hashes stored per definition, and `writ diff` against a git revision.
-5. Code generation, likely through Cranelift for fast debug builds and LLVM for release builds.
+5. More of code generation: compiled capability fakes, `Net` and `Db` natively, then LLVM for release
+   builds (Cranelift is done: `writ build`).
