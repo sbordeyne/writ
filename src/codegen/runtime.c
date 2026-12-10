@@ -13,6 +13,10 @@
 #include <string.h>
 #include <time.h>
 #include <dirent.h>
+#include <netdb.h>
+#include <poll.h>
+#include <strings.h>
+#include <sys/socket.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -1773,6 +1777,352 @@ obj *writ_fs_list(const obj *scope, const obj *given, const fs_types *t) {
     return fs_ok(t, (int64_t)l);
 }
 
+/* ------------------------------------------------------------ network */
+
+/* `Net.get` and `Net.post`, as `writ run` does them (src/net.rs): plain
+ * `http://`, one request per connection, one deadline for all of it. Tests
+ * answer from stubs instead. */
+
+/* The descriptors a `Net` result is built with. */
+typedef struct net_types {
+    const writ_desc *ok, *err, *response, *timeout, *unreachable, *invalid_url, *not_text;
+} net_types;
+
+static obj *net_error(const net_types *t, const writ_desc *d, obj *field) {
+    obj *e = d == t->timeout || d == t->not_text ? (obj *)0 : writ_alloc(d, 1);
+    if (e) e->slots[0] = (int64_t)field;
+    obj *r = writ_alloc(t->err, 1);
+    if (!e) {
+        /* A unit variant: a static object is not available here, so build one. */
+        e = writ_alloc(d, 0);
+    }
+    r->slots[0] = (int64_t)e;
+    return r;
+}
+
+__attribute__((unused)) static obj *net_unreachable(const net_types *t, const char *message) {
+    return net_error(t, t->unreachable, new_string(message, strlen(message)));
+}
+
+__attribute__((unused)) static obj *net_response(const net_types *t, int64_t status, obj *body) {
+    obj *resp = writ_alloc(t->response, 2);
+    resp->slots[0] = status << 1;
+    resp->slots[1] = (int64_t)body;
+    obj *r = writ_alloc(t->ok, 1);
+    r->slots[0] = (int64_t)resp;
+    return r;
+}
+
+#ifdef WRIT_TESTS
+static obj **net_stubs; /* url, response, url, response... */
+static size_t net_stubs_len;
+
+void writ_net_stub(obj *url, obj *response) {
+    for (size_t i = 0; i < net_stubs_len; i += 2) {
+        if (writ_str_cmp(net_stubs[i], url)) continue;
+        writ_retain(response);
+        writ_release(net_stubs[i + 1]);
+        net_stubs[i + 1] = response;
+        return;
+    }
+    writ_retain(url);
+    writ_retain(response);
+    grow(&net_stubs, net_stubs_len + 1, sizeof(obj *));
+    net_stubs[net_stubs_len++] = url;
+    net_stubs[net_stubs_len++] = response;
+}
+
+obj *writ_net_request(const obj *url, const obj *body, int64_t timeout, const net_types *t) {
+    (void)body, (void)timeout;
+    for (size_t i = 0; i < net_stubs_len; i += 2) {
+        if (writ_str_cmp(net_stubs[i], url)) continue;
+        writ_retain(net_stubs[i + 1]);
+        obj *r = writ_alloc(t->ok, 1);
+        r->slots[0] = (int64_t)net_stubs[i + 1];
+        return r;
+    }
+    buf m = {0};
+    put(&m, "no response stubbed for ", 24);
+    put(&m, bytes(url), (size_t)blen(url));
+    return net_error(t, t->unreachable, finish(&m));
+}
+#else
+void writ_net_stub(obj *url, obj *response) { (void)url, (void)response; }
+
+static int64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* An OS error as Rust prints an `io::Error`. */
+static obj *os_message(int code) {
+    buf m = {0};
+    const char *what = strerror(code);
+    put(&m, what, strlen(what));
+    char s[32];
+    put(&m, s, (size_t)snprintf(s, sizeof s, " (os error %d)", code));
+    return finish(&m);
+}
+
+typedef struct conn {
+    int fd;
+    int64_t deadline;
+    char buf[8192];
+    size_t len, at;
+} conn;
+
+/* Waits until fd is ready for `events` or the deadline passes: 1, 0 on
+ * timeout, -1 on error (errno set). */
+static int wait_for(int fd, short events, int64_t deadline) {
+    int64_t left = deadline - now_ms();
+    if (left <= 0) return 0;
+    struct pollfd p = {fd, events, 0};
+    int r;
+    while ((r = poll(&p, 1, (int)left)) < 0 && errno == EINTR) {}
+    return r;
+}
+
+/* The next byte, or -1 at the end, -2 on timeout, -3 on error. */
+static int next_byte(conn *c) {
+    if (c->at == c->len) {
+        int w = wait_for(c->fd, POLLIN, c->deadline);
+        if (w == 0) return -2;
+        if (w < 0) return -3;
+        ssize_t n = recv(c->fd, c->buf, sizeof c->buf, 0);
+        if (n < 0) return -3;
+        if (n == 0) return -1;
+        c->len = (size_t)n;
+        c->at = 0;
+    }
+    return (unsigned char)c->buf[c->at++];
+}
+
+/* A line without its "\r\n" into `line`: 0, or a next_byte error. */
+static int read_line(conn *c, buf *line) {
+    line->len = 0;
+    for (;;) {
+        int b = next_byte(c);
+        if (b == -1) return line->len ? 0 : -1;
+        if (b < 0) return b;
+        if (b == '\n') break;
+        char ch = (char)b;
+        put(line, &ch, 1);
+    }
+    if (line->len && line->data[line->len - 1] == '\r') line->len--;
+    return 0;
+}
+
+static int read_exact(conn *c, buf *out, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        int b = next_byte(c);
+        if (b == -1) return -4;
+        if (b < 0) return b;
+        char ch = (char)b;
+        put(out, &ch, 1);
+    }
+    return 0;
+}
+
+static obj *net_failure(const net_types *t, int code) {
+    if (code == -2) return net_error(t, t->timeout, NULL);
+    if (code == -4) return net_unreachable(t, "failed to fill whole buffer");
+    return net_error(t, t->unreachable, os_message(errno));
+}
+
+obj *writ_net_request(const obj *url_obj, const obj *body, int64_t timeout, const net_types *t) {
+    int64_t deadline = now_ms() + (timeout >> 1);
+    char *url = malloc((size_t)blen(url_obj) + 1);
+    if (!url) out_of_memory();
+    memcpy(url, bytes(url_obj), (size_t)blen(url_obj));
+    url[blen(url_obj)] = 0;
+    obj *result = NULL;
+    if (!strncmp(url, "https://", 8)) {
+        result = net_unreachable(t, "https:// needs TLS, which `writ run` does not have yet");
+    } else if (strncmp(url, "http://", 7)) {
+        writ_retain((obj *)url_obj);
+        result = net_error(t, t->invalid_url, (obj *)url_obj);
+    }
+    if (result) {
+        free(url);
+        return result;
+    }
+    /* authority, then the target up to a fragment */
+    char *rest = url + 7;
+    size_t alen = strcspn(rest, "/?");
+    char *authority = strndup(rest, alen);
+    char *target = strndup(rest + alen, strcspn(rest + alen, "#"));
+    if (!*target || *target == '?') {
+        free(target);
+        target = strdup("/");
+    }
+    char host[256] = {0};
+    long port = 80;
+    int bad = 0;
+    char *colon = NULL;
+    if (authority[0] == '[') {
+        char *end = strchr(authority, ']');
+        if (!end) bad = 1;
+        else {
+            snprintf(host, sizeof host, "%.*s", (int)(end - authority - 1), authority + 1);
+            if (end[1] == ':') colon = end + 1;
+            else if (end[1]) bad = 1;
+        }
+    } else {
+        colon = strrchr(authority, ':');
+        snprintf(host, sizeof host, "%.*s", (int)(colon ? colon - authority : (long)strlen(authority)), authority);
+    }
+    if (colon) {
+        char *end;
+        port = strtol(colon + 1, &end, 10);
+        if (!colon[1] || *end || port < 0 || port > 65535) bad = 1;
+    }
+    if (!*host || strpbrk(host, "@ ")) bad = 1;
+    if (bad) {
+        free(url), free(authority), free(target);
+        writ_retain((obj *)url_obj);
+        return net_error(t, t->invalid_url, (obj *)url_obj);
+    }
+    char port_text[8];
+    snprintf(port_text, sizeof port_text, "%ld", port);
+    struct addrinfo hints = {0}, *addrs = NULL;
+    hints.ai_socktype = SOCK_STREAM;
+    int g = getaddrinfo(host, port_text, &hints, &addrs);
+    if (g) {
+        buf m = {0};
+        const char *pre = "failed to lookup address information: ";
+        put(&m, pre, strlen(pre));
+        put(&m, gai_strerror(g), strlen(gai_strerror(g)));
+        free(url), free(authority), free(target);
+        return net_error(t, t->unreachable, finish(&m));
+    }
+    int fd = -1, code = 0;
+    for (struct addrinfo *a = addrs; a && fd < 0; a = a->ai_next) {
+        if (now_ms() >= deadline) { code = -2; break; }
+        fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd < 0) { code = errno; continue; }
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) break;
+        if (errno == EINPROGRESS) {
+            int w = wait_for(fd, POLLOUT, deadline);
+            int err = 0;
+            socklen_t len = sizeof err;
+            if (w > 0 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && !err) break;
+            code = w == 0 ? -2 : (err ? err : errno);
+        } else {
+            code = errno;
+        }
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(addrs);
+    if (fd < 0) {
+        free(url), free(authority), free(target);
+        if (code == -2) return net_error(t, t->timeout, NULL);
+        return net_error(t, t->unreachable, os_message(code ? code : ECONNREFUSED));
+    }
+    buf req = {0};
+    char line[512];
+    put(&req, line, (size_t)snprintf(line, sizeof line, "%s %s HTTP/1.1\r\nHost: %s\r\n",
+                                     body ? "POST" : "GET", target, authority));
+    const char *fixed = "User-Agent: writ\r\nAccept: */*\r\nConnection: close\r\n";
+    put(&req, fixed, strlen(fixed));
+    if (body) {
+        put(&req, line, (size_t)snprintf(line, sizeof line,
+                                         "Content-Type: text/plain; charset=utf-8\r\nContent-Length: %lld\r\n",
+                                         (long long)blen(body)));
+    }
+    put(&req, "\r\n", 2);
+    if (body) put(&req, bytes(body), (size_t)blen(body));
+    free(url), free(authority), free(target);
+    size_t sent = 0;
+    while (sent < req.len) {
+        int w = wait_for(fd, POLLOUT, deadline);
+        if (w <= 0) {
+            free(req.data);
+            close(fd);
+            return w == 0 ? net_error(t, t->timeout, NULL) : net_error(t, t->unreachable, os_message(errno));
+        }
+        ssize_t n = send(fd, req.data + sent, req.len - sent, 0);
+        if (n < 0) {
+            int e = errno;
+            free(req.data);
+            close(fd);
+            return net_error(t, t->unreachable, os_message(e));
+        }
+        sent += (size_t)n;
+    }
+    free(req.data);
+    conn *c = malloc(sizeof *c);
+    if (!c) out_of_memory();
+    c->fd = fd, c->deadline = deadline, c->len = 0, c->at = 0;
+    buf text = {0}, payload = {0};
+    int r = read_line(c, &text);
+    long status = 0;
+    if (r == 0) {
+        put(&text, "", 1);
+        char *sp = strchr(text.data, ' ');
+        status = sp ? strtol(sp + 1, NULL, 10) : 0;
+        if (status < 100 || status >= 600) {
+            buf m = {0};
+            put(&m, "not an HTTP response: ", 22);
+            put(&m, text.data, strlen(text.data));
+            free(text.data), free(c), close(fd);
+            return net_error(t, t->unreachable, finish(&m));
+        }
+    }
+    long length = -1;
+    int chunked = 0;
+    while (r == 0) {
+        r = read_line(c, &text);
+        if (r == -1) { r = 0; break; }
+        if (r || text.len == 0) break;
+        put(&text, "", 1);
+        char *colon2 = strchr(text.data, ':');
+        if (!colon2) continue;
+        *colon2 = 0;
+        char *value = colon2 + 1;
+        while (*value == ' ' || *value == '\t') value++;
+        if (!strcasecmp(text.data, "content-length")) length = strtol(value, NULL, 10);
+        if (!strcasecmp(text.data, "transfer-encoding") && !strncasecmp(value, "chunked", 7)) chunked = 1;
+    }
+    if (r == 0 && chunked) {
+        for (;;) {
+            if ((r = read_line(c, &text))) break;
+            put(&text, "", 1);
+            char *end;
+            long size = strtol(text.data, &end, 16);
+            if (end == text.data) {
+                free(text.data), free(payload.data), free(c), close(fd);
+                return net_unreachable(t, "a broken chunked body");
+            }
+            if (size == 0) break;
+            if ((r = read_exact(c, &payload, (size_t)size))) break;
+            if ((r = read_line(c, &text))) break;
+        }
+    } else if (r == 0 && length >= 0) {
+        r = read_exact(c, &payload, (size_t)length);
+    } else if (r == 0) {
+        int b;
+        while ((b = next_byte(c)) >= 0) {
+            char ch = (char)b;
+            put(&payload, &ch, 1);
+        }
+        r = b == -1 ? 0 : b;
+    }
+    free(text.data);
+    free(c);
+    close(fd);
+    if (r) {
+        free(payload.data);
+        return net_failure(t, r);
+    }
+    obj *body_bytes = new_bytes(payload.data ? payload.data : "", payload.len);
+    free(payload.data);
+    return net_response(t, status, body_bytes);
+}
+#endif
+
 /* ------------------------------------------------------------ entry */
 
 void writ_entry(int64_t n);
@@ -1786,6 +2136,7 @@ static void free_fakes(void) {
         writ_release(fake_texts[i]);
     }
     writ_release(fake_args);
+    for (size_t i = 0; i < net_stubs_len; i++) writ_release(net_stubs[i]);
 }
 #endif
 

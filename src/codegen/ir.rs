@@ -240,6 +240,14 @@ pub enum RtOp {
     FsList(usize),
     /// `fs, path`: `Fs.remove`, a `Result` of type `n`.
     FsRemove(usize),
+    /// `net, url, timeout` or, for a POST, `net, url, body, timeout`: a
+    /// `Result` of type `res`.
+    NetRequest {
+        post: bool,
+        res: usize,
+    },
+    /// Tests only: `net, url, response`.
+    NetStub,
     /// `fs, dir`: true when dir stays inside the capability's directory.
     FsInside,
     /// `fs, dir`: the capability narrowed to dir.

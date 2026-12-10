@@ -88,7 +88,7 @@ fn tests_outside_the_compiled_subset_are_skipped_with_the_reason() {
     if !have_cc() {
         return;
     }
-    let src = "use std.net.Net\n\ntest \"fakes\"(net: Net) do\n    assert net.get(url: \"u\", timeout_ms: 5).is_err()\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
+    let src = "use std.db.Db\n\ntest \"fakes\"(db: Db.Write) do\n    let t: Db.Table<Int, Int> = Db.Table { name: \"t\" }\n    assert t.get(db: db.read_only(), key: 1).is_ok()\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
     let compiled = outcomes(src, true);
     assert_eq!(compiled[0].0, "fakes");
     assert!(
@@ -207,12 +207,12 @@ fn build_reports_what_it_cannot_compile_as_e0600() {
         return;
     }
     let dir = Dir::new("net");
-    let src = "use std.net.Net\n\npub fn main(net: Net)\n    intent \"Fetches a page.\"\ndo\n    assert net.get(url: \"http://example.com\", timeout_ms: 100).is_ok()\nend main\n";
+    let src = "use std.db.Db\n\npub fn main(db: Db.Write)\n    intent \"Reads a table.\"\ndo\n    let t: Db.Table<Int, Int> = Db.Table { name: \"t\" }\n    assert t.get(db: db.read_only(), key: 1).is_ok()\nend main\n";
     let out = writ_build(&dir.0, src, &[]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("error[E0600]: `writ build` cannot compile the `Net` capability yet"),
+        stderr.contains("error[E0600]: `writ build` cannot compile the `Write` capability yet"),
         "{stderr}"
     );
     assert!(!dir.0.join("app").exists());
@@ -355,5 +355,89 @@ end main
         compiled.1.contains("err NotText { path: bin.dat }"),
         "{}",
         compiled.1
+    );
+}
+
+/// Serves `responses` in order, one connection each.
+fn serve(responses: Vec<&'static [u8]>) -> (u16, std::thread::JoinHandle<()>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port");
+    let port = listener.local_addr().expect("an address").port();
+    let handle = std::thread::spawn(move || {
+        for response in responses {
+            let (stream, _) = listener.accept().expect("a connection");
+            let mut reader = BufReader::new(stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.strip_prefix("Content-Length: ") {
+                    length = n.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).expect("the request body");
+            if response.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+            } else {
+                let _ = reader.get_mut().write_all(response);
+            }
+        }
+    });
+    (port, handle)
+}
+
+#[test]
+fn built_programs_talk_http_like_writ_run() {
+    if !have_cc() {
+        return;
+    }
+    let responses = || {
+        vec![
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"[..],
+            &b"HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"[..],
+            &b"HTTP/1.1 404 Not Found\r\n\r\n\xffgone"[..],
+            &b""[..],
+        ]
+    };
+    let program = |port: u16| {
+        format!(
+            "use std.console.Console\nuse std.net.Net\n\nfn show(r: Result<Net.Response, Net.Error>) -> String\n    intent \"A response, as text.\"\ndo\n    match r\n    case Ok(response) then\n        f\"{{response.status}} {{response.body}} {{response.text()}}\"\n    case Err(e) then\n        f\"{{e}}\"\n    end match\nend show\n\npub fn main(console: Console, net: Net)\n    intent \"Talks to a local server.\"\ndo\n    let base = \"http://127.0.0.1:{port}\"\n    console.print(show(net.get(url: base + \"/a?x=1\", timeout_ms: 2_000)))\n    console.print(show(net.post(url: base + \"/b\", body: \"ping\", timeout_ms: 2_000)))\n    console.print(show(net.get(url: base + \"/c\", timeout_ms: 2_000)))\n    console.print(show(net.get(url: base + \"/slow\", timeout_ms: 200)))\n    console.print(show(net.get(url: \"ftp://x\", timeout_ms: 100)))\n    console.print(show(net.get(url: \"https://example.com\", timeout_ms: 100)))\n    console.print(show(net.get(url: \"http://127.0.0.1:1/\", timeout_ms: 1_000)))\nend main\n"
+        )
+    };
+    let (port, server) = serve(responses());
+    let dir = Dir::new("http");
+    let out = writ_build(&dir.0, &program(port), &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let compiled = Command::new(dir.0.join("app"))
+        .output()
+        .expect("the program runs");
+    server.join().expect("the server");
+    let (port2, server) = serve(responses());
+    let path = dir.0.join("interpreted.writ");
+    std::fs::write(&path, program(port2)).expect("the source");
+    let interpreted = Command::new(env!("CARGO_BIN_EXE_writ"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .expect("writ runs");
+    server.join().expect("the server");
+    let text = |o: &std::process::Output| String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(text(&compiled), text(&interpreted));
+    assert!(
+        text(&compiled).starts_with("200 Bytes(68 65 6c 6c 6f) Ok(hello)\n201 "),
+        "{}",
+        text(&compiled)
+    );
+    assert!(
+        text(&compiled).contains("Err(NotText)"),
+        "{}",
+        text(&compiled)
     );
 }

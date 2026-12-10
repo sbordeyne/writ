@@ -103,6 +103,8 @@ const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_fs_list", &['p', 'p', 'p'], &['p']),
     ("writ_fs_remove", &['p', 'p', 'p'], &['p']),
     ("writ_fs_inside", &['p', 'p'], &['i']),
+    ("writ_net_request", &['p', 'p', 'i', 'p'], &['p']),
+    ("writ_net_stub", &['p', 'p'], &[]),
     ("writ_fs_within", &['p', 'p'], &['p']),
     ("writ_random_int", &['i', 'i'], &['i']),
     ("writ_exit", &['i'], &[]),
@@ -137,6 +139,8 @@ struct Backend<'p> {
     bigs: HashMap<i128, DataId>,
     /// The descriptors each `Fs` result type is built with, by result type.
     fs_tables: HashMap<usize, DataId>,
+    /// The same for `Net` results.
+    net_tables: HashMap<usize, DataId>,
     ptr: Type,
 }
 
@@ -170,6 +174,7 @@ pub fn object(program: &Program) -> Result<Vec<u8>, String> {
         units: HashMap::new(),
         bigs: HashMap::new(),
         fs_tables: HashMap::new(),
+        net_tables: HashMap::new(),
         ptr,
     };
     for (i, f) in program.funcs.iter().enumerate() {
@@ -388,6 +393,33 @@ impl Backend<'_> {
         }
         let id = self.data(format!("writ_fs_types_{res}"), d)?;
         self.fs_tables.insert(res, id);
+        Ok(id)
+    }
+
+    /// The runtime's `net_types` for the result type `res`: `Ok`, `Err`,
+    /// `Net.Response`, then the four `Net.Error` variants.
+    fn net_table(&mut self, res: usize) -> Result<DataId, String> {
+        if let Some(id) = self.net_tables.get(&res) {
+            return Ok(*id);
+        }
+        let types = &self.program.types;
+        let field = |t: usize, v: usize| types[t].field(v, 0);
+        let (Some(Ty::Obj(resp)), Some(Ty::Obj(err))) = (field(res, 0), field(res, 1)) else {
+            return Err("a `Net` result without its types".into());
+        };
+        let mut descs = vec![self.desc(res, 0)?, self.desc(res, 1)?, self.desc(resp, 0)?];
+        for v in 0..4 {
+            descs.push(self.desc(err, v)?);
+        }
+        let mut d = DataDescription::new();
+        d.define(vec![0u8; 8 * descs.len()].into_boxed_slice());
+        d.set_align(8);
+        for (i, id) in descs.into_iter().enumerate() {
+            let gv = self.module.declare_data_in_data(id, &mut d);
+            d.write_data_addr(8 * i as u32, gv, 0);
+        }
+        let id = self.data(format!("writ_net_types_{res}"), d)?;
+        self.net_tables.insert(res, id);
         Ok(id)
     }
 
@@ -1405,6 +1437,21 @@ impl Gen<'_, '_, '_> {
                 let mut all = values.clone();
                 all.push(table);
                 self.call1(name, &all)?
+            }
+            RtOp::NetRequest { post, res } => {
+                let table_id = self.backend.net_table(res)?;
+                let table = self.data_addr(table_id);
+                let null = self.b.ins().iconst(self.backend.ptr, 0);
+                let (body, timeout) = if post {
+                    (values[2], values[3])
+                } else {
+                    (null, values[2])
+                };
+                self.call1("writ_net_request", &[values[1], body, timeout, table])?
+            }
+            RtOp::NetStub => {
+                self.call("writ_net_stub", &rest);
+                unit(self)
             }
             RtOp::FsInside => {
                 let inside = self.call1("writ_fs_inside", &values)?;

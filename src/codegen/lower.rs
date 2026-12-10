@@ -44,6 +44,7 @@ const ENV: &str = "std.env::Env";
 const CLOCK: &str = "std.time::Clock";
 const RANDOM: &str = "std.random::Random";
 const FS: &str = "std.fs::Fs";
+const NET: &str = "std.net::Net";
 const FS_READ: &str = "std.fs::Fs::Read";
 const ENV_EXIT: &str = "std.env::Env::Exit";
 const CAPABILITY: &str = "std.prelude::Capability";
@@ -485,7 +486,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         }
         let capability = DefId(CAPABILITY.to_string());
         if self.env.implements(def, &capability) {
-            if ![CONSOLE, ENV, CLOCK, RANDOM, FS, FS_READ].contains(&def.0.as_str()) {
+            if ![CONSOLE, ENV, CLOCK, RANDOM, FS, FS_READ, NET].contains(&def.0.as_str()) {
                 let what = format!("the `{}` capability", short(&def.0));
                 return Err(self.unsupported(module, span, &what));
             }
@@ -3401,6 +3402,14 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (ENV, "get") => rt(RtOp::EnvGet(obj(ret)), args),
             (ENV, "only") => rt(RtOp::EnvOnly, args),
             (CLOCK, "now") => rt(RtOp::ClockNow, Vec::new()),
+            (NET, "get" | "post") => rt(
+                RtOp::NetRequest {
+                    post: name == "post",
+                    res: obj(ret),
+                },
+                args,
+            ),
+            (NET, "stub") => rt(RtOp::NetStub, args),
             (FS | FS_READ, "read") => rt(RtOp::FsRead(obj(ret)), args),
             (FS, "write") => rt(RtOp::FsWrite(obj(ret)), args),
             (FS | FS_READ, "list") => rt(RtOp::FsList(obj(ret)), args),
