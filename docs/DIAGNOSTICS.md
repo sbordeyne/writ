@@ -55,7 +55,8 @@ Warnings do not fail `writ check` unless `--deny-warnings` is given.
 | `E0312` | error | Call of something that is not a function | – |
 | `E0314` | error | The type of an unannotated `let` cannot be inferred (`let xs = List.empty()` with no later use that fixes the item type). Writ has no type arguments in expressions: annotate the binding. | – |
 | `W0300` | warning | Unreachable `match` arm: the arms above already match every value it matches | – |
-| `E0313` | error | A generic parameter's bound does not hold: the type given for `T: Show` does not implement `Show` | – |
+| `E0313` | error | A generic parameter's bound does not hold: the type given for `T: Show` does not implement `Show` (records, enums and lists implement `Ord` and `Eq` when their fields do) | – |
+| `E0315` | error | A value given the type of an interface whose methods mention `Self` (`Ord`): such an interface relates values of one type, so it can only be a bound | write `fn f<T: Ord>(x: T)` |
 
 Every fix that cannot know the right value inserts a typed hole `?`. `writ holes` then lists each hole with
 the type it must have and the local values of exactly that type:

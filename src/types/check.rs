@@ -237,6 +237,17 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             && matches!(&a, Ty::Named(..) | Ty::Param(..))
             && self.env.satisfies(&a, xd)
         {
+            if self.env.uses_self(xd) {
+                let name = ty::short_name(xd);
+                let message = format!(
+                    "`{name}` relates a value to others of its own type (`Self`), so it cannot hold a `{}`",
+                    self.show(&a)
+                );
+                let d = Diagnostic::error(codes::SELF_INTERFACE_VALUE, span, message).with_help(
+                    format!("use `{name}` as a bound instead: `fn f<T: {name}>(x: T)`"),
+                );
+                self.report(d);
+            }
             return;
         }
         if !self.infer.unify(&a, &x) {
@@ -1169,9 +1180,16 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             }
             self.out.method_refs.push((name.span, target));
         }
-        let (map, owner) = self.instantiate(method, span);
+        let (mut map, owner) = self.instantiate(method, span);
         if !bound_receiver {
             self.coerce(&recv, &owner, base.span);
+        }
+        if let Some(id) = &method.self_param {
+            map.insert(id.clone(), recv.clone());
+        }
+        if let Some(iface) = &method.derived {
+            self.obligations
+                .push((recv.clone(), iface.clone(), base.span));
         }
         if method
             .sig

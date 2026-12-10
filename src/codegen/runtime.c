@@ -627,6 +627,52 @@ static int map_eq(const obj *a, const obj *b) {
     return 1;
 }
 
+/* ------------------------------------------------------------ order */
+
+/* The order `compare` gives, as the interpreter's: numbers by value, floats
+ * by IEEE totalOrder, text by bytes, lists item by item, data by variant and
+ * then field by field. */
+static int value_cmp(char kind, int64_t a, int64_t b);
+
+static int obj_cmp(const obj *a, const obj *b) {
+    const writ_desc *d = a->desc;
+    if (d->kind == KIND_STRING) return (int)writ_str_cmp(a, b);
+    if (d->kind == KIND_LIST) {
+        int64_t n = a->slots[0] < b->slots[0] ? a->slots[0] : b->slots[0];
+        for (int64_t i = 0; i < n; i++) {
+            int c = value_cmp(item_kind(a), a->slots[2 + i], b->slots[2 + i]);
+            if (c) return c;
+        }
+        return (a->slots[0] > b->slots[0]) - (a->slots[0] < b->slots[0]);
+    }
+    if (d->kind == KIND_DATA) {
+        if (d->tag != b->desc->tag) return d->tag < b->desc->tag ? -1 : 1;
+        for (int64_t i = 0; i < d->nfields; i++) {
+            int c = value_cmp(d->kinds[i], a->slots[i], b->slots[i]);
+            if (c) return c;
+        }
+    }
+    return 0;
+}
+
+static int value_cmp(char kind, int64_t a, int64_t b) {
+    switch (kind) {
+    case F_INT:
+        if (!IS_BIG(a) && !IS_BIG(b)) return (a > b) - (a < b);
+        return (int)writ_int_cmp(a, b);
+    case F_FLOAT:
+        /* As Rust's f64::total_cmp. */
+        a ^= (int64_t)((uint64_t)(a >> 63) >> 1);
+        b ^= (int64_t)((uint64_t)(b >> 63) >> 1);
+        return (a > b) - (a < b);
+    case F_BOOL: return (a > b) - (a < b);
+    case F_HEAP: return obj_cmp((const obj *)a, (const obj *)b);
+    default: return 0;
+    }
+}
+
+int64_t writ_compare(int64_t kind, int64_t a, int64_t b) { return value_cmp((char)kind, a, b); }
+
 /* ------------------------------------------------------------ maps */
 
 obj *writ_map_new(const writ_desc *desc) {

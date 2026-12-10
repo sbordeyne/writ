@@ -155,6 +155,8 @@ pub enum RtOp {
     StrToInt(usize),
     /// A value as the interpreter prints it, as a string.
     Display(Ty),
+    /// `a, b`: -1, 0 or 1 as `compare` orders two values of the type.
+    Compare(Ty),
     ListLen,
     /// `list, index`: the item, retained. The index is checked before.
     ListAt,

@@ -52,6 +52,7 @@ const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_str_cmp", &['p', 'p'], &['i']),
     ("writ_str_len", &['p'], &['i']),
     ("writ_display", &['i', 'i'], &['p']),
+    ("writ_compare", &['i', 'i', 'i'], &['i']),
     ("writ_eq", &['p', 'p'], &['i']),
     ("writ_list_new", &['p', 'i'], &['p']),
     ("writ_list_len", &['p'], &['i']),
@@ -1153,6 +1154,13 @@ impl Gen<'_, '_, '_> {
                 let k = self.b.ins().iconst(types::I64, i64::from(kind(ty)));
                 let bits = self.slot_of(values[0], ty);
                 self.call1("writ_display", &[k, bits])?
+            }
+            RtOp::Compare(ty) => {
+                let k = self.b.ins().iconst(types::I64, i64::from(kind(ty)));
+                let a = self.slot_of(values[0], ty);
+                let b = self.slot_of(values[1], ty);
+                let c = self.call1("writ_compare", &[k, a, b])?;
+                self.b.ins().ishl_imm_u(c, 1)
             }
             RtOp::ListLen => {
                 let n = self.call1("writ_list_len", &values)?;

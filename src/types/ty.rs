@@ -15,6 +15,9 @@ pub const LIST: &str = "std.prelude::List";
 pub const OPTION: &str = "std.prelude::Option";
 pub const RESULT: &str = "std.prelude::Result";
 pub const RANGE: &str = "std.prelude::Range";
+pub const ORD: &str = "std.prelude::Ord";
+pub const EQ: &str = "std.prelude::Eq";
+pub const ORDERING: &str = "std.prelude::Ordering";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
@@ -42,6 +45,16 @@ impl Ty {
     }
 
     /// Replaces generic parameters by the types in `map`.
+    /// True when the generic parameter `id` occurs in the type.
+    pub fn mentions(&self, id: &str) -> bool {
+        match self {
+            Ty::Named(_, args) => args.iter().any(|a| a.mentions(id)),
+            Ty::Fn(params, ret) => params.iter().any(|p| p.mentions(id)) || ret.mentions(id),
+            Ty::Param(p, _) => p == id,
+            Ty::Var(_) | Ty::Error => false,
+        }
+    }
+
     pub fn subst(&self, map: &HashMap<String, Ty>) -> Ty {
         match self {
             Ty::Named(d, args) => Ty::Named(d.clone(), args.iter().map(|a| a.subst(map)).collect()),

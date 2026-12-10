@@ -237,6 +237,10 @@ ImplDecl      = "impl" [ GenericParams ] Type [ "for" Type ] NL (* `impl Iface f
 TestDecl      = "test" STRING [ Params ] "do" Block "end" "test" ;   (* params: capabilities only *)
 ```
 
+Inside an interface, the type name `Self` stands for the type implementing it (`fn compare(self, other:
+Self) -> Ordering`); inside an `impl`, for the target type. An interface whose methods mention `Self`
+beyond the receiver can only bound a type parameter (`T: Ord`), never be the type of a value (E0315).
+
 ### 3.5 Types and refinements
 
 ```ebnf

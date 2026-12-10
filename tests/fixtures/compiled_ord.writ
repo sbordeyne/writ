@@ -1,0 +1,103 @@
+pub interface Sized
+    intent "Things that can be compared by size."
+
+    fn bigger(self, other: Self) -> Bool
+        intent "Larger than other."
+end Sized
+
+pub record Crate
+    intent "A box with a side."
+    side: Int
+end Crate
+
+impl Sized for Crate
+    fn bigger(self, other: Self) -> Bool
+    do
+        self.side > other.side
+    end bigger
+end impl
+
+pub enum Rank
+    intent "A rank with an optional detail."
+    Low
+    Mid(String)
+    High { level: Int, tags: List<String> }
+end Rank
+
+pub record Person
+    intent "Someone, ordered by name then age."
+    name: String
+    age: Int
+end Person
+
+pub fn largest<T: Sized>(items: List<T> where nonempty) -> T
+    intent "The biggest item, the first one among equals."
+do
+    var best = items.at(0)
+    for x in items do
+        if x.bigger(best) then
+            best = x
+        end if
+    end for
+    best
+end largest
+
+pub fn smallest<T: Ord>(items: List<T> where nonempty) -> T
+    intent "The first item of the sorted list."
+do
+    items.sort().at(0)
+end smallest
+
+test "numbers and text" do
+    assert [5, -2, 9, 0, -2].sort() == [-2, -2, 0, 5, 9]
+    let huge = 100_000_000_000_000_000_000_000
+    assert [huge, -huge, 3].sort() == [-huge, 3, huge]
+    assert ["pear", "apple", "Zoo", "", "app"].sort() == ["", "Zoo", "app", "apple", "pear"]
+    assert [true, false, true].sort() == [false, true, true]
+    assert f"{[2.5, -0.0, 0.0, -1.0].sort()}" == "[-1, -0, 0, 2.5]"
+    assert 2.compare(2) == Equal
+    assert "b".compare("a") == Greater
+    assert 1.5.compare(2.5) == Less
+end test
+
+test "records, enums and lists" do
+    let people = [Person { name: "bo", age: 40 }, Person { name: "al", age: 50 }, Person { name: "bo", age: 30 }]
+    assert people.sort() == [Person { name: "al", age: 50 }, Person { name: "bo", age: 30 }, Person { name: "bo", age: 40 }]
+    let ranks = [High { level: 2, tags: ["x"] }, Mid("b"), Low, High { level: 2, tags: [] }, Mid("a")]
+    assert f"{ranks.sort()}" == "[Low, Mid(a), Mid(b), High { level: 2, tags: [] }, High { level: 2, tags: [x] }]"
+    assert [[2, 1], [1, 5, 0], [1, 5], []].sort() == [[], [1, 5], [1, 5, 0], [2, 1]]
+    assert [Some(3), None, Some(1)].sort() == [Some(1), Some(3), None]
+    assert smallest(["c", "a", "b"]) == "a"
+    assert smallest([Person { name: "x", age: 1 }]) == Person { name: "x", age: 1 }
+end test
+
+test "sorting by a key keeps equal items in order" do
+    let people = [Person { name: "bo", age: 40 }, Person { name: "al", age: 40 }, Person { name: "cy", age: 20 }]
+    let by_age = people.sort_by(fn(p) do p.age end fn)
+    assert by_age.map(fn(p) do p.name end fn) == ["cy", "bo", "al"]
+    var many: List<Int> = List.empty()
+    for i in 0..500 do
+        many = many.push(i * 7_919 % 503)
+    end for
+    let sorted_many = many.sort()
+    assert sorted_many.is_sorted()
+    assert sorted_many.len() == 500
+    assert sorted_many.at(0) == 0
+end test
+
+test "searching a sorted list" do
+    let xs = [1, 3, 3, 3, 8]
+    assert xs.lower_bound(3) == 1
+    assert xs.upper_bound(3) == 4
+    assert xs.lower_bound(0) == 0
+    assert xs.upper_bound(9) == 5
+    assert ["a", "c"].lower_bound("b") == 1
+end test
+
+test "interfaces with Self" do
+    assert largest([Crate { side: 2 }, Crate { side: 7 }, Crate { side: 7 }]) == Crate { side: 7 }
+end test
+
+test "searching an unsorted list breaks a precondition" do
+    assert [3, 1].lower_bound(2) == 1
+end test

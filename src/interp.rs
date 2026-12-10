@@ -1157,13 +1157,75 @@ impl<'e, 'a> Interp<'e, 'a> {
             Value::Data { owner, .. } => owner,
             _ => return None,
         };
-        let c = self.methods.get(&(owner.to_string(), name.to_string()))?;
+        let Some(c) = self.methods.get(&(owner.to_string(), name.to_string())) else {
+            return self.derived_method(v, name);
+        };
         Some(Callable {
             module: c.module,
             sig: c.sig,
             body: c.body,
             owner: c.owner.clone(),
         })
+    }
+
+    /// `compare` on a record, enum or list, which get `Ord` from their fields
+    /// (D113): the interface's method, run by the structural builtin.
+    fn derived_method(&self, v: &Value<'a>, name: &str) -> Option<Callable<'a>> {
+        if !matches!(v, Value::Data { .. } | Value::List(_)) {
+            return None;
+        }
+        let Some(Item::Interface { module, decl }) =
+            self.env.items.get(&DefId(ty::ORD.to_string()))
+        else {
+            return None;
+        };
+        let sig = decl.methods.iter().find(|s| s.name.name == name)?;
+        Some(Callable {
+            module: *module,
+            sig,
+            body: None,
+            owner: ty::ORD.to_string(),
+        })
+    }
+
+    /// The order `compare` gives: numbers by value, floats by IEEE
+    /// totalOrder, text by bytes, lists item by item, records field by field
+    /// and enums by variant, then fields.
+    fn order(&self, a: &Value<'a>, b: &Value<'a>) -> std::cmp::Ordering {
+        use Value::*;
+        use std::cmp::Ordering::Equal;
+        let variant = |ctor: &str| match self.env.items.get(&DefId(ctor.to_string())) {
+            Some(Item::Variant { index, .. }) => *index,
+            _ => 0,
+        };
+        match (a, b) {
+            (Int(x), Int(y)) => x.cmp(y),
+            (Int(_) | Big(_), Int(_) | Big(_)) => big_of(a).cmp(&big_of(b)),
+            (Float(x), Float(y)) => x.total_cmp(y),
+            (Bool(x), Bool(y)) => x.cmp(y),
+            (Str(x), Str(y)) => x.as_bytes().cmp(y.as_bytes()),
+            (List(xs), List(ys)) => xs
+                .iter()
+                .zip(ys.iter())
+                .map(|(x, y)| self.order(x, y))
+                .find(|o| *o != Equal)
+                .unwrap_or_else(|| xs.len().cmp(&ys.len())),
+            (
+                Data {
+                    ctor: c, fields: f, ..
+                },
+                Data {
+                    ctor: d, fields: g, ..
+                },
+            ) => variant(c).cmp(&variant(d)).then_with(|| {
+                f.iter()
+                    .zip(g.iter())
+                    .map(|((_, x), (_, y))| self.order(x, y))
+                    .find(|o| *o != Equal)
+                    .unwrap_or(Equal)
+            }),
+            _ => Equal,
+        }
     }
 
     fn eval_args(
@@ -1728,6 +1790,15 @@ impl<'e, 'a> Interp<'e, 'a> {
                 _ => return fail(format!("`unwrap` on {v}"), caller, span),
             },
             ("std.collections::Map", "empty", None) => Map(Rc::new(Vec::new())),
+            (_, "compare", Some(a)) => {
+                let b = arg(0).unwrap_or_else(unit);
+                let variant = match self.order(&a, &b) {
+                    std::cmp::Ordering::Less => "Less",
+                    std::cmp::Ordering::Equal => "Equal",
+                    std::cmp::Ordering::Greater => "Greater",
+                };
+                wrap(ty::ORDERING, variant, None)
+            }
             // Deterministic fakes (D069): a clock that starts at a fixed instant
             // and advances 1 ms per reading, and a seeded random generator.
             (CLOCK, "now", Some(Cap(..))) if self.host == Host::Real => {

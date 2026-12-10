@@ -267,6 +267,14 @@ impl<'a> Walker<'a> {
         index
     }
 
+    /// Binds `Self` as a type parameter whose id is `local:{at.lo}`.
+    fn bind_self(&mut self, at: Span) {
+        let index = self.new_local("Self", at, LocalKind::TypeParam, None);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.types.insert("Self".to_string(), index);
+        }
+    }
+
     fn bind_type(&mut self, name: &Ident) {
         if let Some(what) = self.visible_type(&name.name) {
             self.shadowing(&name.name, name.span, &what);
@@ -453,6 +461,8 @@ impl<'a> Walker<'a> {
                 self.expr(&c.value);
             }
             DeclKind::Interface(i) => self.generics_only(&i.generics, |w| {
+                // `Self`: the type implementing the interface.
+                w.bind_self(i.name.span);
                 for m in &i.methods {
                     w.fn_sig(m, None);
                 }
@@ -462,6 +472,8 @@ impl<'a> Walker<'a> {
                     w.ty(iface);
                 }
                 w.ty(&imp.target);
+                // `Self`: the target type (`Env::lower` reads it so).
+                w.bind_self(imp.target.span);
                 for m in &imp.methods {
                     let body = (!m.external).then_some(&m.decl.body);
                     w.fn_sig(&m.decl.sig, body);

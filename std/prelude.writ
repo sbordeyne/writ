@@ -106,3 +106,176 @@ end impl
 pub interface Capability
     intent "Marker for capability types: a value of one grants an effect. Only the standard library implements it."
 end Capability
+
+pub enum Ordering
+    intent "Where one value stands relative to another."
+    Less
+    Equal
+    Greater
+end Ordering
+
+pub interface Eq
+    intent "Equality that is reflexive: every value equals itself. Records, enums and lists are Eq when their fields or items are; Float is not, since NaN differs from itself."
+end Eq
+
+pub interface Ord
+    intent "A total order. Records compare field by field in declaration order, enums by variant then fields, lists item by item."
+
+    fn compare(self, other: Self) -> Ordering
+        intent "Less, Equal or Greater: where self stands relative to other."
+end Ord
+
+impl Eq for Int
+end impl
+
+impl Eq for String
+end impl
+
+impl Eq for Bool
+end impl
+
+impl Ord for Int
+    extern fn compare(self, other: Int) -> Ordering
+end impl
+
+impl Ord for Float
+    extern fn compare(self, other: Float) -> Ordering
+        intent "IEEE 754 totalOrder: -NaN, -inf, ..., -0.0, 0.0, ..., inf, NaN."
+end impl
+
+impl Ord for String
+    extern fn compare(self, other: String) -> Ordering
+        intent "Byte order of the UTF-8 text, as `<` orders strings."
+end impl
+
+impl Ord for Bool
+    extern fn compare(self, other: Bool) -> Ordering
+        intent "false before true."
+end impl
+
+impl<T: Ord> List<T>
+    pub fn is_sorted(self) -> Bool
+        intent "Every item is at most the next one. O(n)."
+    do
+        for i in 1..self.len() do
+            if self.at(i - 1).compare(self.at(i)) == Greater then
+                return false
+            end if
+        end for
+        true
+    end is_sorted
+
+    pub fn sort(self) -> List<T>
+        ensures result.len() == self.len()
+        ensures result.is_sorted()
+        intent "The items in ascending order; equal items keep their order (stable). O(n log n) time, O(n) space: bottom-up merge sort."
+    do
+        let n = self.len()
+        var items = self
+        var width = 1
+        while width < n do
+            var merged: List<T> = List.with_capacity(n)
+            var lo = 0
+            while lo < n do
+                let mid = if lo + width < n then lo + width else n end if
+                let hi = if mid + width < n then mid + width else n end if
+                var i = lo
+                var j = mid
+                while i < mid or j < hi do
+                    if j >= hi or (i < mid and items.at(i).compare(items.at(j)) != Greater) then
+                        merged = merged.push(items.at(i))
+                        i = i + 1
+                    else
+                        merged = merged.push(items.at(j))
+                        j = j + 1
+                    end if
+                end while
+                lo = hi
+            end while
+            items = merged
+            width = width * 2
+        end while
+        items
+    end sort
+
+    pub fn lower_bound(self, target: T) -> Int where >= 0
+        requires self.is_sorted()
+        ensures result <= self.len()
+        intent "The first position whose item is not less than target: where target would go, before any equal items. O(log n)."
+    do
+        var lo = 0
+        var hi = self.len()
+        while lo < hi do
+            let mid = lo + (hi - lo) / 2
+            if self.at(mid).compare(target) == Less then
+                lo = mid + 1
+            else
+                hi = mid
+            end if
+        end while
+        lo
+    end lower_bound
+
+    pub fn upper_bound(self, target: T) -> Int where >= 0
+        requires self.is_sorted()
+        ensures result <= self.len()
+        intent "The first position whose item is greater than target: where target would go, after any equal items. O(log n)."
+    do
+        var lo = 0
+        var hi = self.len()
+        while lo < hi do
+            let mid = lo + (hi - lo) / 2
+            if self.at(mid).compare(target) == Greater then
+                hi = mid
+            else
+                lo = mid + 1
+            end if
+        end while
+        lo
+    end upper_bound
+end impl
+
+impl<T> List<T>
+    pub fn sort_by<K: Ord>(self, key: fn(T) -> K) -> List<T>
+        ensures result.len() == self.len()
+        intent "The items ordered by their key, computed once per item; equal keys keep their order (stable). O(n log n)."
+    do
+        let n = self.len()
+        var keys: List<K> = List.with_capacity(n)
+        for x in self do
+            keys = keys.push(key(x))
+        end for
+        var order: List<Int> = List.with_capacity(n)
+        for i in 0..n do
+            order = order.push(i)
+        end for
+        var width = 1
+        while width < n do
+            var merged: List<Int> = List.with_capacity(n)
+            var lo = 0
+            while lo < n do
+                let mid = if lo + width < n then lo + width else n end if
+                let hi = if mid + width < n then mid + width else n end if
+                var i = lo
+                var j = mid
+                while i < mid or j < hi do
+                    if j >= hi or (i < mid and keys.at(order.at(i)).compare(keys.at(order.at(j))) != Greater) then
+                        merged = merged.push(order.at(i))
+                        i = i + 1
+                    else
+                        merged = merged.push(order.at(j))
+                        j = j + 1
+                    end if
+                end while
+                lo = hi
+            end while
+            order = merged
+            width = width * 2
+        end while
+        var out: List<T> = List.with_capacity(n)
+        for k in order do
+            out = out.push(self.at(k))
+        end for
+        out
+    end sort_by
+end impl

@@ -2361,6 +2361,75 @@ impl<'e, 'a> Lowering<'e, 'a> {
         None
     }
 
+    /// A method records, enums and lists get from their fields (`compare`).
+    fn derived_method(&self, name: &str) -> Option<MethodDecl<'a>> {
+        let Some(Item::Interface { module, decl }) =
+            self.env.items.get(&DefId(checked::ORD.to_string()))
+        else {
+            return None;
+        };
+        let sig = decl.methods.iter().find(|s| s.name.name == name)?;
+        Some(MethodDecl {
+            module: *module,
+            sig,
+            body: None,
+            generics: Vec::new(),
+        })
+    }
+
+    /// `Less`, `Equal` or `Greater` for a comparison result of -1, 0 or 1.
+    fn ordering(&mut self, cx: &mut Cx, e: &Expr, c: Operand, ret: Ty) -> R<Operand> {
+        let Ty::Obj(t) = ret else {
+            return Err(self.unsupported(cx.module, e.span, "`compare` here"));
+        };
+        let site = self.site(cx.module, e.span);
+        let res = cx.local(ret);
+        let variant = |v: usize| {
+            vec![Stmt::Set(
+                res,
+                Rvalue::New {
+                    ty: t,
+                    variant: v,
+                    fields: Vec::new(),
+                },
+            )]
+        };
+        let below = cx.set(
+            Ty::Bool,
+            Rvalue::Binary {
+                op: Op::Lt,
+                ty: Ty::Int,
+                lhs: c.clone(),
+                rhs: Operand::Int(0),
+                site: site.clone(),
+            },
+        );
+        let (els, ()) = cx.nested(|cx| {
+            let same = cx.set(
+                Ty::Bool,
+                Rvalue::Binary {
+                    op: Op::Eq,
+                    ty: Ty::Int,
+                    lhs: c,
+                    rhs: Operand::Int(0),
+                    site,
+                },
+            );
+            cx.emit(Stmt::If {
+                cond: same,
+                then: variant(1),
+                els: variant(2),
+            });
+            Ok(())
+        })?;
+        cx.emit(Stmt::If {
+            cond: below,
+            then: variant(0),
+            els,
+        });
+        Ok(Operand::Local(res))
+    }
+
     fn method_call(
         &mut self,
         cx: &mut Cx,
@@ -2380,7 +2449,10 @@ impl<'e, 'a> Lowering<'e, 'a> {
         if let Some(Item::Interface { .. }) = self.env.items.get(&owner) {
             return self.dispatch(cx, e, base, name, args, recv, recv_ty, &owner);
         }
-        let Some(method) = self.find_method(&owner, &name.name) else {
+        let Some(method) = self
+            .find_method(&owner, &name.name)
+            .or_else(|| self.derived_method(&name.name))
+        else {
             return self.field_call(cx, e, name, args, recv, recv_ty);
         };
         let ret = self.ty_of(cx, e)?;
@@ -2677,6 +2749,10 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (checked::LIST, "push") => rt(RtOp::ListPush, args),
             (MAP, "get") => rt(RtOp::MapGet(obj(ret)), args),
             (MAP, "insert") => rt(RtOp::MapInsert, args),
+            (_, "compare") => {
+                let c = cx.set(Ty::Int, rt(RtOp::Compare(recv_ty), args));
+                return self.ordering(cx, e, c, ret);
+            }
             (checked::LIST, "first") => return self.first(cx, e, recv, recv_ty, ret),
             (checked::LIST, "map") => {
                 let site = self.site(m, e.span);

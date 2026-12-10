@@ -2,7 +2,7 @@
 //! `impl`, and the translation of AST types into `Ty` through the resolution.
 
 use super::TypeInput;
-use super::ty::Ty;
+use super::ty::{self, Ty};
 use crate::ast::*;
 use crate::resolve::DefId;
 use crate::span::Span;
@@ -71,7 +71,16 @@ pub(crate) struct MethodRef<'a> {
     pub owner_generics: Vec<String>,
     /// The type of `self`, in terms of `owner_generics`.
     pub owner_ty: Ty,
+    /// For a method declared by an interface: the id of its `Self`, which
+    /// stands for the receiver's type.
+    pub self_param: Option<String>,
+    /// For a method a record, enum or `List` gets from its fields (`Ord`):
+    /// the interface, whose bound the receiver must satisfy.
+    pub derived: Option<DefId>,
 }
+
+/// Interfaces records and enums implement when all their fields do (D113).
+pub(crate) const DERIVED: [&str; 2] = [ty::ORD, ty::EQ];
 
 pub(crate) struct Env<'a> {
     pub modules: Vec<ModuleEnv<'a>>,
@@ -80,6 +89,10 @@ pub(crate) struct Env<'a> {
     pub impls: Vec<ImplInfo<'a>>,
     /// Interfaces each generic parameter is bound by (`T: Eq + Hash`), by parameter id.
     pub bounds: HashMap<String, Vec<DefId>>,
+    /// The `Self` of each impl, by (module, its local id): the impl's target.
+    impl_self: HashMap<(usize, String), &'a Type>,
+    /// The id of each interface's `Self` parameter.
+    pub iface_self: HashMap<DefId, String>,
 }
 
 fn item_id(module: &str, path: &[&str]) -> DefId {
@@ -94,6 +107,8 @@ impl<'a> Env<'a> {
             items: HashMap::new(),
             impls: Vec::new(),
             bounds: HashMap::new(),
+            impl_self: HashMap::new(),
+            iface_self: HashMap::new(),
         };
         for m in inputs {
             let mut refs = HashMap::new();
@@ -142,7 +157,14 @@ impl<'a> Env<'a> {
                 self.collect_bounds(module, generics);
             }
 
+            if let DeclKind::Interface(i) = &decl.kind {
+                let def = item_id(&self.module_names[module], &[&i.name.name]);
+                let id = format!("{module}#local:{}", i.name.span.lo);
+                self.iface_self.insert(def, id);
+            }
             if let DeclKind::Impl(imp) = &decl.kind {
+                let key = (module, format!("local:{}", imp.target.span.lo));
+                self.impl_self.insert(key, &imp.target);
                 let target = self.head_def(module, &imp.target);
                 let iface = imp
                     .interface
@@ -239,12 +261,81 @@ impl<'a> Env<'a> {
     /// True if `ty` satisfies the bound `iface`: it implements it, is it, or is
     /// a generic parameter bound by it. Unknown types satisfy everything.
     pub(crate) fn satisfies(&self, ty: &Ty, iface: &DefId) -> bool {
+        self.satisfies_seen(ty, iface, &mut Vec::new())
+    }
+
+    /// `satisfies`, assuming the types in `seen` do (a recursive type
+    /// derives an interface when its other fields do).
+    fn satisfies_seen(&self, ty: &Ty, iface: &DefId, seen: &mut Vec<DefId>) -> bool {
         match ty {
-            Ty::Named(def, _) => def == iface || self.implements(def, iface),
+            Ty::Named(def, args) => {
+                def == iface || self.implements(def, iface) || self.derives(def, args, iface, seen)
+            }
             Ty::Param(id, _) => self.bounds.get(id).is_some_and(|b| b.contains(iface)),
             Ty::Var(_) | Ty::Error => true,
             Ty::Fn(..) => false,
         }
+    }
+
+    /// True when a record, enum or `List` gets `iface` from its fields (and
+    /// a `Map` gets `Eq` from its keys and values).
+    fn derives(&self, def: &DefId, args: &[Ty], iface: &DefId, seen: &mut Vec<DefId>) -> bool {
+        if !DERIVED.contains(&iface.0.as_str()) {
+            return false;
+        }
+        if def.0 == ty::LIST || (def.0 == "std.collections::Map" && iface.0 == ty::EQ) {
+            return args.iter().all(|a| self.satisfies_seen(a, iface, seen));
+        }
+        if seen.contains(def) {
+            return true;
+        }
+        let map = self.subst_for(def, args);
+        let fields: Vec<Ty> = match self.items.get(def) {
+            Some(Item::Record { module, decl }) => decl
+                .fields
+                .iter()
+                .map(|f| self.lower(*module, &f.ty))
+                .collect(),
+            Some(Item::Enum { module, decl }) => decl
+                .variants
+                .iter()
+                .flat_map(|v| match &v.payload {
+                    VariantPayload::Unit => Vec::new(),
+                    VariantPayload::Positional(t) => vec![self.lower(*module, t)],
+                    VariantPayload::Fields(fs) => {
+                        fs.iter().map(|f| self.lower(*module, &f.ty)).collect()
+                    }
+                })
+                .collect(),
+            _ => return false,
+        };
+        seen.push(def.clone());
+        let all = fields
+            .iter()
+            .all(|f| self.satisfies_seen(&f.subst(&map), iface, seen));
+        seen.pop();
+        all
+    }
+
+    /// True when an interface's methods mention `Self` beyond the receiver:
+    /// its values could not say which type `Self` is, so it is only a bound.
+    pub(crate) fn uses_self(&self, iface: &DefId) -> bool {
+        let Some(Item::Interface { module, decl }) = self.items.get(iface) else {
+            return false;
+        };
+        let Some(id) = self.iface_self.get(iface) else {
+            return false;
+        };
+        let mentions = |t: &Ty| t.mentions(id);
+        decl.methods.iter().any(|sig| {
+            sig.params.iter().any(|p| match p {
+                Param::Named { ty, .. } => mentions(&self.lower(*module, ty)),
+                _ => false,
+            }) || sig
+                .ret
+                .as_ref()
+                .is_some_and(|r| mentions(&self.lower(*module, r)))
+        })
     }
 
     /// The definition a type names, looking through aliases.
@@ -312,6 +403,9 @@ impl<'a> Env<'a> {
                     return Ty::Error;
                 };
                 if def.0.starts_with("local:") {
+                    if let Some(target) = self.impl_self.get(&(module, def.0.clone())) {
+                        return self.lower(module, target);
+                    }
                     return Ty::Param(format!("{module}#{}", def.0), ident.name.clone());
                 }
                 match self.items.get(def) {
@@ -370,6 +464,36 @@ impl<'a> Env<'a> {
                     sig: &m.decl.sig,
                     owner_generics: owner_generics.clone(),
                     owner_ty: owner_ty.clone(),
+                    self_param: None,
+                    derived: None,
+                });
+            }
+        }
+        let derives = matches!(
+            self.items.get(def),
+            Some(Item::Record { .. } | Item::Enum { .. })
+        ) || def.0 == ty::LIST;
+        for iface in DERIVED.iter().map(|i| DefId(i.to_string())) {
+            if !derives || self.implements(def, &iface) {
+                continue;
+            }
+            let Some(Item::Interface { module, decl }) = self.items.get(&iface) else {
+                continue;
+            };
+            let owner_generics = match self.items.get(def) {
+                Some(Item::Record { module, decl }) => self.generic_ids(*module, &decl.generics),
+                Some(Item::Enum { module, decl }) => self.generic_ids(*module, &decl.generics),
+                Some(Item::Extern { module, decl }) => self.generic_ids(*module, &decl.generics),
+                _ => Vec::new(),
+            };
+            for sig in &decl.methods {
+                out.push(MethodRef {
+                    module: *module,
+                    sig,
+                    owner_generics: owner_generics.clone(),
+                    owner_ty: Ty::Named(def.clone(), self.type_params(def)),
+                    self_param: self.iface_self.get(&iface).cloned(),
+                    derived: Some(iface.clone()),
                 });
             }
         }
@@ -382,6 +506,8 @@ impl<'a> Env<'a> {
                     sig,
                     owner_generics: owner_generics.clone(),
                     owner_ty: owner_ty.clone(),
+                    self_param: self.iface_self.get(def).cloned(),
+                    derived: None,
                 });
             }
         }

@@ -570,3 +570,61 @@ fn a_list_loop_invariant_cannot_mention_the_item() {
             .contains("0..items.len()")
     );
 }
+
+const BIGGER: &str = "interface Sized\n    fn bigger(self, other: Self) -> Bool\n        intent \"Larger than other.\"\nend Sized\n\nrecord Box\n    side: Int\nend Box\n\nimpl Sized for Box\n    fn bigger(self, other: Self) -> Bool\n    do\n        self.side > other.side\n    end bigger\nend impl\n\nfn largest<T: Sized>(a: T, b: T) -> T\ndo\n    if a.bigger(b) then a else b end if\nend largest\n\n";
+
+#[test]
+fn self_stands_for_the_implementing_type() {
+    ok(&format!(
+        "{BIGGER}fn main_box() -> Box\ndo\n    largest(a: Box {{ side: 1 }}, b: Box {{ side: 2 }})\nend main_box\n"
+    ));
+    // `other: Self` in the impl is `Box`: a `Box` field is reachable, an Int is not a `Box`.
+    assert_eq!(
+        codes(&format!(
+            "{BIGGER}fn wrong(b: Box) -> Bool\ndo\n    b.bigger(3)\nend wrong\n"
+        )),
+        ["E0300"]
+    );
+}
+
+#[test]
+fn an_interface_using_self_is_only_a_bound() {
+    assert_eq!(
+        codes(&format!(
+            "{BIGGER}fn hold(s: Sized) -> Sized\ndo\n    s\nend hold\n\nfn make() -> Sized\ndo\n    hold(Box {{ side: 1 }})\nend make\n"
+        )),
+        ["E0315"]
+    );
+    let report = check_source(
+        "main",
+        "fn first<T: Ord>(xs: List<T> where nonempty) -> T\ndo\n    xs.sort().at(0)\nend first\n\nfn f() -> Ord\ndo\n    3\nend f\n",
+    );
+    let d = report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E0315")
+        .expect("E0315");
+    assert!(
+        d.message
+            .contains("`Ord` relates a value to others of its own type")
+    );
+}
+
+#[test]
+fn records_and_enums_are_ordered_when_their_fields_are() {
+    ok(
+        "record P\n    x: Int\n    name: String\nend P\n\nenum E\n    A(P)\n    B { items: List<Float> }\nend E\n\nfn sorted_ps(ps: List<P>) -> List<P>\ndo\n    ps.sort()\nend sorted_ps\n\nfn sorted_es(es: List<E>) -> List<E>\ndo\n    es.sort()\nend sorted_es\n\nfn order(a: Option<P>, b: Option<P>) -> Ordering\ndo\n    a.compare(b)\nend order\n",
+    );
+    assert_eq!(
+        codes(
+            "record F\n    f: fn(Int) -> Int\nend F\n\nfn bad(fs: List<F>) -> List<F>\ndo\n    fs.sort()\nend bad\n"
+        ),
+        ["E0313"]
+    );
+    assert_eq!(
+        codes(
+            "record F\n    f: fn(Int) -> Int\nend F\n\nfn bad(a: F, b: F) -> Ordering\ndo\n    a.compare(b)\nend bad\n"
+        ),
+        ["E0313"]
+    );
+}
