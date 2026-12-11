@@ -2850,7 +2850,12 @@ impl<'e, 'a> Lowering<'e, 'a> {
             let args = values.into_iter().map(|(_, v, _)| v).collect();
             return self.call_closure(cx, f, args, ret, site);
         };
-        let base_def = self.env.def_at(m, base.span).cloned();
+        // A nested type (`Url.Query.parse`) is named by its last segment, as in the interpreter.
+        let base_span = match &base.kind {
+            ExprKind::Field { name, .. } => name.span,
+            _ => base.span,
+        };
+        let base_def = self.env.def_at(m, base_span).cloned();
         let static_type = base_def.as_ref().filter(|d| {
             matches!(
                 self.env.items.get(d),

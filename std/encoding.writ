@@ -154,3 +154,84 @@ impl Hex
         end if
     end digit
 end impl
+
+pub extern type Percent
+    intent "Percent-encoding (RFC 3986): bytes outside a safe set written as %XX."
+
+pub record Percent.Error
+    intent "Why text is not percent-encoded UTF-8: the position of the first character that does not fit."
+    at: Int where >= 0
+    message: String
+end Error
+
+impl Percent
+    pub fn encode(text: String) -> String
+        ensures Percent.decode(result) == Ok(text)
+        intent "The UTF-8 bytes of text, each written as %XX (upper-case hexadecimal) unless it is an unreserved character: a letter, a digit, - . _ or ~."
+    do
+        let digits = "0123456789ABCDEF".codes()
+        let b = text.to_bytes()
+        var out: List<Int> = List.empty()
+        for i in 0..b.len() do
+            let c = b.at(i)
+            if Percent.unreserved(c) then
+                out = out.push(c)
+            else
+                out = out.push(37)
+                out = out.push(digits.at(c / 16))
+                out = out.push(digits.at(c % 16))
+            end if
+        end for
+        String.from_codes(out).unwrap()
+    end encode
+
+    pub fn decode(text: String) -> Result<String, Percent.Error>
+        intent "The text that percent-encoded text stands for: each %XX is a byte, and the bytes must be UTF-8."
+    do
+        let cs = text.codes()
+        var bytes: List<Int> = List.empty()
+        var i = 0
+        while i < cs.len()
+            decreases cs.len() - i
+        do
+            let c = cs.at(i)
+            if c == 37 then
+                let value = if i + 2 < cs.len() then
+                    Percent.hex(high: cs.at(i + 1), low: cs.at(i + 2))
+                else
+                    -1
+                end if
+                if value < 0 then
+                    return Err(Percent.Error { at: i, message: "% must be followed by two hexadecimal digits" })
+                end if
+                bytes = bytes.push(value)
+                i = i + 3
+            else
+                for x in String.from_codes([c]).unwrap().to_bytes().to_list() do
+                    bytes = bytes.push(x)
+                end for
+                i = i + 1
+            end if
+        end while
+        match Bytes.of(bytes).to_text()
+        case Ok(t) then
+            Ok(t)
+        case Err(_) then
+            Err(Percent.Error { at: 0, message: "the bytes are not UTF-8" })
+        end match
+    end decode
+
+    fn unreserved(c: Int) -> Bool
+        intent "True for the bytes RFC 3986 never encodes."
+    do
+        (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 45 or c == 46 or c == 95 or c == 126
+    end unreserved
+
+    fn hex(high: Int, low: Int) -> Int
+        intent "The byte two hexadecimal digits stand for, or -1."
+    do
+        let h = Hex.digit(high)
+        let l = Hex.digit(low)
+        if h < 0 or l < 0 then -1 else h * 16 + l end if
+    end hex
+end impl

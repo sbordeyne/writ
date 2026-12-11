@@ -103,6 +103,7 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
         "tests/fixtures/compiled_text.writ",
         "tests/fixtures/compiled_math.writ",
         "tests/fixtures/compiled_regex.writ",
+        "tests/fixtures/compiled_url.writ",
     ];
     // Fixtures are independent: check them on a few threads at a time.
     let next = std::sync::atomic::AtomicUsize::new(0);

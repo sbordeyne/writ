@@ -1,0 +1,409 @@
+use std.data.Data
+use std.data.FromData
+use std.encoding.Percent
+
+pub record Url
+    intent "A URL, split into its parts. The path is kept percent-encoded, as it is written; the query is kept decoded, as name and value pairs."
+    scheme: String
+    user: Option<String>
+    host: String
+    port: Option<Int where 1..65_536>
+    path: String
+    query: Url.Query
+    fragment: Option<String>
+end Url
+
+pub record Url.Query
+    intent "The name=value pairs of a query string, in order; a name may repeat."
+    pairs: List<Url.Param>
+end Query
+
+pub record Url.Param
+    intent "One name=value pair of a query string, decoded."
+    name: String
+    value: String
+end Param
+
+pub record Url.Error
+    intent "Why text is not a URL: the position of the problem and what it is."
+    at: Int where >= 0
+    message: String
+end Error
+
+impl Url
+    pub fn parse(text: String) -> Result<Url, Url.Error>
+        intent "The URL in text (WHATWG URL rules for the common cases): the scheme and host lower-cased, http, https, ws and wss default ports dropped, . and .. segments of the path resolved, characters a path cannot hold percent-encoded, backslashes read as slashes in special schemes, and spaces and control characters at either end ignored. International domain names are not supported yet."
+    do
+        let cs = text.trim().codes()
+        var i = 0
+        while i < cs.len() and Url.scheme_char(code: cs.at(i), first: i == 0) do
+            i = i + 1
+        end while
+        if i == 0 or i >= cs.len() or cs.at(i) != 58 then
+            return Err(Url.Error { at: 0, message: "a URL starts with a scheme and a colon, like https:" })
+        end if
+        let scheme = Url.span(codes: cs, from: 0, to: i).to_lower()
+        let special = Url.special(scheme)
+        var rest = Url.span(codes: cs, from: i + 1, to: cs.len())
+        if special then
+            rest = rest.replace(old: "\\", new: "/")
+        end if
+        var fragment: Option<String> = None
+        match rest.find("#")
+        case Some(k) then
+            fragment = Some(rest.slice(from: k + 1, to: rest.len()))
+            rest = rest.slice(from: 0, to: k)
+        case None then
+            fragment = None
+        end match
+        var query = Url.Query { pairs: [] }
+        match rest.find("?")
+        case Some(k) then
+            query = Url.Query.parse(rest.slice(from: k + 1, to: rest.len()))
+            rest = rest.slice(from: 0, to: k)
+        case None then
+            query = query
+        end match
+        var user: Option<String> = None
+        var host = ""
+        var port: Option<Int where 1..65_536> = None
+        var path = rest
+        if rest.starts_with("//") or (special and rest.starts_with("/")) then
+            var after = rest
+            while after.starts_with("/") do
+                after = after.slice(from: 1, to: after.len())
+            end while
+            let slash = after.find("/")
+            let authority = match slash
+            case Some(k) then
+                after.slice(from: 0, to: k)
+            case None then
+                after
+            end match
+            path = match slash
+            case Some(k) then
+                after.slice(from: k, to: after.len())
+            case None then
+                ""
+            end match
+            var hostport = authority
+            match authority.find("@")
+            case Some(k) then
+                user = Some(authority.slice(from: 0, to: k))
+                hostport = authority.slice(from: k + 1, to: authority.len())
+            case None then
+                user = None
+            end match
+            let colon = if hostport.starts_with("[") then
+                match hostport.find("]:")
+                case Some(k) then
+                    Some(k + 1)
+                case None then
+                    None
+                end match
+            else
+                hostport.find(":")
+            end if
+            match colon
+            case Some(k) then
+                host = hostport.slice(from: 0, to: k)
+                let digits = hostport.slice(from: k + 1, to: hostport.len())
+                if not digits.is_empty() then
+                    match digits.to_int()
+                    case Ok(n) then
+                        if n < 0 or n > 65_535 or digits.starts_with("+") or digits.starts_with("-") then
+                            return Err(Url.Error { at: i + 1, message: "the port is not a number from 0 to 65535" })
+                        end if
+                        if n > 0 and n != Url.default_port(scheme) then
+                            port = Some(n)
+                        end if
+                    case Err(_) then
+                        return Err(Url.Error { at: i + 1, message: "the port is not a number from 0 to 65535" })
+                    end match
+                end if
+            case None then
+                host = hostport
+            end match
+            host = host.to_lower()
+            for c in host.codes() do
+                if c > 126 or c == 32 or c == 37 or c == 60 or c == 62 or c == 94 or c == 124 then
+                    return Err(
+                        Url.Error { at: i + 1, message: "the host has a character a host cannot hold (international domain names are not supported yet)" }
+                    )
+                end if
+            end for
+            if special and host.is_empty() and scheme != "file" then
+                return Err(Url.Error { at: i + 1, message: "this scheme needs a host" })
+            end if
+            path = Url.resolve_dots(path)
+            if path.is_empty() and special then
+                path = "/"
+            end if
+        end if
+        Ok(Url { scheme, user, host, port, path: Url.encode_path(path), query, fragment })
+    end parse
+
+    pub fn to_string(self) -> String
+        intent "The URL as text: scheme, //, user, host and port when there is a host, then path, ?query and #fragment."
+    do
+        var out = self.scheme + ":"
+        if not self.host.is_empty() or Url.special(self.scheme) then
+            out = out + "//"
+            match self.user
+            case Some(u) then
+                out = out + u + "@"
+            case None then
+                out = out
+            end match
+            out = out + self.host
+            match self.port
+            case Some(p) then
+                out = out + ":" + f"{p}"
+            case None then
+                out = out
+            end match
+        end if
+        out = out + self.path
+        if self.query.pairs.len() > 0 then
+            out = out + "?" + self.query.to_string()
+        end if
+        match self.fragment
+        case Some(f) then
+            out + "#" + f
+        case None then
+            out
+        end match
+    end to_string
+
+    pub fn join(self, reference: String) -> Result<Url, Url.Error>
+        intent "The URL that reference points to when read relative to this one (RFC 3986 section 5.2): a full URL stands alone, //host keeps the scheme, /path keeps the host, ?query keeps the path, #fragment keeps the rest, and a relative path is merged with this path's directory."
+    do
+        let r = reference.trim()
+        if Url.parse(r).is_ok() then
+            return Url.parse(r)
+        end if
+        let base = self with { fragment: None }
+        if r.starts_with("//") then
+            return Url.parse(self.scheme + ":" + r)
+        end if
+        if r.starts_with("#") then
+            return Ok(self with { fragment: Some(r.slice(from: 1, to: r.len())) })
+        end if
+        let root = Url.parse(base.with_path_query(path: "/", query: "").to_string())?
+        if r.starts_with("?") then
+            return Url.parse(self.with_path_query(path: self.path, query: "").to_string() + r)
+        end if
+        if r.starts_with("/") then
+            return Url.parse(root.to_string().slice(from: 0, to: root.to_string().len() - 1) + r)
+        end if
+        let dir = match self.path.split("/").last()
+        case Some(last) then
+            self.path.slice(from: 0, to: self.path.len() - last.len())
+        case None then
+            "/"
+        end match
+        let prefix = root.to_string()
+        Url.parse(prefix.slice(from: 0, to: prefix.len() - 1) + Url.resolve_dots(dir + r))
+    end join
+
+    fn with_path_query(self, path: String, query: String) -> Url
+        intent "This URL with another path, its query emptied and no fragment."
+    do
+        self with { path, query: Url.Query { pairs: [] }, fragment: None }
+    end with_path_query
+
+    fn special(scheme: String) -> Bool
+        intent "True for the schemes WHATWG treats specially, which always have a host."
+    do
+        scheme == "http" or scheme == "https" or scheme == "ws" or scheme == "wss" or scheme == "ftp" or scheme == "file"
+    end special
+
+    fn default_port(scheme: String) -> Int
+        intent "The port a special scheme uses when none is written, or -1."
+    do
+        if scheme == "http" or scheme == "ws" then
+            80
+        else if scheme == "https" or scheme == "wss" then
+            443
+        else if scheme == "ftp" then
+            21
+        else
+            -1
+        end if
+    end default_port
+
+    fn scheme_char(code: Int, first: Bool) -> Bool
+        intent "True for the characters a scheme may hold: a letter first, then letters, digits, + - and ."
+    do
+        let letter = (code >= 65 and code <= 90) or (code >= 97 and code <= 122)
+        letter or (not first and ((code >= 48 and code <= 57) or code == 43 or code == 45 or code == 46))
+    end scheme_char
+
+    fn span(codes: List<Int>, from: Int, to: Int) -> String
+        intent "The text of codes from up to to."
+    do
+        var out: List<Int> = List.empty()
+        for i in from..to do
+            out = out.push(codes.at(i))
+        end for
+        String.from_codes(out).unwrap()
+    end span
+
+    fn resolve_dots(path: String) -> String
+        intent "The path with . and .. segments resolved (RFC 3986 remove_dot_segments); a .. at the top stays at the top."
+    do
+        if path.is_empty() then
+            return path
+        end if
+        let parts = path.split("/")
+        var kept: List<String> = List.empty()
+        for i in 0..parts.len() do
+            let p = parts.at(i)
+            let last = i + 1 == parts.len()
+            if p == "." or p == "%2e" or p == "%2E" then
+                if last then
+                    kept = kept.push("")
+                end if
+            else if p == ".." or p == "%2e%2e" or p == "%2E%2E" then
+                if kept.len() > 1 then
+                    kept = kept.remove_last()
+                end if
+                if last then
+                    kept = kept.push("")
+                end if
+            else
+                kept = kept.push(p)
+            end if
+        end for
+        let joined = kept.join("/")
+        if path.starts_with("/") and not joined.starts_with("/") then
+            "/" + joined
+        else
+            joined
+        end if
+    end resolve_dots
+
+    fn encode_path(path: String) -> String
+        intent "The path with the characters a path cannot hold (controls, space, \" # < > ? ` { } and non-ASCII) percent-encoded; existing %XX are kept."
+    do
+        let digits = "0123456789ABCDEF".codes()
+        let b = path.to_bytes()
+        var out: List<Int> = List.empty()
+        for i in 0..b.len() do
+            let c = b.at(i)
+            if c <= 32 or c >= 127 or c == 34 or c == 35 or c == 60 or c == 62 or c == 63 or c == 96 or c == 123 or c == 125 then
+                out = out.push(37)
+                out = out.push(digits.at(c / 16))
+                out = out.push(digits.at(c % 16))
+            else
+                out = out.push(c)
+            end if
+        end for
+        String.from_codes(out).unwrap()
+    end encode_path
+end impl
+
+impl Url.Query
+    pub fn parse(text: String) -> Url.Query
+        intent "The pairs of a query string (application/x-www-form-urlencoded): split on &, then on the first =; + is a space and %XX a byte; a malformed %XX is kept as written."
+    do
+        var pairs: List<Url.Param> = List.empty()
+        for part in text.split("&") do
+            if part.is_empty() then
+                continue
+            end if
+            match part.find("=")
+            case Some(k) then
+                pairs = pairs.push(
+                    Url.Param { name: Url.Query.decoded(part.slice(from: 0, to: k)), value: Url.Query.decoded(part.slice(from: k + 1, to: part.len())) }
+                )
+            case None then
+                pairs = pairs.push(Url.Param { name: Url.Query.decoded(part), value: "" })
+            end match
+        end for
+        Url.Query { pairs }
+    end parse
+
+    pub fn get(self, name: String) -> Option<String>
+        intent "The value of the first pair with this name."
+    do
+        for p in self.pairs do
+            if p.name == name then
+                return Some(p.value)
+            end if
+        end for
+        None
+    end get
+
+    pub fn all(self, name: String) -> List<String>
+        intent "The values of every pair with this name, in order."
+    do
+        var out: List<String> = List.empty()
+        for p in self.pairs do
+            if p.name == name then
+                out = out.push(p.value)
+            end if
+        end for
+        out
+    end all
+
+    pub fn add(self, name: String, value: String) -> Url.Query
+        intent "The query with one more pair at the end."
+    do
+        Url.Query { pairs: self.pairs.push(Url.Param { name, value }) }
+    end add
+
+    pub fn decode<T: FromData>(self) -> Result<T, Data.Error>
+        intent "The pairs as a value of type T, by Data.decode_text: names are fields, values are text read as the fields' types, and a repeated name is a list."
+    do
+        var names: List<String> = List.empty()
+        for p in self.pairs do
+            if not names.contains(p.name) then
+                names = names.push(p.name)
+            end if
+        end for
+        var entries: List<Data.Entry> = List.empty()
+        for n in names do
+            let values = self.all(n)
+            let value = if values.len() == 1 then
+                Data.Text(values.at(0))
+            else
+                Data.List(values.map(fn(v) do Data.Text(v) end fn))
+            end if
+            entries = entries.push(Data.Entry { key: n, value })
+        end for
+        Data.Table(entries).decode_text()
+    end decode
+
+    pub fn to_string(self) -> String
+        intent "The pairs as a query string: name=value (or name alone for an empty value) joined by &, with spaces as + and other bytes outside letters, digits and - . _ ~ percent-encoded."
+    do
+        var parts: List<String> = List.empty()
+        for p in self.pairs do
+            parts = parts.push(if p.value.is_empty() then
+                Url.Query.encoded(p.name)
+            else
+                Url.Query.encoded(p.name) + "=" + Url.Query.encoded(p.value)
+            end if)
+        end for
+        parts.join("&")
+    end to_string
+
+    fn encoded(text: String) -> String
+        intent "Form encoding: Percent.encode with spaces as +."
+    do
+        Percent.encode(text).replace(old: "%20", new: "+")
+    end encoded
+
+    fn decoded(text: String) -> String
+        intent "Form decoding, keeping a malformed %XX or bad UTF-8 as written."
+    do
+        let spaced = text.replace(old: "+", new: " ")
+        match Percent.decode(spaced)
+        case Ok(t) then
+            t
+        case Err(_) then
+            spaced
+        end match
+    end decoded
+end impl

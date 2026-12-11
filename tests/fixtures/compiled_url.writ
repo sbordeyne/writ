@@ -1,0 +1,62 @@
+use std.data.Data
+use std.encoding.Percent
+use std.url.Url
+
+pub record Search
+    intent "A search request."
+    q: String
+    page: Int where >= 1
+    tags: List<String>
+end Search
+
+fn shown(text: String) -> String
+    intent "The URL written back, or the error."
+do
+    match Url.parse(text)
+    case Ok(u) then
+        u.to_string()
+    case Err(e) then
+        f"{e}"
+    end match
+end shown
+
+test "parsing and writing" do
+    assert shown("HTTPS://User@Example.COM:443/a/./b/../c d?x=1&y=a+b%21#top") == "https://User@example.com/a/c%20d?x=1&y=a+b%21#top"
+    assert shown("http://example.com") == "http://example.com/"
+    assert shown("http://[::1]:8080/x") == "http://[::1]:8080/x"
+    assert shown("mailto:bob@example.com") == "mailto:bob@example.com"
+    assert shown("http:\\\\host\\path") == "http://host/path"
+    let u = Url.parse("https://api.example.com:8443/v1/items?id=7#frag").unwrap()
+    assert u.host == "api.example.com" and u.port == Some(8_443) and u.path == "/v1/items"
+    assert u.query.get("id") == Some("7") and u.fragment == Some("frag")
+end test
+
+test "errors" do
+    assert shown("no scheme") == "Error { at: 0, message: a URL starts with a scheme and a colon, like https: }"
+    assert shown("http://h:99999/") == "Error { at: 5, message: the port is not a number from 0 to 65535 }"
+    assert shown("http://") == "Error { at: 5, message: this scheme needs a host }"
+    assert shown("http:///x") == "http://x/"
+end test
+
+test "references" do
+    let base = Url.parse("http://a/b/c/d;p?q").unwrap()
+    let joined = ["g", "./g", "g/", "/g", "//g", "?y", "g?y", "#s", "../g", "../../../g"].map(
+        fn(r) do base.join(r).unwrap().to_string() end fn
+    )
+    assert joined == ["http://a/b/c/g", "http://a/b/c/g", "http://a/b/c/g/", "http://a/g", "http://g/", "http://a/b/c/d;p?y", "http://a/b/c/g?y", "http://a/b/c/d;p?q#s", "http://a/b/g", "http://a/g"]
+end test
+
+test "queries" do
+    let q = Url.parse("http://h/s?q=writ+lang&page=2&tags=a&tags=b").unwrap().query
+    assert q.get("q") == Some("writ lang") and q.all("tags") == ["a", "b"] and q.get("zz") == None
+    let s: Result<Search, Data.Error> = q.decode()
+    assert s == Ok(Search { q: "writ lang", page: 2, tags: ["a", "b"] })
+    assert q.add(name: "x y", value: "1&2").to_string() == "q=writ+lang&page=2&tags=a&tags=b&x+y=1%262"
+end test
+
+test "percent encoding" do
+    assert Percent.encode("a b/é~") == "a%20b%2F%C3%A9~"
+    assert Percent.decode("%C3%A9%20") == Ok("é ")
+    assert Percent.decode("%G1") == Err(Percent.Error { at: 0, message: "% must be followed by two hexadecimal digits" })
+    assert Percent.decode("%FF") == Err(Percent.Error { at: 0, message: "the bytes are not UTF-8" })
+end test
