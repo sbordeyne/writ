@@ -215,7 +215,7 @@ Ranked by how much they will hurt the next milestones.
 13. ~~**`writ verify` proves partial correctness.**~~ *Resolved in Iteration 18: optional `decreases`
     clauses on functions and `while` loops are checked and proved (D117). Mutual recursion is not covered.*
 14. **Compiled code does not cover everything yet:** interfaces implemented by primitives or generic
-    types, and named functions with preconditions used as values, are E0600 for `writ build`. Every
+    types are E0600 for `writ build` (functions with preconditions compile as values since D140). Every
     capability compiles; `Db` tables live in memory, as under `writ run`. `writ run` runs any program meanwhile. Linking needs a C compiler. `Net` under `writ
     run` speaks plain HTTP only: `https://` waits for TLS (D101, D112).
 

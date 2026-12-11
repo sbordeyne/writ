@@ -1465,6 +1465,29 @@ void writ_msg_bool(int64_t v) { v ? put(&msg, "true", 4) : put(&msg, "false", 5)
 void writ_msg_float(double x) { put_float(&msg, x); }
 void writ_msg_obj(const obj *o) { put_obj(&msg, o); }
 
+/* The sites of the closure calls in progress, innermost last: a named
+ * function used as a value blames its preconditions on the call applying it. */
+typedef struct { const char *where; int64_t len, module, lo, hi; } site;
+static site applied[2048];
+static size_t applying;
+
+void writ_apply_enter(const char *where, int64_t len, int64_t module, int64_t lo, int64_t hi) {
+    if (applying < sizeof applied / sizeof applied[0])
+        applied[applying] = (site){where, len, module, lo, hi};
+    applying++;
+}
+
+void writ_apply_leave(void) { applying--; }
+
+void writ_fail(const char *where, int64_t where_len, int64_t module, int64_t lo, int64_t hi);
+
+void writ_fail_applied(void) {
+    size_t top = applying - 1;
+    if (applying == 0 || top >= sizeof applied / sizeof applied[0]) writ_fail("?", 1, 0, 0, 0);
+    site s = applied[top];
+    writ_fail(s.where, s.len, s.module, s.lo, s.hi);
+}
+
 void writ_fail(const char *where, int64_t where_len, int64_t module, int64_t lo, int64_t hi) {
 #ifdef WRIT_TESTS
     (void)where; (void)where_len;

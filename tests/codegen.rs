@@ -118,7 +118,7 @@ fn tests_outside_the_compiled_subset_are_skipped_with_the_reason() {
     if !have_cc() {
         return;
     }
-    let src = "fn half(n: Int) -> Int\n    requires n % 2 == 0\ndo\n    n / 2\nend half\n\ntest \"values\" do\n    assert [2, 4].map(half) == [1, 2]\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
+    let src = "interface Named\n    intent \"Has a name.\"\n\n    fn name(self) -> String\n        intent \"The name.\"\nend Named\n\nimpl Named for Int\n    fn name(self) -> String\n    do\n        \"int\"\n    end name\nend impl\n\nfn show(x: Named) -> String\ndo\n    x.name()\nend show\n\ntest \"values\" do\n    assert show(3) == \"int\"\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
     let compiled = outcomes(src, Some(Compiler::Cranelift));
     assert_eq!(compiled[0].0, "values");
     assert!(
@@ -246,12 +246,14 @@ fn build_reports_what_it_cannot_compile_as_e0600() {
         return;
     }
     let dir = Dir::new("net");
-    let src = "fn half(n: Int) -> Int\n    requires n % 2 == 0\ndo\n    n / 2\nend half\n\npub fn main()\n    intent \"Halves through a value.\"\ndo\n    assert [2, 4].map(half) == [1, 2]\nend main\n";
+    let src = "interface Named\n    intent \"Has a name.\"\n\n    fn name(self) -> String\n        intent \"The name.\"\nend Named\n\nimpl Named for Int\n    fn name(self) -> String\n    do\n        \"int\"\n    end name\nend impl\n\nfn show(x: Named) -> String\ndo\n    x.name()\nend show\n\npub fn main()\n    intent \"Shows a name.\"\ndo\n    assert show(3) == \"int\"\nend main\n";
     let out = writ_build(&dir.0, src, &[]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("error[E0600]: `writ build` cannot compile a function with preconditions or refined parameters used as a value yet"),
+        stderr.contains(
+            "error[E0600]: `writ build` cannot compile an interface implemented by `Int` yet"
+        ),
         "{stderr}"
     );
     assert!(!dir.0.join("app").exists());

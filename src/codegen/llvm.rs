@@ -831,18 +831,27 @@ impl Gen<'_, '_> {
                 }
             }
         }
+        if site.is_applied() {
+            self.call("writ_fail_applied", &[])?;
+        } else {
+            let args = self.site_values(site);
+            self.call("writ_fail", &args)?;
+        }
+        self.ins("unreachable");
+        self.dead();
+        Ok(())
+    }
+
+    /// A site as the runtime takes it: location text and length, module, span.
+    fn site_values(&mut self, site: &Site) -> [V; 5] {
         let (ptr, len) = self.str_value(&site.location);
-        let args = [
+        [
             ptr,
             len,
             V::word(site.module as i64),
             V::word(site.span.lo as i64),
             V::word(site.span.hi as i64),
-        ];
-        self.call("writ_fail", &args)?;
-        self.ins("unreachable");
-        self.dead();
-        Ok(())
+        ]
     }
 
     fn str_value(&mut self, s: &str) -> (V, V) {
@@ -986,6 +995,9 @@ impl Gen<'_, '_> {
             list.push(v.typed());
         }
         let code = self.load_at(&c, HEADER, T::Ptr);
+        // The callee may blame its preconditions on this call (`Site::applied`).
+        let at = self.site_values(site);
+        self.call("writ_apply_enter", &at)?;
         let before = self.enter_call(site)?;
         let t = lty(ret);
         let r = self.val(
@@ -993,6 +1005,7 @@ impl Gen<'_, '_> {
             &format!("call {} {}({})", t.name(), code.s, list.join(", ")),
         );
         self.leave_call(&before);
+        self.call("writ_apply_leave", &[])?;
         Ok(r)
     }
 

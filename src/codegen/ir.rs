@@ -161,6 +161,23 @@ pub struct Site {
     pub location: String,
 }
 
+impl Site {
+    /// The call that applies a function value, known only at run time: a
+    /// named function used as a value blames its preconditions on it, as
+    /// `writ test` does. Each closure call records its own site for this.
+    pub fn applied() -> Site {
+        Site {
+            module: usize::MAX,
+            span: Span::default(),
+            location: String::new(),
+        }
+    }
+
+    pub fn is_applied(&self) -> bool {
+        self.module == usize::MAX
+    }
+}
+
 /// Operations the runtime library performs. Arguments are borrowed; a heap
 /// result is owned by the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

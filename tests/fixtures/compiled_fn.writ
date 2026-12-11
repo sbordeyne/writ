@@ -191,3 +191,36 @@ end test
 test "a function value breaks its promise" do
     assert [""].map(shout) == [""]
 end test
+
+fn half(n: Int) -> Int
+    requires n % 2 == 0
+do
+    n / 2
+end half
+
+fn small(n: Int where 0..10) -> Int
+do
+    n * 2
+end small
+
+fn apply(f: fn(Int) -> Int, x: Int) -> Int
+do
+    f(x)
+end apply
+
+test "checked functions as values" do
+    assert [2, 4].map(half) == [1, 2]
+    assert apply(f: small, x: 3) == 6
+end test
+
+test "a broken precondition through map" do
+    assert [2, 3].map(half) == [1, 1]
+end test
+
+test "a broken refinement through a call" do
+    assert apply(f: small, x: 12) == 24
+end test
+
+test "nested applications blame the inner one" do
+    assert [[2], [4, 5]].map(fn(xs) do xs.map(half) end fn) == [[1], [2]]
+end test

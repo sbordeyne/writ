@@ -3603,7 +3603,17 @@ impl Rng {
     }
 
     fn int(&mut self, lo: i128, hi: i128) -> i128 {
-        lo + self.below((hi - lo + 1) as u64) as i128
+        // Wide ranges (past 64 bits, or the whole of i128) take two draws.
+        let span = (hi as u128).wrapping_sub(lo as u128).wrapping_add(1);
+        if let Ok(n) = u64::try_from(span) {
+            return lo + self.below(n) as i128;
+        }
+        let wide = (u128::from(self.next()) << 64) | u128::from(self.next());
+        if span == 0 {
+            wide as i128
+        } else {
+            lo.wrapping_add((wide % span) as i128)
+        }
     }
 }
 

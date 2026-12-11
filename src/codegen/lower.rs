@@ -85,6 +85,9 @@ pub(crate) struct Lowering<'e, 'a> {
     /// The generic parameters of each record or enum type, by type id, for
     /// lowering its declaration's checks (`Path<N, C>`'s invariant).
     data_substs: HashMap<usize, Subst>,
+    /// Set while lowering a named function as a value: it checks its own
+    /// preconditions, blaming the call that applies it (`Site::applied`).
+    prologue: bool,
 }
 
 /// The state of the function being lowered.
@@ -206,6 +209,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             calls: Vec::new(),
             by_key: HashMap::new(),
             failed: HashMap::new(),
+            prologue: false,
             types: Vec::new(),
             type_ids: HashMap::new(),
             data_substs: HashMap::new(),
@@ -813,6 +817,9 @@ impl<'e, 'a> Lowering<'e, 'a> {
         };
         cx.ret = ret;
         let result = cx.local(ret);
+        if std::mem::take(&mut self.prologue) {
+            self.prologue_checks(&mut cx, module, sig, &params)?;
+        }
         if let Some(d) = &sig.decreases {
             let v = self.expr(&mut cx, d)?;
             let l = cx.hold(Ty::Int, v);
@@ -2193,10 +2200,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             Param::Named { ty, .. } => self.refined(module, ty),
             _ => false,
         });
-        if !sig.requires.is_empty() || refined {
-            let what = "a function with preconditions or refined parameters used as a value";
-            return Err(self.unsupported(m, span, what));
-        }
+        let checked = !sig.requires.is_empty() || refined;
         let Some(body) = self.body_of(module, sig) else {
             let what = format!("the built-in function `{}` used as a value", sig.name.name);
             return Err(self.unsupported(m, span, &what));
@@ -2230,7 +2234,9 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 },
             ),
         };
+        self.prologue = checked;
         let func = self.lower_fn(key, module, sig, body, Some(Ty::Obj(closure_ty)), subst);
+        self.prologue = false;
         cx.callees.insert(func);
         Ok(cx.set(
             fn_ty,
@@ -3925,6 +3931,36 @@ impl<'e, 'a> Lowering<'e, 'a> {
             .into_iter()
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| self.unsupported(m, span, "a call with a missing argument"))
+    }
+
+    /// A function used as a value checks its parameters' refinements and its
+    /// `requires` itself, blaming whichever call applies it.
+    fn prologue_checks(
+        &mut self,
+        cx: &mut Cx,
+        module: usize,
+        sig: &'a FnSig,
+        params: &[Local],
+    ) -> R<()> {
+        let named = sig
+            .params
+            .iter()
+            .filter(|p| matches!(p, Param::Named { .. }))
+            .count();
+        let values = params[params.len() - named..]
+            .iter()
+            .map(|l| (None, Operand::Local(*l), cx.locals[*l]))
+            .collect();
+        let span = sig.name.span;
+        let subst = cx.subst.clone();
+        let (mut stmts, _) =
+            cx.nested(|cx| self.checks(cx, module, sig, None, values, span, subst))?;
+        let blamed = self.site(module, span);
+        retarget(&mut stmts, &blamed);
+        for s in stmts {
+            cx.emit(s);
+        }
+        Ok(())
     }
 
     /// A recursive call must give a measure below its caller's (blamed on the call).
@@ -5710,5 +5746,24 @@ impl<'e, 'a> Lowering<'e, 'a> {
             });
         }
         Ok(())
+    }
+}
+
+/// Moves the failures of `stmts` reported at `from` to the call that
+/// applies the function (`Site::applied`).
+fn retarget(stmts: &mut [Stmt], from: &Site) {
+    for s in stmts {
+        match s {
+            Stmt::Fail { site, .. } if site == from => *site = Site::applied(),
+            Stmt::If { then, els, .. } => {
+                retarget(then, from);
+                retarget(els, from);
+            }
+            Stmt::Loop { body, step } => {
+                retarget(body, from);
+                retarget(step, from);
+            }
+            _ => {}
+        }
     }
 }

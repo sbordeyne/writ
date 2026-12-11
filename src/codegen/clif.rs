@@ -45,6 +45,9 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_msg_bool", &['i'], &[]),
     ("writ_msg_obj", &['p'], &[]),
     ("writ_fail", &['p', 'i', 'i', 'i', 'i'], &[]),
+    ("writ_fail_applied", &[], &[]),
+    ("writ_apply_enter", &['p', 'i', 'i', 'i', 'i'], &[]),
+    ("writ_apply_leave", &[], &[]),
     ("fmod", &['f', 'f'], &['f']),
     ("writ_alloc", &['p', 'i'], &['p']),
     ("writ_retain", &['p'], &[]),
@@ -952,14 +955,24 @@ impl Gen<'_, '_, '_> {
                 }
             }
         }
+        if site.is_applied() {
+            self.call("writ_fail_applied", &[]);
+        } else {
+            let args = self.site_values(site)?;
+            self.call("writ_fail", &args);
+        }
+        self.b.ins().trap(TrapCode::unwrap_user(1));
+        self.dead();
+        Ok(())
+    }
+
+    /// A site as the runtime takes it: location text and length, module, span.
+    fn site_values(&mut self, site: &Site) -> Result<[Value; 5], String> {
         let (ptr, len) = self.str_value(&site.location)?;
         let module = self.b.ins().iconst(types::I64, site.module as i64);
         let lo = self.b.ins().iconst(types::I64, site.span.lo as i64);
         let hi = self.b.ins().iconst(types::I64, site.span.hi as i64);
-        self.call("writ_fail", &[ptr, len, module, lo, hi]);
-        self.b.ins().trap(TrapCode::unwrap_user(1));
-        self.dead();
-        Ok(())
+        Ok([ptr, len, module, lo, hi])
     }
 
     fn str_value(&mut self, s: &str) -> Result<(Value, Value), String> {
@@ -1145,10 +1158,15 @@ impl Gen<'_, '_, '_> {
             .ins()
             .load(self.backend.ptr, MemFlagsData::trusted(), values[0], HEADER);
         let sig_ref = self.b.import_signature(sig);
-        self.nested_call(site, |g| {
+        // The callee may blame its preconditions on this call (`Site::applied`).
+        let at = self.site_values(site)?;
+        self.call("writ_apply_enter", &at);
+        let r = self.nested_call(site, |g| {
             let call = g.b.ins().call_indirect(sig_ref, code, &values);
             g.b.inst_results(call)[0]
-        })
+        })?;
+        self.call("writ_apply_leave", &[]);
+        Ok(r)
     }
 
     fn binary(&mut self, op: Op, ty: Ty, x: Value, y: Value, site: &Site) -> Result<Value, String> {
