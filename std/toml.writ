@@ -1,0 +1,1087 @@
+use std.data.Data
+use std.data.FromData
+use std.data.ToData
+use std.encoding.Base64
+
+pub extern type Toml
+    intent "TOML 1.0 configuration files: tables of keys and typed values. Dates and times stay text until Data has a Time variant."
+
+pub enum Toml.Error
+    intent "Why text is not TOML, and where (line and column count from 1, in Unicode scalars), or why the document does not fit the type."
+    Syntax { line: Int where >= 1, column: Int where >= 1, message: String }
+    Shape(Data.Error)
+end Error
+
+record Names
+    intent "What parsing has defined so far, by dotted path: tables given a [header], arrays of tables, tables made by dotted keys, and inline values that cannot be extended."
+    headers: List<String>
+    arrays: List<String>
+    dotted: List<String>
+    fixed: List<String>
+end Names
+
+impl Toml
+    pub fn parse(text: String) -> Result<Data, Toml.Error>
+        intent "The document in text, as a table. Integers stay exact at any size. A key defined twice, a table defined twice, or a table or inline value extended where TOML forbids it is an error."
+    do
+        let codes = text.codes()
+        var at = 0
+        var root = Data.Table([])
+        var current: List<String> = List.empty()
+        var names = Names { headers: [], arrays: [], dotted: [], fixed: [] }
+        while at < codes.len()
+            decreases codes.len() - at
+        do
+            let start = at
+            Toml.blank(codes: codes, at: at)
+            if at >= codes.len() then
+                break
+            end if
+            let c = codes.at(at)
+            if c == 91 then
+                let array = at + 1 < codes.len() and codes.at(at + 1) == 91
+                at = at + if array then 2 else 1 end if
+                Toml.blank(codes: codes, at: at)
+                let path = Toml.key(codes: codes, at: at)?
+                Toml.expect(codes: codes, at: at, code: 93, what: "`]`")?
+                if array then
+                    Toml.expect(codes: codes, at: at, code: 93, what: "`]]`")?
+                end if
+                let name = Toml.joined(path)
+                let changed = if array then
+                    Toml.append_table(node: root, path: path, from: 0, names: names)
+                else if names.headers.contains(name) or names.dotted.contains(name) then
+                    Err(f"the table {name} is defined twice")
+                else
+                    Toml.open_table(node: root, path: path, from: 0, names: names)
+                end if
+                match changed
+                case Ok(r) then
+                    root = r
+                case Err(message) then
+                    return Err(Toml.error(codes: codes, at: start, message: message))
+                end match
+                if array then
+                    names.arrays = names.arrays.push(name)
+                else
+                    names.headers = names.headers.push(name)
+                end if
+                current = path
+            else if c != 10 and c != 13 then
+                let relative = Toml.key(codes: codes, at: at)?
+                Toml.expect(codes: codes, at: at, code: 61, what: "`=`")?
+                Toml.blank(codes: codes, at: at)
+                let value = Toml.value(codes: codes, at: at, depth: 0)?
+                let path = Toml.concat(a: current, b: relative)
+                match Toml.insert(node: root, path: path, from: 0, value: value, names: names)
+                case Ok(r) then
+                    root = r
+                case Err(message) then
+                    return Err(Toml.error(codes: codes, at: start, message: message))
+                end match
+                for k in current.len() + 1..path.len() do
+                    let prefix = Toml.joined(Toml.take(list: path, count: k))
+                    if not names.headers.contains(prefix) and not names.dotted.contains(prefix) then
+                        names.dotted = names.dotted.push(prefix)
+                    end if
+                end for
+                if Toml.is_inline(value) then
+                    names.fixed = names.fixed.push(Toml.joined(path))
+                end if
+            end if
+            Toml.end_line(codes: codes, at: at)?
+        end while
+        Ok(root)
+    end parse
+
+    pub fn decode<T: FromData>(text: String) -> Result<T, Toml.Error>
+        intent "The value of type T that text holds, checked as Data.decode checks it."
+    do
+        let data = Toml.parse(text)?
+        match data.decode()
+        case Ok(value) then
+            Ok(value)
+        case Err(e) then
+            Err(Toml.Error.Shape(e))
+        end match
+    end decode
+
+    pub fn encode<T: ToData>(value: T) -> String
+        intent "The value as TOML, as write lays it out."
+    do
+        Toml.write(value.to_data())
+    end encode
+
+    pub fn write(data: Data) -> String
+        intent "The document as TOML: a table's plain keys first, then its tables as [sections] and its lists of tables as [[sections]]. Null has no TOML form, so entries and items holding it are left out; bytes are written as base64 text; a document that is not a table is written under the key value."
+    do
+        let entries = match data
+        case Table(es) then
+            es
+        case d then
+            [Data.Entry { key: "value", value: d }]
+        end match
+        var out: List<Int> = List.empty()
+        Toml.section(out: out, entries: entries, path: [])
+        String.from_codes(out).unwrap()
+    end write
+
+    fn error(codes: List<Int>, at: Int, message: String) -> Toml.Error
+        intent "A syntax error at position at."
+    do
+        var line = 1
+        var column = 1
+        for i in 0..if at < codes.len() then at else codes.len() end if do
+            if codes.at(i) == 10 then
+                line = line + 1
+                column = 1
+            else
+                column = column + 1
+            end if
+        end for
+        Toml.Error.Syntax { line, column, message }
+    end error
+
+    fn joined(path: List<String>) -> String
+        intent "A dotted path, for messages and for telling tables apart."
+    do
+        var out = ""
+        for i in 0..path.len() do
+            out = if i == 0 then path.at(i) else out + "." + path.at(i) end if
+        end for
+        out
+    end joined
+
+    fn concat(a: List<String>, b: List<String>) -> List<String>
+        intent "a followed by b."
+    do
+        var out = a
+        for x in b do
+            out = out.push(x)
+        end for
+        out
+    end concat
+
+    fn take(list: List<String>, count: Int) -> List<String>
+        intent "The first count items."
+    do
+        var out: List<String> = List.empty()
+        for i in 0..count do
+            out = out.push(list.at(i))
+        end for
+        out
+    end take
+
+    fn is_inline(d: Data) -> Bool
+        intent "True for values written inline that later lines cannot extend: inline tables and arrays."
+    do
+        match d
+        case Table(_) then
+            true
+        case List(_) then
+            true
+        case _ then
+            false
+        end match
+    end is_inline
+
+    fn insert(node: Data, path: List<String>, from: Int, value: Data, names: Names) -> Result<Data, String>
+        intent "node with value stored at path (from on), making tables on the way and descending into the last table of an array of tables."
+    do
+        let here = Toml.joined(Toml.take(list: path, count: from))
+        if from > 0 and names.fixed.contains(here) then
+            return Err(f"{here} is an inline value and cannot be extended")
+        end if
+        match node
+        case Table(entries) then
+            let key = path.at(from)
+            var found = -1
+            for i in 0..entries.len() do
+                if entries.at(i).key == key then
+                    found = i
+                end if
+            end for
+            if from == path.len() - 1 then
+                if found >= 0 then
+                    return Err(f"{Toml.joined(path)} is defined twice")
+                end if
+                return Ok(Data.Table(entries.push(Data.Entry { key, value })))
+            end if
+            if found < 0 then
+                let child = Toml.insert(node: Data.Table([]), path: path, from: from + 1, value: value, names: names)?
+                return Ok(Data.Table(entries.push(Data.Entry { key, value: child })))
+            end if
+            let child = Toml.insert(node: entries.at(found).value, path: path, from: from + 1, value: value, names: names)?
+            Ok(Data.Table(entries.set(index: found, item: Data.Entry { key, value: child })))
+        case List(items) then
+            if not names.arrays.contains(here) or items.len() == 0 then
+                return Err(f"{here} is not a table")
+            end if
+            let child = Toml.insert(node: items.at(items.len() - 1), path: path, from: from, value: value, names: names)?
+            Ok(Data.List(items.set(index: items.len() - 1, item: child)))
+        case _ then
+            Err(f"{here} is not a table")
+        end match
+    end insert
+
+    fn open_table(node: Data, path: List<String>, from: Int, names: Names) -> Result<Data, String>
+        intent "node with a table at path, made if missing; [header] semantics."
+    do
+        let here = Toml.joined(Toml.take(list: path, count: from))
+        if from > 0 and names.fixed.contains(here) then
+            return Err(f"{here} is an inline value and cannot be extended")
+        end if
+        if from == path.len() then
+            match node
+            case Table(_) then
+                return Ok(node)
+            case _ then
+                return Err(f"{here} is not a table")
+            end match
+        end if
+        match node
+        case Table(entries) then
+            let key = path.at(from)
+            for i in 0..entries.len() do
+                if entries.at(i).key == key then
+                    let child = Toml.open_table(node: entries.at(i).value, path: path, from: from + 1, names: names)?
+                    return Ok(Data.Table(entries.set(index: i, item: Data.Entry { key, value: child })))
+                end if
+            end for
+            let child = Toml.open_table(node: Data.Table([]), path: path, from: from + 1, names: names)?
+            Ok(Data.Table(entries.push(Data.Entry { key, value: child })))
+        case List(items) then
+            if not names.arrays.contains(here) or items.len() == 0 or from == path.len() then
+                return Err(f"{here} is not a table")
+            end if
+            let child = Toml.open_table(node: items.at(items.len() - 1), path: path, from: from, names: names)?
+            Ok(Data.List(items.set(index: items.len() - 1, item: child)))
+        case _ then
+            Err(f"{here} is not a table")
+        end match
+    end open_table
+
+    fn append_table(node: Data, path: List<String>, from: Int, names: Names) -> Result<Data, String>
+        intent "node with a new empty table added to the array of tables at path; [[header]] semantics."
+    do
+        let here = Toml.joined(Toml.take(list: path, count: from))
+        if from > 0 and names.fixed.contains(here) then
+            return Err(f"{here} is an inline value and cannot be extended")
+        end if
+        match node
+        case Table(entries) then
+            let key = path.at(from)
+            let name = Toml.joined(Toml.take(list: path, count: from + 1))
+            for i in 0..entries.len() do
+                if entries.at(i).key == key then
+                    let child = if from == path.len() - 1 then
+                        match entries.at(i).value
+                        case List(items) then
+                            if names.arrays.contains(name) then
+                                Ok(Data.List(items.push(Data.Table([]))))
+                            else
+                                Err(f"{name} is not an array of tables")
+                            end if
+                        case _ then
+                            Err(f"{name} is not an array of tables")
+                        end match
+                    else
+                        Toml.append_table(node: entries.at(i).value, path: path, from: from + 1, names: names)
+                    end if
+                    return Ok(Data.Table(entries.set(index: i, item: Data.Entry { key, value: child? })))
+                end if
+            end for
+            let child = if from == path.len() - 1 then
+                Data.List([Data.Table([])])
+            else
+                Toml.append_table(node: Data.Table([]), path: path, from: from + 1, names: names)?
+            end if
+            Ok(Data.Table(entries.push(Data.Entry { key, value: child })))
+        case List(items) then
+            if not names.arrays.contains(here) or items.len() == 0 then
+                return Err(f"{here} is not a table")
+            end if
+            let child = Toml.append_table(node: items.at(items.len() - 1), path: path, from: from, names: names)?
+            Ok(Data.List(items.set(index: items.len() - 1, item: child)))
+        case _ then
+            Err(f"{here} is not a table")
+        end match
+    end append_table
+
+    fn blank(codes: List<Int>, var at: Int)
+        intent "Skips spaces, tabs and a comment, up to the end of the line."
+    do
+        while at < codes.len() and (codes.at(at) == 32 or codes.at(at) == 9) do
+            at = at + 1
+        end while
+        if at < codes.len() and codes.at(at) == 35 then
+            while at < codes.len() and codes.at(at) != 10 and codes.at(at) != 13 do
+                at = at + 1
+            end while
+        end if
+    end blank
+
+    fn gap(codes: List<Int>, var at: Int)
+        intent "Skips spaces, tabs, comments and line breaks: the space allowed between array items."
+    do
+        var moved = true
+        while moved do
+            let before = at
+            Toml.blank(codes: codes, at: at)
+            while at < codes.len() and (codes.at(at) == 10 or codes.at(at) == 13) do
+                at = at + 1
+            end while
+            moved = at > before
+        end while
+    end gap
+
+    fn end_line(codes: List<Int>, var at: Int) -> Result<Unit, Toml.Error>
+        intent "Moves past the end of the line, after optional spaces and a comment, or fails."
+    do
+        Toml.blank(codes: codes, at: at)
+        if at >= codes.len() then
+            return Ok(Unit)
+        end if
+        if codes.at(at) == 10 then
+            at = at + 1
+            return Ok(Unit)
+        end if
+        if codes.at(at) == 13 and at + 1 < codes.len() and codes.at(at + 1) == 10 then
+            at = at + 2
+            return Ok(Unit)
+        end if
+        Err(Toml.error(codes: codes, at: at, message: "expected the end of the line"))
+    end end_line
+
+    fn expect(codes: List<Int>, var at: Int, code: Int, what: String) -> Result<Unit, Toml.Error>
+        intent "Moves past spaces, then code, or fails saying what was expected."
+    do
+        Toml.blank(codes: codes, at: at)
+        if at < codes.len() and codes.at(at) == code then
+            at = at + 1
+            Ok(Unit)
+        else
+            Err(Toml.error(codes: codes, at: at, message: f"expected {what}"))
+        end if
+    end expect
+
+    fn bare(c: Int) -> Bool
+        intent "True for the characters of bare keys: ASCII letters, digits, - and _."
+    do
+        (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 45 or c == 95
+    end bare
+
+    fn key(codes: List<Int>, var at: Int) -> Result<List<String>, Toml.Error>
+        intent "A key, dotted or not, as its parts; at moves past it and the spaces after it."
+    do
+        var parts: List<String> = List.empty()
+        while true do
+            Toml.blank(codes: codes, at: at)
+            if at >= codes.len() then
+                return Err(Toml.error(codes: codes, at: at, message: "expected a key"))
+            end if
+            let c = codes.at(at)
+            if c == 34 then
+                parts = parts.push(Toml.basic(codes: codes, at: at)?)
+            else if c == 39 then
+                parts = parts.push(Toml.literal(codes: codes, at: at)?)
+            else
+                let start = at
+                var name: List<Int> = List.empty()
+                while at < codes.len() and Toml.bare(codes.at(at)) do
+                    name = name.push(codes.at(at))
+                    at = at + 1
+                end while
+                if name.len() == 0 then
+                    return Err(Toml.error(codes: codes, at: start, message: "expected a key"))
+                end if
+                parts = parts.push(String.from_codes(name).unwrap())
+            end if
+            Toml.blank(codes: codes, at: at)
+            if at < codes.len() and codes.at(at) == 46 then
+                at = at + 1
+            else
+                return Ok(parts)
+            end if
+        end while
+        Ok(parts)
+    end key
+
+    fn value(codes: List<Int>, var at: Int, depth: Int) -> Result<Data, Toml.Error>
+        intent "The value starting at at, which moves past it."
+    do
+        if at >= codes.len() then
+            return Err(Toml.error(codes: codes, at: at, message: "expected a value"))
+        end if
+        if depth > 500 then
+            return Err(Toml.error(codes: codes, at: at, message: "nested too deep"))
+        end if
+        let c = codes.at(at)
+        if c == 34 then
+            Ok(Data.Text(Toml.basic(codes: codes, at: at)?))
+        else if c == 39 then
+            Ok(Data.Text(Toml.literal(codes: codes, at: at)?))
+        else if c == 91 then
+            Toml.array(codes: codes, at: at, depth: depth)
+        else if c == 123 then
+            Toml.inline_table(codes: codes, at: at, depth: depth)
+        else if Toml.word(codes: codes, at: at, word: "true") then
+            Ok(Data.Bool(true))
+        else if Toml.word(codes: codes, at: at, word: "false") then
+            Ok(Data.Bool(false))
+        else
+            Toml.scalar(codes: codes, at: at)
+        end if
+    end value
+
+    fn word(codes: List<Int>, var at: Int, word: String) -> Bool
+        intent "True, and at moves past it, if word is at at and no key character follows."
+    do
+        let w = word.codes()
+        if at + w.len() > codes.len() then
+            return false
+        end if
+        for i in 0..w.len() do
+            if codes.at(at + i) != w.at(i) then
+                return false
+            end if
+        end for
+        if at + w.len() < codes.len() and Toml.bare(codes.at(at + w.len())) then
+            return false
+        end if
+        at = at + w.len()
+        true
+    end word
+
+    fn array(codes: List<Int>, var at: Int, depth: Int) -> Result<Data, Toml.Error>
+        intent "An array, at its opening bracket. Items may span lines, with comments between them and a comma after the last."
+    do
+        at = at + 1
+        var items: List<Data> = List.empty()
+        while true do
+            Toml.gap(codes: codes, at: at)
+            if at < codes.len() and codes.at(at) == 93 then
+                at = at + 1
+                return Ok(Data.List(items))
+            end if
+            items = items.push(Toml.value(codes: codes, at: at, depth: depth + 1)?)
+            Toml.gap(codes: codes, at: at)
+            if at < codes.len() and codes.at(at) == 44 then
+                at = at + 1
+            else if at < codes.len() and codes.at(at) == 93 then
+                at = at + 1
+                return Ok(Data.List(items))
+            else
+                return Err(Toml.error(codes: codes, at: at, message: "expected `,` or `]`"))
+            end if
+        end while
+        Ok(Data.List(items))
+    end array
+
+    fn inline_table(codes: List<Int>, var at: Int, depth: Int) -> Result<Data, Toml.Error>
+        intent "An inline table, at its opening brace: on one line, without a comma after the last entry."
+    do
+        at = at + 1
+        var table = Data.Table([])
+        let names = Names { headers: [], arrays: [], dotted: [], fixed: [] }
+        Toml.blank(codes: codes, at: at)
+        if at < codes.len() and codes.at(at) == 125 then
+            at = at + 1
+            return Ok(table)
+        end if
+        while true do
+            let start = at
+            let path = Toml.key(codes: codes, at: at)?
+            Toml.expect(codes: codes, at: at, code: 61, what: "`=`")?
+            Toml.blank(codes: codes, at: at)
+            let value = Toml.value(codes: codes, at: at, depth: depth + 1)?
+            match Toml.insert(node: table, path: path, from: 0, value: value, names: names)
+            case Ok(t) then
+                table = t
+            case Err(message) then
+                return Err(Toml.error(codes: codes, at: start, message: message))
+            end match
+            Toml.blank(codes: codes, at: at)
+            if at < codes.len() and codes.at(at) == 44 then
+                at = at + 1
+            else
+                Toml.expect(codes: codes, at: at, code: 125, what: "`,` or `}`")?
+                return Ok(table)
+            end if
+        end while
+        Ok(table)
+    end inline_table
+
+    fn hex(codes: List<Int>, at: Int, count: Int) -> Int
+        intent "The count hexadecimal digits at at as a number, or -1."
+    do
+        if at + count > codes.len() then
+            return -1
+        end if
+        var n = 0
+        for i in 0..count do
+            let c = codes.at(at + i)
+            let d = if c >= 48 and c <= 57 then
+                c - 48
+            else if c >= 97 and c <= 102 then
+                c - 87
+            else if c >= 65 and c <= 70 then
+                c - 55
+            else
+                -1
+            end if
+            if d < 0 then
+                return -1
+            end if
+            n = n * 16 + d
+        end for
+        n
+    end hex
+
+    fn newline(codes: List<Int>, at: Int) -> Int
+        intent "The length of the line break at at: 1 for LF, 2 for CRLF, else 0."
+    do
+        if at < codes.len() and codes.at(at) == 10 then
+            1
+        else if at + 1 < codes.len() and codes.at(at) == 13 and codes.at(at + 1) == 10 then
+            2
+        else
+            0
+        end if
+    end newline
+
+    fn closing(codes: List<Int>, at: Int, quote: Int) -> Int
+        intent "How many quotes close a multi-line string at at: 3, or up to 5 when the string's last characters are quotes too; 0 when fewer than 3 are there."
+    do
+        var n = 0
+        while at + n < codes.len() and codes.at(at + n) == quote and n < 5 do
+            n = n + 1
+        end while
+        if n >= 3 then n else 0 end if
+    end closing
+
+    fn basic(codes: List<Int>, var at: Int) -> Result<String, Toml.Error>
+        intent "A basic string, at its opening quote: one line, or three quotes for several lines."
+    do
+        let multi = Toml.closing(codes: codes, at: at, quote: 34) >= 3
+        at = at + if multi then 3 else 1 end if
+        if multi then
+            at = at + Toml.newline(codes: codes, at: at)
+        end if
+        var out: List<Int> = List.empty()
+        while true do
+            if at >= codes.len() then
+                return Err(Toml.error(codes: codes, at: at, message: "unterminated string"))
+            end if
+            let c = codes.at(at)
+            if c == 34 and not multi then
+                at = at + 1
+                return Ok(String.from_codes(out).unwrap())
+            end if
+            if c == 34 then
+                let n = Toml.closing(codes: codes, at: at, quote: 34)
+                if n > 0 then
+                    for _ in 3..n do
+                        out = out.push(34)
+                    end for
+                    at = at + n
+                    return Ok(String.from_codes(out).unwrap())
+                end if
+                out = out.push(34)
+                at = at + 1
+                continue
+            end if
+            let line = Toml.newline(codes: codes, at: at)
+            if line > 0 then
+                if not multi then
+                    return Err(Toml.error(codes: codes, at: at, message: "a line break in a one-line string"))
+                end if
+                out = out.push(10)
+                at = at + line
+                continue
+            end if
+            if (c < 32 and c != 9) or c == 127 then
+                return Err(Toml.error(codes: codes, at: at, message: "a control character in a string"))
+            end if
+            if c != 92 then
+                out = out.push(c)
+                at = at + 1
+                continue
+            end if
+            if at + 1 >= codes.len() then
+                return Err(Toml.error(codes: codes, at: at, message: "unterminated string"))
+            end if
+            let e = codes.at(at + 1)
+            if multi and (e == 32 or e == 9 or e == 10 or e == 13) then
+                var k = at + 1
+                while k < codes.len() and (codes.at(k) == 32 or codes.at(k) == 9) do
+                    k = k + 1
+                end while
+                if Toml.newline(codes: codes, at: k) == 0 then
+                    return Err(Toml.error(codes: codes, at: at, message: "only spaces may follow a line-ending backslash"))
+                end if
+                at = k
+                Toml.gap_spaces(codes: codes, at: at)
+                continue
+            end if
+            at = at + 2
+            if e == 34 or e == 92 then
+                out = out.push(e)
+            else if e == 98 then
+                out = out.push(8)
+            else if e == 116 then
+                out = out.push(9)
+            else if e == 110 then
+                out = out.push(10)
+            else if e == 102 then
+                out = out.push(12)
+            else if e == 114 then
+                out = out.push(13)
+            else if e == 117 or e == 85 then
+                let count = if e == 117 then 4 else 8 end if
+                let u = Toml.hex(codes: codes, at: at, count: count)
+                if u < 0 or (u >= 55_296 and u < 57_344) or u > 1_114_111 then
+                    return Err(Toml.error(codes: codes, at: at, message: "not a Unicode scalar value"))
+                end if
+                out = out.push(u)
+                at = at + count
+            else
+                return Err(Toml.error(codes: codes, at: at - 1, message: "an unknown escape"))
+            end if
+        end while
+        Ok("")
+    end basic
+
+    fn gap_spaces(codes: List<Int>, var at: Int)
+        intent "Skips spaces, tabs and line breaks, after a line-ending backslash."
+    do
+        while at < codes.len() and (codes.at(at) == 32 or codes.at(at) == 9 or codes.at(at) == 10 or codes.at(at) == 13) do
+            at = at + 1
+        end while
+    end gap_spaces
+
+    fn literal(codes: List<Int>, var at: Int) -> Result<String, Toml.Error>
+        intent "A literal string, at its opening apostrophe: no escapes; three apostrophes for several lines."
+    do
+        let multi = Toml.closing(codes: codes, at: at, quote: 39) >= 3
+        at = at + if multi then 3 else 1 end if
+        if multi then
+            at = at + Toml.newline(codes: codes, at: at)
+        end if
+        var out: List<Int> = List.empty()
+        while true do
+            if at >= codes.len() then
+                return Err(Toml.error(codes: codes, at: at, message: "unterminated string"))
+            end if
+            let c = codes.at(at)
+            if c == 39 and not multi then
+                at = at + 1
+                return Ok(String.from_codes(out).unwrap())
+            end if
+            if c == 39 then
+                let n = Toml.closing(codes: codes, at: at, quote: 39)
+                if n > 0 then
+                    for _ in 3..n do
+                        out = out.push(39)
+                    end for
+                    at = at + n
+                    return Ok(String.from_codes(out).unwrap())
+                end if
+            end if
+            let line = Toml.newline(codes: codes, at: at)
+            if line > 0 then
+                if not multi then
+                    return Err(Toml.error(codes: codes, at: at, message: "a line break in a one-line string"))
+                end if
+                out = out.push(10)
+                at = at + line
+                continue
+            end if
+            if (c < 32 and c != 9) or c == 127 then
+                return Err(Toml.error(codes: codes, at: at, message: "a control character in a string"))
+            end if
+            out = out.push(c)
+            at = at + 1
+        end while
+        Ok("")
+    end literal
+
+    fn scalar(codes: List<Int>, var at: Int) -> Result<Data, Toml.Error>
+        intent "A number, or a date or time (kept as its text), at at."
+    do
+        let start = at
+        var token: List<Int> = List.empty()
+        while at < codes.len() and (Toml.bare(codes.at(at)) or codes.at(at) == 43 or codes.at(at) == 46 or codes.at(at) == 58) do
+            token = token.push(codes.at(at))
+            at = at + 1
+        end while
+        if Toml.is_date(token) and at + 1 < codes.len() and codes.at(at) == 32 and codes.at(at + 1) >= 48 and codes.at(at + 1) <= 57 then
+            token = token.push(84)
+            at = at + 1
+            while at < codes.len() and (Toml.bare(codes.at(at)) or codes.at(at) == 43 or codes.at(at) == 46 or codes.at(at) == 58) do
+                token = token.push(codes.at(at))
+                at = at + 1
+            end while
+        end if
+        let text = String.from_codes(token).unwrap()
+        let bad: Result<Data, Toml.Error> = Err(Toml.error(codes: codes, at: start, message: if token.len() == 0 then
+            "expected a value"
+        else
+            f"not a TOML value: {text}"
+        end if))
+        if token.len() == 0 then
+            return bad
+        end if
+        if Toml.is_date(token) or (token.len() >= 5 and token.at(2) == 58) then
+            return if Toml.is_moment(token) then
+                Ok(Data.Text(text))
+            else
+                bad
+            end if
+        end if
+        let sign = if token.at(0) == 43 or token.at(0) == 45 then
+            1
+        else
+            0
+        end if
+        let body = Toml.drop(list: token, count: sign)
+        let rest = String.from_codes(body).unwrap()
+        if rest == "inf" or rest == "nan" then
+            let x = if rest == "inf" then 1.0 / 0.0 else 0.0 / 0.0 end if
+            return Ok(Data.Float(if token.at(0) == 45 then -x else x end if))
+        end if
+        if body.len() > 2 and body.at(0) == 48 and (body.at(1) == 120 or body.at(1) == 111 or body.at(1) == 98) then
+            if sign > 0 then
+                return bad
+            end if
+            let base = if body.at(1) == 120 then
+                16
+            else if body.at(1) == 111 then
+                8
+            else
+                2
+            end if
+            match Toml.based(digits: Toml.drop(list: body, count: 2), base: base)
+            case Some(n) then
+                return Ok(Data.Int(n))
+            case None then
+                return bad
+            end match
+        end if
+        var float = false
+        for c in body do
+            if c == 46 or c == 101 or c == 69 then
+                float = true
+            end if
+        end for
+        match Toml.plain_digits(body)
+        case None then
+            bad
+        case Some(clean) then
+            let digits = String.from_codes(if token.at(0) == 45 then
+                Toml.concat_codes(a: [45], b: clean)
+            else
+                clean
+            end if).unwrap()
+            if float then
+                match digits.to_float()
+                case Ok(x) then
+                    Ok(Data.Float(x))
+                case Err(_) then
+                    bad
+                end match
+            else
+                match digits.to_int()
+                case Ok(n) then
+                    Ok(Data.Int(n))
+                case Err(_) then
+                    bad
+                end match
+            end if
+        end match
+    end scalar
+
+    fn drop(list: List<Int>, count: Int) -> List<Int>
+        intent "The items after the first count."
+    do
+        var out: List<Int> = List.empty()
+        for i in count..list.len() do
+            out = out.push(list.at(i))
+        end for
+        out
+    end drop
+
+    fn concat_codes(a: List<Int>, b: List<Int>) -> List<Int>
+        intent "a followed by b."
+    do
+        var out = a
+        for x in b do
+            out = out.push(x)
+        end for
+        out
+    end concat_codes
+
+    fn digit(c: Int) -> Bool
+        intent "True for an ASCII digit."
+    do
+        c >= 48 and c <= 57
+    end digit
+
+    fn plain_digits(body: List<Int>) -> Option<List<Int>>
+        intent "A decimal number without its underscores, when each underscore sits between digits, the whole part has no leading zero, and a point has digits on both sides."
+    do
+        var out: List<Int> = List.empty()
+        var whole = 0
+        var in_whole = true
+        for i in 0..body.len() do
+            let c = body.at(i)
+            if c == 95 then
+                if i == 0 or i + 1 >= body.len() or not Toml.digit(body.at(i - 1)) or not Toml.digit(body.at(i + 1)) then
+                    return None
+                end if
+            else
+                if c == 46 then
+                    if i == 0 or i + 1 >= body.len() or not Toml.digit(body.at(i - 1)) or not Toml.digit(body.at(i + 1)) then
+                        return None
+                    end if
+                end if
+                if c == 46 or c == 101 or c == 69 then
+                    in_whole = false
+                else if in_whole then
+                    whole = whole + 1
+                end if
+                out = out.push(c)
+            end if
+        end for
+        if whole == 0 or (whole > 1 and out.at(0) == 48) then
+            return None
+        end if
+        Some(out)
+    end plain_digits
+
+    fn based(digits: List<Int>, base: Int) -> Option<Int>
+        intent "Digits in base 16, 8 or 2, with underscores between them, as a number."
+    do
+        var n = 0
+        for i in 0..digits.len() do
+            let c = digits.at(i)
+            if c == 95 then
+                if i == 0 or i + 1 >= digits.len() or digits.at(i + 1) == 95 then
+                    return None
+                end if
+            else
+                let d = if c >= 48 and c <= 57 then
+                    c - 48
+                else if c >= 97 and c <= 102 then
+                    c - 87
+                else if c >= 65 and c <= 70 then
+                    c - 55
+                else
+                    99
+                end if
+                if d >= base then
+                    return None
+                end if
+                n = n * base + d
+            end if
+        end for
+        if digits.len() == 0 then None else Some(n) end if
+    end based
+
+    fn is_date(t: List<Int>) -> Bool
+        intent "True when t starts with a date, YYYY-MM-DD."
+    do
+        if t.len() < 10 or t.at(4) != 45 or t.at(7) != 45 then
+            return false
+        end if
+        for i in [0, 1, 2, 3, 5, 6, 8, 9] do
+            if not Toml.digit(t.at(i)) then
+                return false
+            end if
+        end for
+        true
+    end is_date
+
+    fn is_moment(t: List<Int>) -> Bool
+        intent "True for a TOML date, time or date and time: digits in the right places, separators from -, :, T, ., Z and an offset sign."
+    do
+        for c in t do
+            if not (Toml.digit(c) or c == 45 or c == 58 or c == 84 or c == 116 or c == 46 or c == 90 or c == 122 or c == 43) then
+                return false
+            end if
+        end for
+        if Toml.is_date(t) then
+            t.len() == 10 or (t.len() >= 19 and (t.at(10) == 84 or t.at(10) == 116) and t.at(13) == 58 and t.at(16) == 58)
+        else
+            t.len() >= 8 and t.at(2) == 58 and t.at(5) == 58
+        end if
+    end is_moment
+
+    fn add(var out: List<Int>, text: String)
+        intent "Appends text's codes to out."
+    do
+        for c in text.codes() do
+            out = out.push(c)
+        end for
+    end add
+
+    fn key_text(key: String) -> String
+        intent "A key as written: bare when it can be, else quoted."
+    do
+        let cs = key.codes()
+        var plain = cs.len() > 0
+        for c in cs do
+            if not Toml.bare(c) then
+                plain = false
+            end if
+        end for
+        if plain then key else Toml.quote(key) end if
+    end key_text
+
+    fn quote(s: String) -> String
+        intent "A basic string literal for s."
+    do
+        let digits = "0123456789ABCDEF".codes()
+        var out: List<Int> = [34]
+        for c in s.codes() do
+            if c == 34 or c == 92 then
+                out = out.push(92)
+                out = out.push(c)
+            else if c == 10 then
+                out = out.push(92)
+                out = out.push(110)
+            else if c == 9 then
+                out = out.push(92)
+                out = out.push(116)
+            else if c == 13 then
+                out = out.push(92)
+                out = out.push(114)
+            else if c < 32 or c == 127 then
+                out = out.push(92)
+                out = out.push(117)
+                out = out.push(48)
+                out = out.push(48)
+                out = out.push(digits.at(c / 16))
+                out = out.push(digits.at(c % 16))
+            else
+                out = out.push(c)
+            end if
+        end for
+        out = out.push(34)
+        String.from_codes(out).unwrap()
+    end quote
+
+    fn float_text(x: Float) -> String
+        intent "A float as TOML writes it: with a point or exponent, or inf or nan."
+    do
+        if x != x then
+            return "nan"
+        end if
+        if x - x != 0.0 then
+            return if x > 0.0 then "inf" else "-inf" end if
+        end if
+        let s = f"{x}"
+        for c in s.codes() do
+            if c == 46 or c == 101 or c == 69 then
+                return s
+            end if
+        end for
+        s + ".0"
+    end float_text
+
+    fn inline(d: Data) -> String
+        intent "A value written inline; null items and entries are left out."
+    do
+        match d
+        case Null then
+            "\"\""
+        case Bool(b) then
+            f"{b}"
+        case Int(n) then
+            f"{n}"
+        case Float(x) then
+            Toml.float_text(x)
+        case Text(s) then
+            Toml.quote(s)
+        case Bytes(b) then
+            Toml.quote(Base64.encode(b))
+        case List(items) then
+            var out = "["
+            var first = true
+            for x in items do
+                if x != Data.Null then
+                    out = out + if first then "" else ", " end if + Toml.inline(x)
+                    first = false
+                end if
+            end for
+            out + "]"
+        case Table(entries) then
+            var out = "{"
+            var first = true
+            for e in entries do
+                if e.value != Data.Null then
+                    out = out + if first then " " else ", " end if + Toml.key_text(e.key) + " = " + Toml.inline(e.value)
+                    first = false
+                end if
+            end for
+            out + if first then "}" else " }" end if
+        end match
+    end inline
+
+    fn tables(d: Data) -> Option<List<List<Data.Entry>>>
+        intent "The tables of a non-empty list holding only tables: an array of tables."
+    do
+        match d
+        case List(items) then
+            var out: List<List<Data.Entry>> = List.empty()
+            for x in items do
+                match x
+                case Table(es) then
+                    out = out.push(es)
+                case _ then
+                    return None
+                end match
+            end for
+            if out.len() == 0 then None else Some(out) end if
+        case _ then
+            None
+        end match
+    end tables
+
+    fn section(var out: List<Int>, entries: List<Data.Entry>, path: List<String>)
+        intent "Writes a table's plain entries, then its tables and arrays of tables under headers."
+    do
+        for e in entries do
+            let nested = match e.value
+            case Table(_) then
+                true
+            case Null then
+                true
+            case v then
+                Toml.tables(v).is_some()
+            end match
+            if not nested then
+                Toml.add(out: out, text: Toml.key_text(e.key) + " = " + Toml.inline(e.value) + "\n")
+            end if
+        end for
+        for e in entries do
+            var here = path
+            here = here.push(Toml.key_text(e.key))
+            match e.value
+            case Table(sub) then
+                Toml.add(out: out, text: if out.len() > 0 then "\n" else "" end if + "[" + Toml.joined(here) + "]\n")
+                Toml.section(out: out, entries: sub, path: here)
+            case v then
+                match Toml.tables(v)
+                case Some(list) then
+                    for sub in list do
+                        Toml.add(out: out, text: if out.len() > 0 then "\n" else "" end if + "[[" + Toml.joined(here) + "]]\n")
+                        Toml.section(out: out, entries: sub, path: here)
+                    end for
+                case None then
+                    continue
+                end match
+            end match
+        end for
+    end section
+end impl

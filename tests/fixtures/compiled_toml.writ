@@ -1,0 +1,98 @@
+use std.data.Data
+use std.toml.Toml
+
+pub record Server
+    intent "A server to run."
+    host: String
+    port: Int where 1..65_536
+    tags: List<String>
+    debug: Option<Bool>
+end Server
+
+pub record Config
+    intent "A small application's configuration."
+    title: String
+    ratio: Float
+    server: Server
+    replicas: List<Server>
+end Config
+
+pub fn shown(text: String) -> String
+    intent "The parsed document, or why not."
+do
+    match Toml.parse(text)
+    case Ok(d) then
+        f"{d}"
+    case Err(e) then
+        f"{e}"
+    end match
+end shown
+
+pub fn config(text: String) -> String
+    intent "The decoded configuration, or why not."
+do
+    let decoded: Result<Config, Toml.Error> = Toml.decode(text)
+    match decoded
+    case Ok(c) then
+        f"{c}"
+    case Err(e) then
+        f"{e}"
+    end match
+end config
+
+fn entry(key: String, value: Data) -> Data.Entry
+    intent "A table entry."
+do
+    Data.Entry { key, value }
+end entry
+
+test "scalars" do
+    let text = "n = 1_000\nhex = 0xff\noct = 0o17\nbin = 0b101\nneg = -17\nf = -0.5\ne = 1e3\nyes = true\nwhen = 1979-05-27T07:32:00Z\nlocal = 1979-05-27 07:32:00\n"
+    let expected = Data.Table(
+        [entry(key: "n", value: Data.Int(1000)), entry(key: "hex", value: Data.Int(255)), entry(key: "oct", value: Data.Int(15)), entry(key: "bin", value: Data.Int(5)), entry(key: "neg", value: Data.Int(-17)), entry(key: "f", value: Data.Float(-0.5)), entry(key: "e", value: Data.Float(1000.0)), entry(key: "yes", value: Data.Bool(true)), entry(key: "when", value: Data.Text("1979-05-27T07:32:00Z")), entry(key: "local", value: Data.Text("1979-05-27T07:32:00"))]
+    )
+    assert Toml.parse(text) == Ok(expected)
+    assert shown("big = 123_456_789_012_345_678_901_234_567_890") == "Table([Entry { key: big, value: Int(123456789012345678901234567890) }])"
+end test
+
+test "strings" do
+    assert shown("a = \"tab\\there \\u00e9\"\nb = 'C:\\\\dir'\n") == "Table([Entry { key: a, value: Text(tab\there é) }, Entry { key: b, value: Text(C:\\\\dir) }])"
+    assert shown("m = \"\"\"\nRoses \\\n   red\"\"\"\nl = '''\nraw ''x'''\n") == "Table([Entry { key: m, value: Text(Roses red) }, Entry { key: l, value: Text(raw ''x) }])"
+end test
+
+test "tables" do
+    let text = "[server]\nhost = \"a\"\nport.number = 80\n\n[[peers]]\nname = \"p1\"\n[[peers]]\nname = \"p2\"\n[peers.meta]\nage = 3\n"
+    assert shown(text) == "Table([Entry { key: server, value: Table([Entry { key: host, value: Text(a) }, Entry { key: port, value: Table([Entry { key: number, value: Int(80) }]) }]) }, Entry { key: peers, value: List([Table([Entry { key: name, value: Text(p1) }]), Table([Entry { key: name, value: Text(p2) }, Entry { key: meta, value: Table([Entry { key: age, value: Int(3) }]) }])]) }])"
+    assert shown("arr = [\n  1, # one\n  [2],\n]\npoint = { x = 1, y.z = 2 }\n") == "Table([Entry { key: arr, value: List([Int(1), List([Int(2)])]) }, Entry { key: point, value: Table([Entry { key: x, value: Int(1) }, Entry { key: y, value: Table([Entry { key: z, value: Int(2) }]) }]) }])"
+end test
+
+test "errors" do
+    assert shown("a = 1\na = 2\n") == "Syntax { line: 2, column: 1, message: a is defined twice }"
+    assert shown("[t]\n[t]\n") == "Syntax { line: 2, column: 1, message: the table t is defined twice }"
+    assert shown("p = { x = 1 }\np.y = 2\n") == "Syntax { line: 2, column: 1, message: p is an inline value and cannot be extended }"
+    assert shown("a.b = 1\n[a]\n") == "Syntax { line: 2, column: 1, message: the table a is defined twice }"
+    assert shown("x = 01") == "Syntax { line: 1, column: 5, message: not a TOML value: 01 }"
+    assert shown("x = 1 2") == "Syntax { line: 1, column: 7, message: expected the end of the line }"
+    assert shown("s = \"open\n") == "Syntax { line: 1, column: 10, message: a line break in a one-line string }"
+end test
+
+test "writing round-trips" do
+    let text = "title = \"x\"\nlist = [1, 2]\n\n[server]\nhost = \"a b\"\n\n[[peers]]\nname = \"p1\"\n\n[[peers]]\nname = \"p2\"\n"
+    let parsed = Toml.parse(text)
+    match parsed
+    case Ok(d) then
+        assert Toml.write(d) == text
+        assert Toml.parse(Toml.write(d)) == Ok(d)
+    case Err(_) then
+        assert false
+    end match
+end test
+
+test "typed configuration" do
+    let text = "title = \"app\"\nratio = 1\n\n[server]\nhost = \"localhost\"\nport = 8080\ntags = [\"a\"]\n\n[[replicas]]\nhost = \"r1\"\nport = 9000\ntags = []\ndebug = true\n"
+    assert config(text) == "Config { title: app, ratio: 1, server: Server { host: localhost, port: 8080, tags: [a], debug: None }, replicas: [Server { host: r1, port: 9000, tags: [], debug: Some(true) }] }"
+    assert config("title = \"app\"\nratio = 1.5\nreplicas = []\n[server]\nhost = \"h\"\nport = 0\ntags = []\n") == "Shape(Error { path: server.port, expected: Int where 1..65_536, found: 0 })"
+    let c = Config { title: "t", ratio: 0.5, server: Server { host: "h", port: 1, tags: [], debug: None }, replicas: [] }
+    let back: Result<Config, Toml.Error> = Toml.decode(Toml.encode(c))
+    assert back == Ok(c)
+end test
