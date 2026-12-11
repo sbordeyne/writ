@@ -1,0 +1,72 @@
+pub extern type Stats
+    intent "Descriptive statistics over lists of floats. The lists are refined to be non-empty, so the mean of nothing is a contract error rather than NaN."
+
+impl Stats
+    pub fn mean(xs: List<Float> where nonempty) -> Float
+        intent "The arithmetic mean."
+    do
+        Stats.sum(xs) / xs.len().to_float()
+    end mean
+
+    pub fn sum(xs: List<Float>) -> Float
+        intent "The sum, with Neumaier's compensation so rounding errors do not pile up."
+    do
+        var total = 0.0
+        var lost = 0.0
+        for x in xs do
+            let t = total + x
+            if total.abs() >= x.abs() then
+                lost = lost + (total - t + x)
+            else
+                lost = lost + (x - t + total)
+            end if
+            total = t
+        end for
+        total + lost
+    end sum
+
+    pub fn median(xs: List<Float> where nonempty) -> Float
+        intent "The middle value, or the mean of the two middle values."
+    do
+        let s = xs.sort()
+        let n = s.len()
+        if n % 2 == 1 then
+            s.at(n / 2)
+        else
+            (s.at(n / 2 - 1) + s.at(n / 2)) / 2.0
+        end if
+    end median
+
+    pub fn variance(xs: List<Float>) -> Float
+        requires xs.len() >= 2
+        intent "The sample variance (dividing by n - 1)."
+    do
+        let m = Stats.mean(xs)
+        Stats.sum(xs.map(fn(x) do (x - m) * (x - m) end fn)) / (xs.len() - 1).to_float()
+    end variance
+
+    pub fn population_variance(xs: List<Float> where nonempty) -> Float
+        intent "The population variance (dividing by n)."
+    do
+        let m = Stats.mean(xs)
+        Stats.sum(xs.map(fn(x) do (x - m) * (x - m) end fn)) / xs.len().to_float()
+    end population_variance
+
+    pub fn stdev(xs: List<Float>) -> Float
+        requires xs.len() >= 2
+        intent "The sample standard deviation."
+    do
+        Stats.variance(xs).sqrt()
+    end stdev
+
+    pub fn percentile(xs: List<Float> where nonempty, p: Float) -> Float
+        requires p >= 0.0 and p <= 100.0
+        intent "The p-th percentile by linear interpolation between the closest ranks (NumPy's default)."
+    do
+        let s = xs.sort()
+        let rank = p / 100.0 * (s.len() - 1).to_float()
+        let low = rank.floor().to_int().unwrap()
+        let high = rank.ceil().to_int().unwrap()
+        s.at(low) + (s.at(high) - s.at(low)) * (rank - low.to_float())
+    end percentile
+end impl

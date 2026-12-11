@@ -1,0 +1,27 @@
+use std.diff.Diff
+use std.stats.Stats
+
+test "line diffs" do
+    assert Diff.lines(before: "a\nb\nc", after: "a\nc\nd") == [Diff.Edit.Same("a"), Diff.Edit.Removed("b"), Diff.Edit.Same("c"), Diff.Edit.Added("d")]
+    assert Diff.lines(before: "", after: "") == []
+    assert Diff.unified(before: "same\n", after: "same\n", from: "a", to: "b", context: 3) == ""
+    let a = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n"
+    let b = "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl2\nm\nn\n"
+    let expected = "--- old\n+++ new\n@@ -1,4 +1,4 @@\n a\n-b\n+B\n c\n d\n@@ -10,4 +10,5 @@\n j\n k\n-l\n+l2\n m\n+n\n"
+    assert Diff.unified(before: a, after: b, from: "old", to: "new", context: 2) == expected
+    assert Diff.unified(before: "", after: "x\n", from: "old", to: "new", context: 3) == "--- old\n+++ new\n@@ -0,0 +1 @@\n+x\n"
+end test
+
+test "statistics" do
+    let xs = [3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0]
+    assert Stats.mean(xs) == 3.875 and Stats.median(xs) == 3.5
+    assert Stats.variance(xs) == 7.553571428571429 and Stats.stdev(xs) == 2.748376143938713
+    assert Stats.population_variance(xs) == 6.609375
+    assert Stats.percentile(xs: xs, p: 90.0) == 6.8999999999999995 and Stats.percentile(xs: xs, p: 0.0) == 1.0
+    assert Stats.sum([0.1, 0.2, 0.3]) == 0.6
+end test
+
+test "the mean of nothing breaks the refinement" do
+    let none: List<Float> = []
+    assert Stats.mean(none) == 0.0
+end test

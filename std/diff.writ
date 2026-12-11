@@ -1,0 +1,176 @@
+pub extern type Diff
+    intent "Differences between texts, line by line: the shortest edit script (Myers' algorithm), and the unified format of diff -u and git."
+
+pub enum Diff.Edit
+    intent "One line of a diff: kept, added in the new text, or removed from the old one."
+    Same(String)
+    Added(String)
+    Removed(String)
+end Edit
+
+impl Diff
+    pub fn lines(before: String, after: String) -> List<Diff.Edit>
+        intent "The lines of before and after as a shortest list of edits (Myers' O((n + m) d) algorithm), removals before additions where both are possible."
+    do
+        Diff.sequence(a: before.lines(), b: after.lines())
+    end lines
+
+    pub fn sequence(a: List<String>, b: List<String>) -> List<Diff.Edit>
+        intent "The shortest edit script turning the lines a into the lines b."
+    do
+        let n = a.len()
+        let m = b.len()
+        let max = n + m
+        let off = max + 1
+        var v: List<Int> = List.empty()
+        for _ in 0..2 * max + 3 do
+            v = v.push(0)
+        end for
+        var trace: List<List<Int>> = List.empty()
+        var found = -1
+        var d = 0
+        while d <= max and found < 0
+            decreases max + 1 - d
+        do
+            trace = trace.push(v)
+            var k = -d
+            while k <= d
+                decreases d + 2 - k
+            do
+                var x = if k == -d or (k != d and v.at(off + k - 1) < v.at(off + k + 1)) then
+                    v.at(off + k + 1)
+                else
+                    v.at(off + k - 1) + 1
+                end if
+                var y = x - k
+                while x < n and y < m and a.at(x) == b.at(y) do
+                    x = x + 1
+                    y = y + 1
+                end while
+                v = v.set(index: off + k, item: x)
+                if x >= n and y >= m then
+                    found = d
+                    break
+                end if
+                k = k + 2
+            end while
+            d = d + 1
+        end while
+        var reversed: List<Diff.Edit> = List.empty()
+        var x = n
+        var y = m
+        var step = found
+        while step >= 0
+            decreases step + 1
+        do
+            let w = trace.at(step)
+            let k = x - y
+            let prev_k = if k == -step or (k != step and w.at(off + k - 1) < w.at(off + k + 1)) then
+                k + 1
+            else
+                k - 1
+            end if
+            let prev_x = if step == 0 then 0 else w.at(off + prev_k) end if
+            let prev_y = if step == 0 then 0 else prev_x - prev_k end if
+            while x > prev_x and y > prev_y do
+                reversed = reversed.push(Diff.Edit.Same(a.at(x - 1)))
+                x = x - 1
+                y = y - 1
+            end while
+            if step > 0 then
+                if x == prev_x then
+                    reversed = reversed.push(Diff.Edit.Added(b.at(y - 1)))
+                    y = y - 1
+                else
+                    reversed = reversed.push(Diff.Edit.Removed(a.at(x - 1)))
+                    x = x - 1
+                end if
+            end if
+            step = step - 1
+        end while
+        var out: List<Diff.Edit> = List.with_capacity(reversed.len())
+        var i = reversed.len() - 1
+        while i >= 0
+            decreases i + 1
+        do
+            out = out.push(reversed.at(i))
+            i = i - 1
+        end while
+        out
+    end sequence
+
+    pub fn unified(before: String, after: String, from: String, to: String, context: Int where >= 0) -> String
+        intent "The differences in unified format: --- and +++ headers naming from and to, then hunks of changes with context lines around them, numbered as diff -u and Python's difflib number them; the empty string when the texts have the same lines."
+    do
+        let edits = Diff.lines(before: before, after: after)
+        var changed: List<Int> = List.empty()
+        for i in 0..edits.len() do
+            match edits.at(i)
+            case Same(_) then
+                continue
+            case _ then
+                changed = changed.push(i)
+            end match
+        end for
+        if changed.len() == 0 then
+            return ""
+        end if
+        var out = f"--- {from}\n+++ {to}\n"
+        var h = 0
+        while h < changed.len()
+            decreases changed.len() - h
+        do
+            let lo = (changed.at(h) - context).max(0)
+            var last = h
+            while last + 1 < changed.len() and changed.at(last + 1) - changed.at(last) <= 2 * context do
+                last = last + 1
+            end while
+            let hi = (changed.at(last) + context + 1).min(edits.len())
+            var a_line = 0
+            var b_line = 0
+            for i in 0..lo do
+                match edits.at(i)
+                case Same(_) then
+                    a_line = a_line + 1
+                    b_line = b_line + 1
+                case Added(_) then
+                    b_line = b_line + 1
+                case Removed(_) then
+                    a_line = a_line + 1
+                end match
+            end for
+            var a_count = 0
+            var b_count = 0
+            var body = ""
+            for i in lo..hi do
+                match edits.at(i)
+                case Same(t) then
+                    a_count = a_count + 1
+                    b_count = b_count + 1
+                    body = body + " " + t + "\n"
+                case Added(t) then
+                    b_count = b_count + 1
+                    body = body + "+" + t + "\n"
+                case Removed(t) then
+                    a_count = a_count + 1
+                    body = body + "-" + t + "\n"
+                end match
+            end for
+            out = out + f"@@ -{Diff.range(start: a_line, count: a_count)} +{Diff.range(start: b_line, count: b_count)} @@\n" + body
+            h = last + 1
+        end while
+        out
+    end unified
+
+    fn range(start: Int, count: Int) -> String
+        intent "A hunk range as difflib writes it: start (from 1) and count, the count left out when 1, and the line before when empty."
+    do
+        if count == 1 then
+            f"{start + 1}"
+        else if count == 0 then
+            f"{start},0"
+        else
+            f"{start + 1},{count}"
+        end if
+    end range
+end impl
