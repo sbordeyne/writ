@@ -14,7 +14,7 @@
   * a CLI.
 
   It is about 21,000 lines of Rust. The dependencies are `serde`, `serde_json` and Cranelift (D095).
-* **State:** after Iteration 23, 207 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 24, 208 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and both examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
@@ -42,7 +42,7 @@
   `Hash`, `Num`, sorting and searching, `Set`, a hashed `Map`, `Heap`, `Deque`, `SortedMap`, `std.text`
   distances, `std.math`, `SortedSet`, `std.graph` (traversals, Dijkstra, A*, topological sort, components), and `std.data` with `std.json`, whose
   `Json.decode<T>` checks refinements and invariants through derived `ToData`/`FromData` (fields renamed
-  with `@data`), `std.csv`, `std.toml`, `std.encoding` (`Base64`, `Hex`), `std.time` (dates, instants, RFC 3339; `Data.Time`), a seeded `Rng` and `std.uuid`, `std.regex` (a linear-time Pike VM), `std.url`, `std.path`, `std.bits`, checksums, SHA-256 and HMAC, `std.ini`, `std.glob`, `std.diff` and `std.stats`. `Bytes` and the text API (`split`, `trim`, `replace`, `join`, ...) are in the prelude, and HTTP bodies are bytes. Functions and
+  with `@data`), `std.csv`, `std.toml`, `std.encoding` (`Base64`, `Hex`), `std.time` (dates, instants, RFC 3339; `Data.Time`), a seeded `Rng` and `std.uuid`, `std.regex` (a linear-time Pike VM), `std.url`, `std.path`, `std.bits`, checksums, SHA-256 and HMAC, `std.ini`, `std.glob`, `std.diff`, `std.stats`, `std.bytes` (binary reader and writer), `std.semver`, `std.config`, `std.cache` (LRU, TTL), and the `Log` capability. `Bytes` and the text API (`split`, `trim`, `replace`, `join`, ...) are in the prelude, and HTTP bodies are bytes. Functions and
   `while` loops can state a `decreases` measure, checked at runtime and proved by `writ verify`.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
