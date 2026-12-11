@@ -38,7 +38,7 @@ struct Runtime {
 }
 
 /// Name, parameter kinds and result kinds: `i` is i64, `f` f64, `p` a pointer.
-const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
+pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_msg_text", &['p', 'i'], &[]),
     ("writ_msg_int", &['i'], &[]),
     ("writ_msg_float", &['f'], &[]),
@@ -220,7 +220,7 @@ pub fn object(program: &Program) -> Result<Vec<u8>, String> {
     product.emit().map_err(|e| e.to_string())
 }
 
-fn symbol(name: &str) -> String {
+pub(super) fn symbol(name: &str) -> String {
     name.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect()
@@ -258,7 +258,7 @@ fn declare_runtime(module: &mut ObjectModule, ptr: Type) -> Result<Runtime, Stri
 }
 
 /// The runtime's letter for a field of this type.
-fn kind(t: Ty) -> u8 {
+pub(super) fn kind(t: Ty) -> u8 {
     match t {
         Ty::Int => b'i',
         Ty::Float => b'f',
@@ -375,65 +375,49 @@ impl Backend<'_> {
         Ok(id)
     }
 
-    /// The runtime's `fs_types` for the result type `res`: `Ok`, `Err`, the
-    /// four `Fs.Error` variants, and the list type of `Fs.list`.
+    /// The runtime's `fs_types` table for the result type `res`.
     fn fs_table(&mut self, res: usize) -> Result<DataId, String> {
         if let Some(id) = self.fs_tables.get(&res) {
             return Ok(*id);
         }
-        let types = &self.program.types;
-        let field = |t: usize, v: usize| types[t].field(v, 0);
-        let Some(Ty::Obj(err)) = field(res, 1) else {
-            return Err("an `Fs` result without `Fs.Error`".into());
-        };
-        let list = match field(res, 0) {
-            Some(Ty::Obj(l)) if matches!(types[l], ObjType::List { .. }) => Some(l),
-            _ => None,
-        };
-        let mut descs = vec![self.desc(res, 0)?, self.desc(res, 1)?];
-        for v in 0..4 {
-            descs.push(self.desc(err, v)?);
-        }
-        if let Some(l) = list {
-            descs.push(self.desc(l, 0)?);
-        }
-        let mut d = DataDescription::new();
-        d.define(vec![0u8; 8 * 7].into_boxed_slice());
-        d.set_align(8);
-        for (i, id) in descs.into_iter().enumerate() {
-            let gv = self.module.declare_data_in_data(id, &mut d);
-            d.write_data_addr(8 * i as u32, gv, 0);
-        }
-        let id = self.data(format!("writ_fs_types_{res}"), d)?;
+        let id = self.table(
+            format!("writ_fs_types_{res}"),
+            fs_table_descs(&self.program.types, res)?,
+        )?;
         self.fs_tables.insert(res, id);
         Ok(id)
     }
 
-    /// The runtime's `net_types` for the result type `res`: `Ok`, `Err`,
-    /// `Net.Response`, then the four `Net.Error` variants.
+    /// The runtime's `net_types` table for the result type `res`.
     fn net_table(&mut self, res: usize) -> Result<DataId, String> {
         if let Some(id) = self.net_tables.get(&res) {
             return Ok(*id);
         }
-        let types = &self.program.types;
-        let field = |t: usize, v: usize| types[t].field(v, 0);
-        let (Some(Ty::Obj(resp)), Some(Ty::Obj(err))) = (field(res, 0), field(res, 1)) else {
-            return Err("a `Net` result without its types".into());
-        };
-        let mut descs = vec![self.desc(res, 0)?, self.desc(res, 1)?, self.desc(resp, 0)?];
-        for v in 0..4 {
-            descs.push(self.desc(err, v)?);
-        }
+        let id = self.table(
+            format!("writ_net_types_{res}"),
+            net_table_descs(&self.program.types, res)?,
+        )?;
+        self.net_tables.insert(res, id);
+        Ok(id)
+    }
+
+    /// A table of descriptor addresses; `None` leaves a null slot.
+    fn table(
+        &mut self,
+        name: String,
+        descs: Vec<Option<(usize, usize)>>,
+    ) -> Result<DataId, String> {
         let mut d = DataDescription::new();
         d.define(vec![0u8; 8 * descs.len()].into_boxed_slice());
         d.set_align(8);
-        for (i, id) in descs.into_iter().enumerate() {
-            let gv = self.module.declare_data_in_data(id, &mut d);
-            d.write_data_addr(8 * i as u32, gv, 0);
+        for (i, slot) in descs.into_iter().enumerate() {
+            if let Some((ty, variant)) = slot {
+                let id = self.desc(ty, variant)?;
+                let gv = self.module.declare_data_in_data(id, &mut d);
+                d.write_data_addr(8 * i as u32, gv, 0);
+            }
         }
-        let id = self.data(format!("writ_net_types_{res}"), d)?;
-        self.net_tables.insert(res, id);
-        Ok(id)
+        self.data(name, d)
     }
 
     /// The descriptor of `ty`'s variant `variant` (0 for records and lists).
@@ -441,61 +425,14 @@ impl Backend<'_> {
         if let Some(id) = self.descs.get(&(ty, variant)) {
             return Ok(*id);
         }
-        let (kind_no, name, kinds, names, positional, nfields) = match &self.program.types[ty] {
-            ObjType::Data { variants, .. } => {
-                let v = &variants[variant];
-                let mut names = Vec::new();
-                for (n, _) in &v.fields {
-                    names.extend(n.as_bytes());
-                    names.push(0);
-                }
-                let positional = v.fields.len() == 1 && v.fields[0].0 == "0";
-                let kinds: Vec<u8> = v.fields.iter().map(|(_, t)| kind(*t)).collect();
-                (0, v.name.clone(), kinds, names, positional, v.fields.len())
-            }
-            ObjType::List { item } => (
-                1,
-                "List".to_string(),
-                vec![kind(*item)],
-                Vec::new(),
-                false,
-                0,
-            ),
-            ObjType::Cap { id } => (0, id.clone(), Vec::new(), Vec::new(), false, 0),
-            ObjType::Fn { .. } => (
-                4,
-                "<function>".to_string(),
-                Vec::new(),
-                Vec::new(),
-                false,
-                0,
-            ),
-            ObjType::Iface { id } => (0, id.clone(), Vec::new(), Vec::new(), false, 0),
-            ObjType::Map { key, value } => (
-                5,
-                "Map".to_string(),
-                vec![kind(*key), kind(*value)],
-                Vec::new(),
-                false,
-                0,
-            ),
-            ObjType::Bytes => (7, "Bytes".to_string(), Vec::new(), Vec::new(), false, 0),
-            ObjType::Set { item } => (
-                6,
-                "Set".to_string(),
-                vec![kind(*item), b'u'],
-                Vec::new(),
-                false,
-                0,
-            ),
-            ObjType::Closure { captures } => {
-                let mut kinds = vec![b'u'];
-                kinds.extend(captures.iter().map(|t| kind(*t)));
-                let names = vec![0; kinds.len()];
-                let n = kinds.len();
-                (4, "<function>".to_string(), kinds, names, false, n)
-            }
-        };
+        let DescParts {
+            kind: kind_no,
+            name,
+            kinds,
+            names,
+            positional,
+            nfields,
+        } = desc_parts(&self.program.types, ty, variant);
         let name_id = self.bytes(name.as_bytes())?;
         let kinds_id = self.bytes(&kinds)?;
         let names_id = self.bytes(&names)?;
@@ -1733,10 +1670,123 @@ impl Gen<'_, '_, '_> {
     }
 }
 
+/// The fields of a runtime descriptor (`runtime.c`): kind number, name,
+/// field kinds, NUL-terminated field names, positional flag, field count.
+pub(super) struct DescParts {
+    pub kind: i64,
+    pub name: String,
+    pub kinds: Vec<u8>,
+    pub names: Vec<u8>,
+    pub positional: bool,
+    pub nfields: usize,
+}
+
+/// The descriptor of `ty`'s variant `variant` (0 for records and lists).
+pub(super) fn desc_parts(types: &[ObjType], ty: usize, variant: usize) -> DescParts {
+    let (kind, name, kinds, names, positional, nfields) = match &types[ty] {
+        ObjType::Data { variants, .. } => {
+            let v = &variants[variant];
+            let mut names = Vec::new();
+            for (n, _) in &v.fields {
+                names.extend(n.as_bytes());
+                names.push(0);
+            }
+            let positional = v.fields.len() == 1 && v.fields[0].0 == "0";
+            let kinds: Vec<u8> = v.fields.iter().map(|(_, t)| kind(*t)).collect();
+            (0, v.name.clone(), kinds, names, positional, v.fields.len())
+        }
+        ObjType::List { item } => (
+            1,
+            "List".to_string(),
+            vec![kind(*item)],
+            Vec::new(),
+            false,
+            0,
+        ),
+        ObjType::Cap { id } => (0, id.clone(), Vec::new(), Vec::new(), false, 0),
+        ObjType::Fn { .. } => (
+            4,
+            "<function>".to_string(),
+            Vec::new(),
+            Vec::new(),
+            false,
+            0,
+        ),
+        ObjType::Iface { id } => (0, id.clone(), Vec::new(), Vec::new(), false, 0),
+        ObjType::Map { key, value } => (
+            5,
+            "Map".to_string(),
+            vec![kind(*key), kind(*value)],
+            Vec::new(),
+            false,
+            0,
+        ),
+        ObjType::Bytes => (7, "Bytes".to_string(), Vec::new(), Vec::new(), false, 0),
+        ObjType::Set { item } => (
+            6,
+            "Set".to_string(),
+            vec![kind(*item), b'u'],
+            Vec::new(),
+            false,
+            0,
+        ),
+        ObjType::Closure { captures } => {
+            let mut kinds = vec![b'u'];
+            kinds.extend(captures.iter().map(|t| kind(*t)));
+            let names = vec![0; kinds.len()];
+            let n = kinds.len();
+            (4, "<function>".to_string(), kinds, names, false, n)
+        }
+    };
+    DescParts {
+        kind,
+        name,
+        kinds,
+        names,
+        positional,
+        nfields,
+    }
+}
+
+/// The descriptors of the runtime's `fs_types` for the result type `res`:
+/// `Ok`, `Err`, the four `Fs.Error` variants, and the list type of `Fs.list`.
+pub(super) fn fs_table_descs(
+    types: &[ObjType],
+    res: usize,
+) -> Result<Vec<Option<(usize, usize)>>, String> {
+    let field = |t: usize, v: usize| types[t].field(v, 0);
+    let Some(Ty::Obj(err)) = field(res, 1) else {
+        return Err("an `Fs` result without `Fs.Error`".into());
+    };
+    let list = match field(res, 0) {
+        Some(Ty::Obj(l)) if matches!(types[l], ObjType::List { .. }) => Some((l, 0)),
+        _ => None,
+    };
+    let mut descs = vec![Some((res, 0)), Some((res, 1))];
+    descs.extend((0..4).map(|v| Some((err, v))));
+    descs.push(list);
+    Ok(descs)
+}
+
+/// The descriptors of the runtime's `net_types` for the result type `res`:
+/// `Ok`, `Err`, `Net.Response`, then the four `Net.Error` variants.
+pub(super) fn net_table_descs(
+    types: &[ObjType],
+    res: usize,
+) -> Result<Vec<Option<(usize, usize)>>, String> {
+    let field = |t: usize, v: usize| types[t].field(v, 0);
+    let (Some(Ty::Obj(resp)), Some(Ty::Obj(err))) = (field(res, 0), field(res, 1)) else {
+        return Err("a `Net` result without its types".into());
+    };
+    let mut descs = vec![Some((res, 0)), Some((res, 1)), Some((resp, 0))];
+    descs.extend((0..4).map(|v| Some((err, v))));
+    Ok(descs)
+}
+
 /// An `Int` word, and its value when it is a constant small enough for one.
 type IntArg = (Value, Option<i128>);
 
-fn small(o: &Operand) -> Option<i128> {
+pub(super) fn small(o: &Operand) -> Option<i128> {
     match o {
         Operand::Int(n) if (-(1i128 << 62)..(1i128 << 62)).contains(n) => Some(*n),
         _ => None,

@@ -11,11 +11,12 @@
 //! writ verify <file|dir> [--json] [--smt] [--no-cache]
 //!                                          prove contracts with an SMT solver (z3); results are
 //!                                          cached in .writ-cache/ by a hash of each obligation
-//! writ test   <file|dir> [--json] [--verified] [--compiled] [--properties [--cases N] [--seed N]]
+//! writ test   <file|dir> [--json] [--verified] [--compiled [--compiler cranelift|llvm]]
+//!             [--properties [--cases N] [--seed N]]
 //!                                          run the tests, checking contracts at runtime;
 //!                                          --properties also calls every `pub fn` with
 //!                                          generated valid inputs; --compiled runs them as
-//!                                          native code
+//!                                          native code (--compiler implies it)
 //! writ run    <file|dir> [-- ARGS...]     run `main` in the interpreter, with the real terminal,
 //!                                          environment, clock, randomness and files; exits
 //!                                          with its status (101 when a contract fails)
@@ -168,14 +169,19 @@ fn main() -> ExitCode {
         return build_cmd(root, path, compiler, output, flag("--verified"));
     }
     if command == "test" {
-        if flag("--compiled") && flag("--properties") {
+        if (flag("--compiled") || compiler.is_some()) && flag("--properties") {
             eprintln!("`--properties` runs in the interpreter only: drop `--compiled`");
             return ExitCode::from(2);
         }
+        let Some(backend) = writ::codegen::Compiler::parse(compiler.unwrap_or("cranelift")) else {
+            eprintln!("unknown compiler: use `--compiler cranelift` or `--compiler llvm`");
+            return ExitCode::from(2);
+        };
         let options = program::TestOptions {
             verified: flag("--verified"),
             properties: flag("--properties").then_some(program::PropertyOptions { cases, seed }),
-            compiled: flag("--compiled"),
+            compiled: flag("--compiled") || compiler.is_some(),
+            compiler: backend,
         };
         return test_cmd(root, path, json, options);
     }

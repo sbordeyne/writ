@@ -7,6 +7,7 @@ mod common;
 use common::fuzz::{Rng, function, looping};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use writ::codegen::Compiler;
 use writ::program::{SourceFile, TestOptions, TestOutcome, run_tests_with};
 
 fn have_cc() -> bool {
@@ -21,6 +22,21 @@ fn have_cc() -> bool {
     found
 }
 
+/// The backends to compare with the interpreter: LLVM too when clang is there.
+fn backends() -> Vec<Compiler> {
+    let clang = std::env::var("CLANG").unwrap_or_else(|_| "clang".to_string());
+    let found = Command::new(clang)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if found {
+        vec![Compiler::Cranelift, Compiler::Llvm]
+    } else {
+        eprintln!("LLVM backend skipped: no clang");
+        vec![Compiler::Cranelift]
+    }
+}
+
 fn file(src: &str) -> SourceFile {
     SourceFile {
         module: "main".to_string(),
@@ -29,10 +45,12 @@ fn file(src: &str) -> SourceFile {
     }
 }
 
-/// Each test's name and outcome, as text that can be compared.
-fn outcomes(src: &str, compiled: bool) -> Vec<(String, String)> {
+/// Each test's name and outcome, as text that can be compared: interpreted,
+/// or compiled by `compiler`.
+fn outcomes(src: &str, compiler: Option<Compiler>) -> Vec<(String, String)> {
     let options = TestOptions {
-        compiled,
+        compiled: compiler.is_some(),
+        compiler: compiler.unwrap_or_default(),
         ..TestOptions::default()
     };
     let (reports, run) = run_tests_with(vec![file(src)], options);
@@ -79,12 +97,14 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
         "tests/fixtures/compiled_sorted.writ",
     ] {
         let src = std::fs::read_to_string(fixture).expect("the fixture");
-        let interpreted = outcomes(&src, false);
-        let compiled = outcomes(&src, true);
-        let skipped = compiled.iter().any(|(_, o)| o.starts_with("skipped"));
-        assert!(!skipped, "{compiled:#?}");
-        assert!(compiled.iter().filter(|(_, o)| o == "passed").count() >= 2);
-        assert_eq!(interpreted, compiled, "{fixture}");
+        let interpreted = outcomes(&src, None);
+        for backend in backends() {
+            let compiled = outcomes(&src, Some(backend));
+            let skipped = compiled.iter().any(|(_, o)| o.starts_with("skipped"));
+            assert!(!skipped, "{compiled:#?}");
+            assert!(compiled.iter().filter(|(_, o)| o == "passed").count() >= 2);
+            assert_eq!(interpreted, compiled, "{fixture} with {backend:?}");
+        }
     }
 }
 
@@ -94,7 +114,7 @@ fn tests_outside_the_compiled_subset_are_skipped_with_the_reason() {
         return;
     }
     let src = "fn half(n: Int) -> Int\n    requires n % 2 == 0\ndo\n    n / 2\nend half\n\ntest \"values\" do\n    assert [2, 4].map(half) == [1, 2]\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
-    let compiled = outcomes(src, true);
+    let compiled = outcomes(src, Some(Compiler::Cranelift));
     assert_eq!(compiled[0].0, "values");
     assert!(
         compiled[0].1.starts_with("skipped: not compiled: "),
@@ -143,9 +163,11 @@ fn random_programs_run_the_same_compiled() {
             }
         }
         let src = src.join("\n");
-        let interpreted = outcomes(&src, false);
-        let compiled = outcomes(&src, true);
-        assert_eq!(interpreted, compiled, "\n{src}");
+        let interpreted = outcomes(&src, None);
+        for backend in backends() {
+            let compiled = outcomes(&src, Some(backend));
+            assert_eq!(interpreted, compiled, "{backend:?}\n{src}");
+        }
     }
 }
 
@@ -187,23 +209,30 @@ fn build_writes_an_executable_that_stops_on_a_broken_contract() {
     if !have_cc() {
         return;
     }
-    let dir = Dir::new("app");
-    let out = writ_build(&dir.0, APP, &[]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let run = Command::new(dir.0.join("app"))
-        .output()
-        .expect("the program runs");
-    assert_eq!(run.status.code(), Some(101));
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(
-        stderr.contains("error: `half` requires `n % 2 == 0`, which this call violates"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("app.writ:12:12"), "{stderr}");
+    for backend in backends() {
+        let dir = Dir::new(&format!("app-{backend:?}"));
+        let name = if backend == Compiler::Llvm {
+            "llvm"
+        } else {
+            "cranelift"
+        };
+        let out = writ_build(&dir.0, APP, &["--compiler", name]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(dir.0.join("app"))
+            .output()
+            .expect("the program runs");
+        assert_eq!(run.status.code(), Some(101));
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains("error: `half` requires `n % 2 == 0`, which this call violates"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("app.writ:12:12"), "{stderr}");
+    }
 }
 
 #[test]
@@ -233,9 +262,6 @@ fn build_needs_a_main_and_a_known_compiler() {
     );
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("no `pub fn main` to build"));
-    let out = writ_build(&dir.0, APP, &["--compiler", "llvm"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("LLVM backend is not implemented yet"));
     let out = writ_build(&dir.0, APP, &["--compiler", "gcc"]);
     assert_eq!(out.status.code(), Some(2));
 }

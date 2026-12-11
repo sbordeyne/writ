@@ -313,7 +313,8 @@ Each step ends green on the quality gate, with tests and docs updated.
   counting and capabilities for `main` (D108), exact `Int` (D110), lambdas, generics, interfaces, `var`
   parameters and `Map` (D111), `Fs` (D112), capability fakes in tests (D114), hashed maps and sets
   (D115), in-place records (D118), functions as values (D119), `Net` (D121), earlier releases
-  (D122), typed documents (D126), `Db` (D127). Next: LLVM. See `docs/design/codegen.md`.
+  (D122), typed documents (D126), `Db` (D127), the LLVM backend through clang (D130). See
+  `docs/design/codegen.md`.
 
 ---
 

@@ -196,6 +196,8 @@ pub struct TestOptions {
     pub properties: Option<PropertyOptions>,
     /// Run the tests compiled to native code instead of interpreted.
     pub compiled: bool,
+    /// The code generator compiled tests use.
+    pub compiler: crate::codegen::Compiler,
 }
 
 /// What `writ build` produces.
@@ -397,7 +399,8 @@ fn analyze(files: Vec<SourceFile>, jobs: Jobs) -> (Vec<FileReport>, Done) {
             };
             let paths: Vec<String> = all.iter().map(|f| f.path.clone()).collect();
             let (outcomes, skipped_checks) = if options.compiled {
-                let outcomes = crate::codegen::run::tests(&env, &modules, &proven, &paths);
+                let outcomes =
+                    crate::codegen::run::tests(&env, &modules, &proven, &paths, options.compiler);
                 let tagged = outcomes.into_iter().map(|t| (TestKind::Test, t)).collect();
                 (tagged, std::collections::HashMap::new())
             } else {

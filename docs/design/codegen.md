@@ -23,9 +23,9 @@ flowchart LR
     check --> ir[Writ IR: typed, monomorphised, explicit checks]
     verify -->|drop proved checks| ir
     ir --> clif[Cranelift]
-    ir -.later.-> llvm[LLVM]
+    ir --> llvm[LLVM IR text, clang -O2]
     clif --> obj[object file]
-    llvm -.-> obj
+    llvm --> obj
     obj --> link[cc: link with runtime.c]
     link --> exe[writ build: executable running main]
     link --> tests[writ test --compiled: one process per test]
@@ -104,7 +104,7 @@ contract is a bug, not an outcome to handle (Q20).
    interfaces, `Map` and in-place `push` (D111). Next: in-place `with` and `Map.insert`.
 4. ✅ `writ build`: object files, linked with the runtime into an executable running `main`, with
    `Console`, `Env`, `Clock` and `Random`. `Fs` and `Net` come next.
-5. LLVM behind `--compiler llvm`, compiling the same Writ IR.
+5. ✅ LLVM behind `--compiler llvm`, compiling the same Writ IR (D130): LLVM IR text, compiled by clang.
 
 Dependencies: `cranelift-codegen`, `cranelift-frontend`, `cranelift-module`, `cranelift-object` and
 `cranelift-native` (D095).
@@ -117,7 +117,10 @@ flowchart LR
     lower -->|construct not supported| e0600[E0600, or a skipped test]
     lower --> ir[ir.rs: Writ IR]
     ir --> clif[clif.rs: Cranelift]
+    ir --> llvm[llvm.rs: LLVM IR text]
+    llvm --> clang[clang -O2]
     clif --> o[program.o]
+    clang --> o
     rt[runtime.c: messages, entry point] --> cc[cc]
     o --> cc
     cc --> exe[executable]
@@ -127,8 +130,8 @@ flowchart LR
   function values and capabilities: contracts (`requires`, `ensures`, `old`), refinements on
   parameters, results, fields and `let`s, record invariants, `if`, `match` with nested patterns and
   guards, loops, `?`, methods, `var` parameters and `var self`, interfaces, lambdas, generic functions
-  and types, constants and recursion (D098, D108, D110, D111). Not yet: `Fs`, `Net`, `Db`, and
-  capabilities in tests (their fakes).
+  and types, constants and recursion (D098, D108, D110, D111), and every capability, with their fakes
+  in tests (D112, D114, D121, D127).
 * **Memory:** reference counting, inserted by the backend from one ownership rule; the test runtime
   checks that every passing compiled test frees everything it allocated.
 * **Same behaviour as `writ test`:** every check the interpreter runs is compiled, in the same order, with
@@ -136,11 +139,13 @@ flowchart LR
   calls nested deeper than 2,000 fail. `Int` is exact, as in the interpreter (D110).
 * **Proofs pay off:** `writ build --verified` and `writ test --compiled --verified` leave proved checks out.
 * **Speed:** a Collatz loop runs about 220 times faster compiled than interpreted (132 million iterations
-  in 0.42 s; 0.22 s when `Int` was 64 bits).
+  in about 0.46 s with Cranelift and 0.35 s with LLVM; 0.22 s when `Int` was 64 bits). The LLVM backend
+  is as fast or faster on every benchmark (D130).
 * **In place:** `push`, `Map.insert`, `Set.insert`, `with` and field assignment update a value nobody else
   holds (D111, D115, D118); the backend releases temporaries after their last read so values become
   unique again.
-* **Next:** LLVM.
+* **Two backends:** Cranelift by default, LLVM with `--compiler llvm`; both pass the same fixtures.
+* **Next:** faster runtime paths (heaps and sorted maps spend their time in the C runtime).
 
 ## Questions
 

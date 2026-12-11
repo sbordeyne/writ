@@ -1,10 +1,11 @@
 //! Native code generation (M8). The checked program is lowered to Writ IR
-//! (`lower`), compiled by a backend (`clif` for Cranelift) into an object
-//! file, and linked with a small C runtime by the system C compiler (`cc`, or
-//! `$CC`). See docs/design/codegen.md.
+//! (`lower`), compiled by a backend (`clif` for Cranelift, `llvm` through
+//! clang) into an object file, and linked with a small C runtime by the
+//! system C compiler (`cc`, or `$CC`). See docs/design/codegen.md.
 
 pub mod clif;
 pub mod ir;
+pub mod llvm;
 pub(crate) mod lower;
 pub(crate) mod run;
 
@@ -15,8 +16,9 @@ use std::process::Command;
 const RUNTIME: &str = include_str!("runtime.c");
 
 /// The code generator `writ build` uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Compiler {
+    #[default]
     Cranelift,
     Llvm,
 }
@@ -35,9 +37,7 @@ impl Compiler {
 pub fn object(program: &ir::Program, compiler: Compiler) -> Result<Vec<u8>, String> {
     match compiler {
         Compiler::Cranelift => clif::object(program),
-        Compiler::Llvm => {
-            Err("the LLVM backend is not implemented yet: use `--compiler cranelift`".to_string())
-        }
+        Compiler::Llvm => llvm::object(program),
     }
 }
 

@@ -69,6 +69,7 @@ pub(crate) fn tests(
     modules: &[usize],
     proven: &HashSet<(usize, Span)>,
     paths: &[String],
+    compiler: super::Compiler,
 ) -> Vec<TestOutcome> {
     let mut found: Vec<(usize, &TestDecl)> = Vec::new();
     for &m in modules {
@@ -92,7 +93,7 @@ pub(crate) fn tests(
         .map_err(|e| format!("cannot create a build directory: {e}"))
         .and_then(|dir| {
             let exe = dir.0.join("tests");
-            let obj = super::object(&program, super::Compiler::Cranelift)?;
+            let obj = super::object(&program, compiler)?;
             super::link(&obj, true, &exe)?;
             Ok(exe)
         });
