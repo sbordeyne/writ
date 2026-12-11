@@ -13,6 +13,9 @@
 //! * `contract`: refinements, `requires`, `ensures` and record invariants;
 //! * `capabilities`: the capability parameters (every effect it can have);
 //! * `intent`, `visibility`, and `body` (the implementation only).
+//!
+//! `writ doc` renders the same declarations as a Markdown reference of a
+//! program's public surface: what each item promises, not how.
 
 use crate::ast::*;
 use crate::fmt::{format_fn_sig, format_module};
@@ -592,6 +595,67 @@ pub fn markdown(changes: &[Change]) -> String {
             out.push('\n');
         }
         out.push_str("```\n");
+    }
+    out
+}
+
+/// The public surface of `reports` as Markdown, module by module: each
+/// public declaration's intent, signature, contracts and capabilities, then
+/// the tests that exercise the module. The standard library is left out.
+pub fn document(reports: &[FileReport]) -> String {
+    let mut out = String::new();
+    for r in reports.iter().filter(|r| !r.is_std) {
+        let decls = declarations(r);
+        out.push_str(&format!("# `{}`\n\n_{}_\n\n", r.module, r.path));
+        let public: Vec<&Declaration> = decls.iter().filter(|d| d.public).collect();
+        if public.is_empty() {
+            out.push_str("Nothing public.\n\n");
+        }
+        for d in public {
+            let name = d.key.split_once("::").map_or(d.key.as_str(), |(_, n)| n);
+            out.push_str(&format!(
+                "## `{}` ({})\n\n",
+                name.replace("::", "."),
+                d.kind
+            ));
+            if let Some(intent) = &d.intent {
+                out.push_str(&format!("{intent}\n\n"));
+            }
+            out.push_str(&format!("```writ\n{}\n```\n\n", d.signature.trim_end()));
+            if !d.contracts.is_empty() {
+                out.push_str("**Contract**\n\n");
+                for c in &d.contracts {
+                    out.push_str(&format!("* `{c}`\n"));
+                }
+                out.push('\n');
+            }
+            if d.kind.contains("fn") || d.kind.contains("method") {
+                if d.capabilities.is_empty() {
+                    out.push_str("**Capabilities:** none: it has no effects.\n\n");
+                } else {
+                    out.push_str(&format!(
+                        "**Capabilities:** {}\n\n",
+                        d.capabilities
+                            .iter()
+                            .map(|c| format!("`{c}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+            }
+        }
+        let tests: Vec<&Declaration> = decls.iter().filter(|d| d.kind == "test").collect();
+        if !tests.is_empty() {
+            out.push_str(&format!("## Tests ({})\n\n", tests.len()));
+            for t in tests {
+                let name = t
+                    .key
+                    .split_once("::test ")
+                    .map_or(t.key.as_str(), |(_, n)| n);
+                out.push_str(&format!("* {name}\n"));
+            }
+            out.push('\n');
+        }
     }
     out
 }

@@ -315,3 +315,20 @@ fn unknown_flags_are_refused() {
         stderr(&out)
     );
 }
+
+#[test]
+fn doc_renders_the_public_surface_as_markdown() {
+    let out = Command::new(env!("CARGO_BIN_EXE_writ"))
+        .args(["doc", "examples/bank.writ"])
+        .output()
+        .expect("writ runs");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.starts_with("# `bank`"), "{text}");
+    assert!(text.contains("## `withdraw` (fn)"), "{text}");
+    assert!(
+        text.contains("* `requires ledger.find(acct).is_some()`"),
+        "{text}"
+    );
+    assert!(text.contains("**Capabilities:**"), "{text}");
+}

@@ -28,6 +28,8 @@
 //!                                          (type, name, definition), the uses or callers of a
 //!                                          definition, the `match`es over an enum
 //! writ hash   <file|dir> [--json]          the content hash of every declaration
+//! writ doc    <file|dir>                   the public surface as Markdown: intents,
+//!                                          signatures, contracts and capabilities
 //! writ diff   <old> <new> | --rev REV <path> [--json|--markdown]
 //!                                          what changed between two versions, declaration by
 //!                                          declaration: signature, contract, capabilities,
@@ -68,7 +70,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--write",
 ];
 
-const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|query|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]\n       writ build <file|dir> [--compiler cranelift|llvm] [-o <out>] [--verified]   |   writ run <file|dir> [-- <args>...]\n       writ diff <old> <new> | --rev <rev> <path> [--json|--markdown]   |   writ hash <file|dir> [--json]
+const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|query|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]\n       writ build <file|dir> [--compiler cranelift|llvm] [-o <out>] [--verified]   |   writ run <file|dir> [-- <args>...]\n       writ diff <old> <new> | --rev <rev> <path> [--json|--markdown]   |   writ hash <file|dir> [--json]   |   writ doc <file|dir>
        writ query <file|dir> <at|refs|callers|matches> [--at LINE:COL] [--name NAME] [--root <dir>] [--json]";
 
 fn main() -> ExitCode {
@@ -153,6 +155,13 @@ fn main() -> ExitCode {
             }
         };
         return diff_cmd(versions, flag("--json"), flag("--markdown"));
+    }
+    if command == "doc" {
+        let [path] = files.as_slice() else {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        };
+        return doc_cmd(path);
     }
     if command == "hash" {
         let [path] = files.as_slice() else {
@@ -1093,6 +1102,19 @@ fn review_reports(path: &str) -> Result<Vec<FileReport>, String> {
             r.path
         )),
         None => Ok(reports),
+    }
+}
+
+fn doc_cmd(path: &str) -> ExitCode {
+    match review_reports(path) {
+        Ok(reports) => {
+            print!("{}", writ::review::document(&reports));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        }
     }
 }
 

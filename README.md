@@ -49,6 +49,7 @@ writ test   dir --compiled              # run the tests as native code, failing 
 writ run    file.writ [-- args]         # run `main` with the real terminal, environment, files and HTTP
 writ build  file.writ [-o out]          # compile `main` into an executable (Cranelift; needs `cc` to link)
 writ build  file.writ --compiler llvm   # the same through LLVM (needs `clang`)
+writ doc    dir                         # the public surface as Markdown: intents, contracts, capabilities
 writ query  file at --at 45:20 --json   # type, name and definition at a position
 writ query  dir refs|callers|matches --name Ledger.find   # uses, calls, or `match`es over an enum
 writ lsp                                # language server on stdio: diagnostics, hover, definition, references
