@@ -14,7 +14,7 @@
   * a CLI.
 
   It is about 21,000 lines of Rust. The dependencies are `serde`, `serde_json` and Cranelift (D095).
-* **State:** after Iteration 26, 209 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 27, 210 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and the examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
@@ -23,7 +23,7 @@
   `break` and `continue`), calls, methods, `?` and `var` parameters, caches results, and drops runtime
   checks of proved obligations (listing them per obligation). Generic functions and lambdas are verified
   too, and every contract of the examples is proved. M6 has `writ query` (type at a position, references,
-  callers, match sites) and `writ lsp`. M7 has started: a content hash per declaration (`writ hash`) and
+  callers, match sites) and `writ lsp`. M7 has started: a content hash per declaration (`writ hash`), `writ doc` (the public surface as Markdown) and
   `writ diff` (also against a git revision, and as Markdown for pull requests), which reports changes by
   aspect (signature, contract, capabilities, intent, body). The LSP offers quick fixes and formatting. The
   standard library has `Fs`, `Db.Table` and `Net` APIs with in-memory test fakes. `Float` is verified as
