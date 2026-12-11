@@ -139,7 +139,7 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_net_stub", &['p', 'p'], &[]),
     (
         "writ_process_spawn",
-        &['p', 'p', 'p', 'p', 'p', 'i', 'p'],
+        &['p', 'p', 'p', 'p', 'p', 'p', 'i', 'p'],
         &['p'],
     ),
     ("writ_process_stub", &['p', 'p'], &[]),
@@ -1536,7 +1536,7 @@ impl Gen<'_, '_, '_> {
             RtOp::ProcessSpawn(raw) => {
                 let desc_id = self.backend.desc(raw, 0)?;
                 let desc = self.data_addr(desc_id);
-                let mut all = rest.clone();
+                let mut all = values.clone();
                 all.push(desc);
                 self.call1("writ_process_spawn", &all)?
             }

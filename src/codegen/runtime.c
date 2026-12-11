@@ -2806,8 +2806,9 @@ static obj *process_failed(const writ_desc *raw, int code) {
 }
 #endif
 
-obj *writ_process_spawn(const obj *program, const obj *args, const obj *env, const obj *dir,
+obj *writ_process_spawn(const obj *cap, const obj *program, const obj *args, const obj *env, const obj *dir,
                         const obj *in, int64_t timeout_word, const writ_desc *raw) {
+    if (!visible(cap, program)) return process_raw(raw, 4, 0, new_bytes("", 0), new_bytes("", 0), new_string("", 0));
 #ifdef WRIT_TESTS
     (void)args, (void)env, (void)dir, (void)in, (void)timeout_word;
     for (size_t i = 0; i < process_stubs; i++) {

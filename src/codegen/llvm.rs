@@ -1337,7 +1337,7 @@ impl Gen<'_, '_> {
             RtOp::DbStore => self.call1("writ_db_store", &rest)?,
             RtOp::DbErase => self.call1("writ_db_erase", &rest)?,
             RtOp::ProcessSpawn(raw) => {
-                let mut all = rest.clone();
+                let mut all = values.clone();
                 all.push(self.desc_value(raw, 0));
                 self.call1("writ_process_spawn", &all)?
             }

@@ -3623,6 +3623,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (NET, "stub") => rt(RtOp::NetStub, args),
             (PROCESS, "spawn") => rt(RtOp::ProcessSpawn(obj(ret)), args),
             (PROCESS, "stub") => rt(RtOp::ProcessStub, args),
+            (PROCESS, "only") => rt(RtOp::EnvOnly, args),
             (LISTEN, "accept") => rt(RtOp::ListenAccept(obj(ret)), args),
             (LISTEN, "reply") => rt(RtOp::ListenReply, args),
             (LISTEN, "inject") => rt(RtOp::ListenInject, args),

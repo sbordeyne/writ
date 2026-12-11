@@ -30,3 +30,12 @@ test "unknown programs"(process: Process) do
     let cmd = Process.Command.of(program: "make", args: ["all"])
     assert cmd.timeout.whole_seconds() == 60 and cmd.dir == None
 end test
+
+test "narrowed to some programs"(process: Process) do
+    process.stub(program: "git", output: Process.Output { status: 0, stdout: "ok".to_bytes(), stderr: Bytes.empty() })
+    let git_only = process.only(["git", "make"])
+    assert version(git_only) == "ok"
+    let nothing = git_only.only(["rm"])
+    assert version(nothing) == "NotAllowed { program: git }"
+    assert nothing.run(Process.Command.of(program: "rm", args: ["-rf", "/"])) == Err(Process.Error.NotAllowed { program: "rm" })
+end test

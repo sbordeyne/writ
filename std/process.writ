@@ -28,11 +28,12 @@ pub enum Process.Error
     intent "Why a program could not run to its end."
     NotFound { program: String }
     TimedOut { program: String }
+    NotAllowed { program: String }
     Failed { message: String }
 end Error
 
 record Raw
-    intent "What the runtime reports: kind 0 ran, 1 not found, 2 timed out, 3 failed with message."
+    intent "What the runtime reports: kind 0 ran, 1 not found, 2 timed out, 3 failed with message, 4 not allowed by only."
     kind: Int
     status: Int
     stdout: Bytes
@@ -89,10 +90,15 @@ impl Process
             Err(Process.Error.NotFound { program: command.program })
         else if raw.kind == 2 then
             Err(Process.Error.TimedOut { program: command.program })
+        else if raw.kind == 4 then
+            Err(Process.Error.NotAllowed { program: command.program })
         else
             Err(Process.Error.Failed { message: raw.message })
         end if
     end run
+
+    pub extern fn only(self, programs: List<String>) -> Process
+        intent "The same capability limited to these program names: give a callee no more than it needs. Others are NotAllowed."
 
     pub extern fn stub(self, program: String, output: Process.Output)
         intent "Tests only: running program answers output, whatever its arguments."

@@ -2886,10 +2886,32 @@ impl<'e, 'a> Interp<'e, 'a> {
                 }
                 unit()
             }
-            (PROCESS, "spawn", Some(Cap(..))) => {
+            (PROCESS, "only", Some(Cap(_, scope))) => {
+                let allowed = |p: &str| match scope.strip_prefix(ENV_ONLY) {
+                    Some(names) => names.split('\n').any(|n| n == p),
+                    None => true,
+                };
+                let names: Vec<String> = match arg(0) {
+                    Some(List(items)) => items
+                        .iter()
+                        .map(|i| i.to_string())
+                        .filter(|n| allowed(n))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                Cap(
+                    Rc::from(PROCESS),
+                    Rc::from(format!("{ENV_ONLY}{}", names.join("\n")).as_str()),
+                )
+            }
+            (PROCESS, "spawn", Some(Cap(_, scope))) => {
                 let program = match arg(0) {
                     Some(Str(p)) => p.to_string(),
                     _ => String::new(),
+                };
+                let allowed = match scope.strip_prefix(ENV_ONLY) {
+                    Some(names) => names.split('\n').any(|n| n == program),
+                    None => true,
                 };
                 let strings = |v: Option<Value<'a>>| -> Vec<String> {
                     match v {
@@ -2909,7 +2931,9 @@ impl<'e, 'a> Interp<'e, 'a> {
                             ("message".to_string(), text(message)),
                         ]),
                     };
-                if self.host == Host::Real {
+                if !allowed {
+                    raw(4, 0, &[], &[], "")
+                } else if self.host == Host::Real {
                     let stdin = match arg(4) {
                         Some(Value::Bytes(b)) => b.to_vec(),
                         _ => Vec::new(),
