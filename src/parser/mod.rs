@@ -16,6 +16,7 @@ use crate::naming;
 use crate::span::Span;
 use crate::token::{Kw, Token, TokenKind};
 
+#[derive(Clone)]
 pub struct ParseResult {
     pub module: Module,
     pub diagnostics: Vec<Diagnostic>,

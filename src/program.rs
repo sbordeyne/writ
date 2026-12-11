@@ -368,7 +368,18 @@ fn analyze(files: Vec<SourceFile>, jobs: Jobs) -> (Vec<FileReport>, Done) {
     } = jobs;
     let user_count = files.len();
     let all: Vec<SourceFile> = files.into_iter().chain(std_sources()).collect();
-    let parsed: Vec<_> = all.iter().map(|f| parse(&f.src)).collect();
+    // The standard library never changes within a process: parse it once.
+    static STD_PARSED: std::sync::OnceLock<Vec<crate::parser::ParseResult>> =
+        std::sync::OnceLock::new();
+    let std_parsed = STD_PARSED.get_or_init(|| STD.iter().map(|(_, src)| parse(src)).collect());
+    let parsed: Vec<_> = all
+        .iter()
+        .enumerate()
+        .map(|(i, f)| match i.checked_sub(user_count) {
+            Some(k) => std_parsed[k].clone(),
+            None => parse(&f.src),
+        })
+        .collect();
     let inputs: Vec<ModuleInput> = all
         .iter()
         .zip(&parsed)
