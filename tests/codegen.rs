@@ -91,9 +91,9 @@ fn tests_outside_the_compiled_subset_are_skipped_with_the_reason() {
     if !have_cc() {
         return;
     }
-    let src = "use std.db.Db\n\ntest \"fakes\"(db: Db.Write) do\n    let t: Db.Table<Int, Int> = Db.Table { name: \"t\" }\n    assert t.get(db: db.read_only(), key: 1).is_ok()\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
+    let src = "fn half(n: Int) -> Int\n    requires n % 2 == 0\ndo\n    n / 2\nend half\n\ntest \"values\" do\n    assert [2, 4].map(half) == [1, 2]\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
     let compiled = outcomes(src, true);
-    assert_eq!(compiled[0].0, "fakes");
+    assert_eq!(compiled[0].0, "values");
     assert!(
         compiled[0].1.starts_with("skipped: not compiled: "),
         "{compiled:?}"
@@ -210,12 +210,12 @@ fn build_reports_what_it_cannot_compile_as_e0600() {
         return;
     }
     let dir = Dir::new("net");
-    let src = "use std.db.Db\n\npub fn main(db: Db.Write)\n    intent \"Reads a table.\"\ndo\n    let t: Db.Table<Int, Int> = Db.Table { name: \"t\" }\n    assert t.get(db: db.read_only(), key: 1).is_ok()\nend main\n";
+    let src = "fn half(n: Int) -> Int\n    requires n % 2 == 0\ndo\n    n / 2\nend half\n\npub fn main()\n    intent \"Halves through a value.\"\ndo\n    assert [2, 4].map(half) == [1, 2]\nend main\n";
     let out = writ_build(&dir.0, src, &[]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("error[E0600]: `writ build` cannot compile the `Write` capability yet"),
+        stderr.contains("error[E0600]: `writ build` cannot compile a function with preconditions or refined parameters used as a value yet"),
         "{stderr}"
     );
     assert!(!dir.0.join("app").exists());

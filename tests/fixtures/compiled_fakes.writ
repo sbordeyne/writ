@@ -1,4 +1,5 @@
 use std.console.Console
+use std.db.Db
 use std.env.Env
 use std.fs.Fs
 use std.random.Random
@@ -40,4 +41,25 @@ test "clock and random"(clock: Clock, random: Random) do
     let a = random.int(low: 0, high: 1_000_000)
     let b = random.int(low: -5, high: 5)
     let shown: Int where == 0 = a * 100 + b
+end test
+
+pub record Item
+    intent "Something stored."
+    name: String
+    qty: Int where >= 0
+end Item
+
+test "tables"(db: Db.Write) do
+    let items: Db.Table<Int, Item> = Db.Table { name: "items" }
+    assert items.put(db: db, key: 1, value: Item { name: "a", qty: 1 }).is_ok()
+    assert items.put(db: db, key: 2, value: Item { name: "b", qty: 2 }).is_ok()
+    assert items.put(db: db, key: 1, value: Item { name: "c", qty: 3 }).is_ok()
+    let reader = db.read_only()
+    assert items.get(db: reader, key: 1) == Ok(Some(Item { name: "c", qty: 3 }))
+    assert items.scan(reader).unwrap().map(fn(i) do i.name end fn) == ["c", "b"]
+    assert items.delete(db: db, key: 1).is_ok()
+    assert items.get(db: reader, key: 1) == Ok(None)
+    let other: Db.Table<String, Int> = Db.Table { name: "counts" }
+    assert other.put(db: db, key: "x", value: 5).is_ok()
+    assert other.scan(reader) == Ok([5])
 end test

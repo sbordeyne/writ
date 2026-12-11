@@ -1388,6 +1388,71 @@ double writ_int_to_float(int64_t w) {
     return x;
 }
 
+/* ------------------------------------------------------------ database */
+
+/* `Db` tables, in memory as under `writ run` and in tests: a map per table
+ * name, made with the map descriptor of the first call that names it. */
+static obj **db_names;
+static obj **db_maps;
+static size_t db_tables;
+
+static obj *db_table(const obj *table, const writ_desc *map_desc) {
+    const obj *name = (const obj *)table->slots[0];
+    for (size_t i = 0; i < db_tables; i++)
+        if (!writ_str_cmp(db_names[i], name)) return db_maps[i];
+    db_names = realloc(db_names, (db_tables + 1) * sizeof(obj *));
+    db_maps = realloc(db_maps, (db_tables + 1) * sizeof(obj *));
+    if (!db_names || !db_maps) out_of_memory();
+    writ_retain((obj *)name);
+    db_names[db_tables] = (obj *)name;
+    db_maps[db_tables] = writ_map_new(map_desc);
+    return db_maps[db_tables++];
+}
+
+static void db_store(const obj *table, obj *m) {
+    const obj *name = (const obj *)table->slots[0];
+    for (size_t i = 0; i < db_tables; i++)
+        if (!writ_str_cmp(db_names[i], name)) db_maps[i] = m;
+}
+
+static obj *db_ok(const writ_desc *ok, int64_t payload) {
+    obj *r = writ_alloc(ok, 1);
+    r->slots[0] = payload;
+    return r;
+}
+
+obj *writ_db_get(const obj *table, int64_t key, const writ_desc *map_desc, const writ_desc *ok,
+                 const writ_desc *some, obj *none) {
+    return db_ok(ok, (int64_t)writ_map_get(db_table(table, map_desc), key, some, none));
+}
+
+/* Replaces the value in place, or adds the entry last, as the interpreter does. */
+obj *writ_db_put(const obj *table, int64_t key, int64_t value, const writ_desc *map_desc,
+                 const writ_desc *ok) {
+    obj *m = db_table(table, map_desc);
+    int64_t at = map_find(m, key);
+    if (at >= 0) {
+        writ_retain(slot_obj(m->desc->kinds[1], value));
+        writ_release(slot_obj(m->desc->kinds[1], VAL(m, at)));
+        VAL(m, at) = value;
+    } else {
+        db_store(table, map_append(m, key, value));
+    }
+    return db_ok(ok, 0);
+}
+
+obj *writ_db_delete(const obj *table, int64_t key, const writ_desc *map_desc, const writ_desc *ok) {
+    obj *m = db_table(table, map_desc);
+    int64_t at = map_find(m, key);
+    if (at >= 0) map_cut(m, at);
+    return db_ok(ok, 0);
+}
+
+obj *writ_db_scan(const obj *table, const writ_desc *map_desc, const writ_desc *ok,
+                  const writ_desc *list) {
+    return db_ok(ok, (int64_t)writ_map_column(db_table(table, map_desc), 1, list));
+}
+
 /* ------------------------------------------------------------ failures */
 
 static buf msg;
@@ -2293,6 +2358,10 @@ static void free_fakes(void) {
     }
     writ_release(fake_args);
     for (size_t i = 0; i < net_stubs_len; i++) writ_release(net_stubs[i]);
+    for (size_t i = 0; i < db_tables; i++) {
+        writ_release(db_names[i]);
+        writ_release(db_maps[i]);
+    }
 }
 #endif
 

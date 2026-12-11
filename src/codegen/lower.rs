@@ -9,7 +9,7 @@
 //! function taking that closure first.
 
 use super::ir::{
-    Func, Local, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty, Variant,
+    DbOp, Func, Local, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty, Variant,
 };
 use crate::ast::*;
 use crate::resolve::DefId;
@@ -45,6 +45,9 @@ const CLOCK: &str = "std.time::Clock";
 const RANDOM: &str = "std.random::Random";
 const FS: &str = "std.fs::Fs";
 const NET: &str = "std.net::Net";
+const DB_READ: &str = "std.db::Db::Read";
+const DB_WRITE: &str = "std.db::Db::Write";
+const DB_TABLE: &str = "std.db::Db::Table";
 const FS_READ: &str = "std.fs::Fs::Read";
 const ENV_EXIT: &str = "std.env::Env::Exit";
 const CAPABILITY: &str = "std.prelude::Capability";
@@ -489,7 +492,11 @@ impl<'e, 'a> Lowering<'e, 'a> {
         }
         let capability = DefId(CAPABILITY.to_string());
         if self.env.implements(def, &capability) {
-            if ![CONSOLE, ENV, CLOCK, RANDOM, FS, FS_READ, NET].contains(&def.0.as_str()) {
+            if ![
+                CONSOLE, ENV, CLOCK, RANDOM, FS, FS_READ, NET, DB_READ, DB_WRITE,
+            ]
+            .contains(&def.0.as_str())
+            {
                 let what = format!("the `{}` capability", short(&def.0));
                 return Err(self.unsupported(module, span, &what));
             }
@@ -3510,6 +3517,31 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 args,
             ),
             (NET, "stub") => rt(RtOp::NetStub, args),
+            (DB_WRITE, "read_only") => Rvalue::Use(recv),
+            (DB_TABLE, "get" | "put" | "delete" | "scan") => {
+                let Some((kt, vt)) = self.table_types(cx, e) else {
+                    return Err(self.unsupported(m, e.span, "this table"));
+                };
+                let key = format!("table map {kt:?} {vt:?}");
+                let map = match self.type_ids.get(&key) {
+                    Some(t) => *t,
+                    None => self.intern(key, ObjType::Map { key: kt, value: vt }),
+                };
+                let op = match name {
+                    "get" => DbOp::Get,
+                    "put" => DbOp::Put,
+                    "delete" => DbOp::Delete,
+                    _ => DbOp::Scan,
+                };
+                rt(
+                    RtOp::Db {
+                        op,
+                        map,
+                        res: obj(ret),
+                    },
+                    args,
+                )
+            }
             (FS | FS_READ, "read") => rt(RtOp::FsRead(obj(ret)), args),
             (FS, "write") => rt(RtOp::FsWrite(obj(ret)), args),
             (FS | FS_READ, "list") => rt(RtOp::FsList(obj(ret)), args),
@@ -3541,6 +3573,22 @@ impl<'e, 'a> Lowering<'e, 'a> {
     }
 
     /// `list.first()`: `Some` of the first item, or `None`.
+    /// The key and value types of the `Db.Table<K, V>` a call is made on.
+    fn table_types(&mut self, cx: &Cx, e: &Expr) -> Option<(Ty, Ty)> {
+        let ExprKind::Call { callee, .. } = &e.kind else {
+            return None;
+        };
+        let ExprKind::Field { base, .. } = &callee.kind else {
+            return None;
+        };
+        let Some(CheckedTy::Named(_, targs)) = self.checked_of(cx, base) else {
+            return None;
+        };
+        let k = self.ir_ty(cx.module, e.span, targs.first()?).ok()?;
+        let v = self.ir_ty(cx.module, e.span, targs.get(1)?).ok()?;
+        Some((k, v))
+    }
+
     /// `list.first()`, or `list.last()` when `last`: `Some` of the item, or `None`.
     #[allow(clippy::too_many_arguments)]
     fn first(
