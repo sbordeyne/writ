@@ -231,3 +231,318 @@ impl<T> Deque<T>
         out
     end items
 end impl
+
+pub enum SortedMap.Tree<K, V>
+    intent "A balanced (AVL) search tree: each branch knows its height and size."
+    Leaf
+    Branch { left: SortedMap.Tree<K, V>, key: K, value: V, right: SortedMap.Tree<K, V>, height: Int, size: Int }
+end Tree
+
+pub record SortedMap<K, V>
+    intent "A map kept in key order. get, insert and remove take O(log n); keys, first, last, floor, ceiling and range read the order."
+    tree: SortedMap.Tree<K, V>
+end SortedMap
+
+impl<K: Ord, V> SortedMap<K, V>
+    pub fn empty() -> SortedMap<K, V>
+        intent "The map with no entries."
+    do
+        SortedMap { tree: SortedMap.Tree.Leaf }
+    end empty
+
+    pub fn len(self) -> Int where >= 0
+        intent "Number of entries. O(1)."
+    do
+        SortedMap.size(self.tree)
+    end len
+
+    pub fn get(self, key: K) -> Option<V>
+        intent "The value stored under key, if any."
+    do
+        var node = self.tree
+        while true do
+            match node
+            case Leaf then
+                return None
+            case Branch { left, key: k, value, right, .. } then
+                let c = key.compare(k)
+                if c == Equal then
+                    return Some(value)
+                end if
+                node = if c == Less then left else right end if
+            end match
+        end while
+        None
+    end get
+
+    pub fn contains(self, key: K) -> Bool
+        intent "True if a value is stored under key."
+    do
+        self.get(key).is_some()
+    end contains
+
+    pub fn insert(var self, key: K, value: V)
+        intent "Stores value under key, replacing any previous one."
+    do
+        self.tree = SortedMap.put(node: self.tree, key: key, value: value)
+    end insert
+
+    pub fn remove(var self, key: K)
+        intent "Removes key's entry, if any."
+    do
+        self.tree = SortedMap.drop(node: self.tree, key: key)
+    end remove
+
+    pub fn keys(self) -> List<K>
+        intent "The keys, in ascending order."
+    do
+        SortedMap.walk(node: self.tree, out: List.empty())
+    end keys
+
+    pub fn values(self) -> List<V>
+        intent "The values, in ascending order of their keys."
+    do
+        SortedMap.walk_values(node: self.tree, out: List.empty())
+    end values
+
+    pub fn first(self) -> Option<K>
+        intent "The smallest key, if any."
+    do
+        self.keys().first()
+    end first
+
+    pub fn last(self) -> Option<K>
+        intent "The largest key, if any."
+    do
+        self.keys().last()
+    end last
+
+    pub fn floor(self, key: K) -> Option<K>
+        intent "The largest key at most key, if any. O(log n)."
+    do
+        var node = self.tree
+        var best: Option<K> = None
+        while true do
+            match node
+            case Leaf then
+                return best
+            case Branch { left, key: k, right, .. } then
+                let c = key.compare(k)
+                if c == Equal then
+                    return Some(k)
+                end if
+                if c == Greater then
+                    best = Some(k)
+                    node = right
+                else
+                    node = left
+                end if
+            end match
+        end while
+        best
+    end floor
+
+    pub fn ceiling(self, key: K) -> Option<K>
+        intent "The smallest key at least key, if any. O(log n)."
+    do
+        var node = self.tree
+        var best: Option<K> = None
+        while true do
+            match node
+            case Leaf then
+                return best
+            case Branch { left, key: k, right, .. } then
+                let c = key.compare(k)
+                if c == Equal then
+                    return Some(k)
+                end if
+                if c == Less then
+                    best = Some(k)
+                    node = left
+                else
+                    node = right
+                end if
+            end match
+        end while
+        best
+    end ceiling
+
+    pub fn range(self, from: K, to: K) -> List<K>
+        intent "The keys at least from and below to, in ascending order."
+    do
+        var out: List<K> = List.empty()
+        for k in self.keys() do
+            if k.compare(from) != Less and k.compare(to) == Less then
+                out = out.push(k)
+            end if
+        end for
+        out
+    end range
+
+    fn size(node: SortedMap.Tree<K, V>) -> Int where >= 0
+        intent "Entries under node."
+    do
+        match node
+        case Leaf then
+            0
+        case Branch { size, .. } then
+            if size < 0 then 0 else size end if
+        end match
+    end size
+
+    fn height(node: SortedMap.Tree<K, V>) -> Int
+        intent "Height of node: 0 for a leaf."
+    do
+        match node
+        case Leaf then
+            0
+        case Branch { height, .. } then
+            height
+        end match
+    end height
+
+    fn make(left: SortedMap.Tree<K, V>, key: K, value: V, right: SortedMap.Tree<K, V>) -> SortedMap.Tree<K, V>
+        intent "A branch, with its height and size."
+    do
+        let hl = SortedMap.height(left)
+        let hr = SortedMap.height(right)
+        let height = 1 + if hl > hr then hl else hr end if
+        let size = SortedMap.size(left) + SortedMap.size(right) + 1
+        SortedMap.Tree.Branch { left, key, value, right, height, size }
+    end make
+
+    fn balance(left: SortedMap.Tree<K, V>, key: K, value: V, right: SortedMap.Tree<K, V>) -> SortedMap.Tree<K, V>
+        intent "A branch, rotated so the heights of its sides differ by at most one."
+    do
+        let hl = SortedMap.height(left)
+        let hr = SortedMap.height(right)
+        if hl > hr + 1 then
+            match left
+            case Branch { left: ll, key: lk, value: lv, right: lr, .. } then
+                if SortedMap.height(ll) >= SortedMap.height(lr) then
+                    return SortedMap.make(left: ll, key: lk, value: lv, right: SortedMap.make(left: lr, key: key, value: value, right: right))
+                end if
+                match lr
+                case Branch { left: lrl, key: lrk, value: lrv, right: lrr, .. } then
+                    return SortedMap.make(
+                        left: SortedMap.make(left: ll, key: lk, value: lv, right: lrl),
+                        key: lrk,
+                        value: lrv,
+                        right: SortedMap.make(left: lrr, key: key, value: value, right: right)
+                    )
+                case Leaf then
+                    return SortedMap.make(left: left, key: key, value: value, right: right)
+                end match
+            case Leaf then
+                return SortedMap.make(left: left, key: key, value: value, right: right)
+            end match
+        end if
+        if hr > hl + 1 then
+            match right
+            case Branch { left: rl, key: rk, value: rv, right: rr, .. } then
+                if SortedMap.height(rr) >= SortedMap.height(rl) then
+                    return SortedMap.make(left: SortedMap.make(left: left, key: key, value: value, right: rl), key: rk, value: rv, right: rr)
+                end if
+                match rl
+                case Branch { left: rll, key: rlk, value: rlv, right: rlr, .. } then
+                    return SortedMap.make(
+                        left: SortedMap.make(left: left, key: key, value: value, right: rll),
+                        key: rlk,
+                        value: rlv,
+                        right: SortedMap.make(left: rlr, key: rk, value: rv, right: rr)
+                    )
+                case Leaf then
+                    return SortedMap.make(left: left, key: key, value: value, right: right)
+                end match
+            case Leaf then
+                return SortedMap.make(left: left, key: key, value: value, right: right)
+            end match
+        end if
+        SortedMap.make(left: left, key: key, value: value, right: right)
+    end balance
+
+    fn put(node: SortedMap.Tree<K, V>, key: K, value: V) -> SortedMap.Tree<K, V>
+        intent "node with value stored under key."
+    do
+        match node
+        case Leaf then
+            SortedMap.make(left: SortedMap.Tree.Leaf, key: key, value: value, right: SortedMap.Tree.Leaf)
+        case Branch { left, key: k, value: v, right, .. } then
+            let c = key.compare(k)
+            if c == Less then
+                SortedMap.balance(left: SortedMap.put(node: left, key: key, value: value), key: k, value: v, right: right)
+            else if c == Greater then
+                SortedMap.balance(left: left, key: k, value: v, right: SortedMap.put(node: right, key: key, value: value))
+            else
+                SortedMap.make(left: left, key: key, value: value, right: right)
+            end if
+        end match
+    end put
+
+    fn drop(node: SortedMap.Tree<K, V>, key: K) -> SortedMap.Tree<K, V>
+        intent "node without key's entry."
+    do
+        match node
+        case Leaf then
+            node
+        case Branch { left, key: k, value: v, right, .. } then
+            let c = key.compare(k)
+            if c == Less then
+                return SortedMap.balance(left: SortedMap.drop(node: left, key: key), key: k, value: v, right: right)
+            end if
+            if c == Greater then
+                return SortedMap.balance(left: left, key: k, value: v, right: SortedMap.drop(node: right, key: key))
+            end if
+            match right
+            case Leaf then
+                left
+            case Branch { .. } then
+                var smallest = right
+                var done = false
+                while not done do
+                    match smallest
+                    case Branch { left: sl, .. } then
+                        match sl
+                        case Leaf then
+                            done = true
+                        case Branch { .. } then
+                            smallest = sl
+                        end match
+                    case Leaf then
+                        done = true
+                    end match
+                end while
+                match smallest
+                case Branch { key: sk, value: sv, .. } then
+                    SortedMap.balance(left: left, key: sk, value: sv, right: SortedMap.drop(node: right, key: sk))
+                case Leaf then
+                    left
+                end match
+            end match
+        end match
+    end drop
+
+    fn walk(node: SortedMap.Tree<K, V>, out: List<K>) -> List<K>
+        intent "out with node's keys added in order."
+    do
+        match node
+        case Leaf then
+            out
+        case Branch { left, key, right, .. } then
+            let with_left = SortedMap.walk(node: left, out: out)
+            SortedMap.walk(node: right, out: with_left.push(key))
+        end match
+    end walk
+
+    fn walk_values(node: SortedMap.Tree<K, V>, out: List<V>) -> List<V>
+        intent "out with node's values added in key order."
+    do
+        match node
+        case Leaf then
+            out
+        case Branch { left, value, right, .. } then
+            let with_left = SortedMap.walk_values(node: left, out: out)
+            SortedMap.walk_values(node: right, out: with_left.push(value))
+        end match
+    end walk_values
+end impl

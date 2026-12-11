@@ -1,0 +1,51 @@
+use std.collections.Map
+use std.collections.SortedMap
+
+test "ordered queries" do
+    var m: SortedMap<Int, String> = SortedMap.empty()
+    for k in [50, 20, 80, 10, 30, 70, 90, 60] do
+        m.insert(key: k, value: f"v{k}")
+    end for
+    m.insert(key: 30, value: "thirty")
+    assert m.len() == 8
+    assert m.keys() == [10, 20, 30, 50, 60, 70, 80, 90]
+    assert m.get(30) == Some("thirty") and m.get(35) == None
+    assert m.floor(35) == Some(30) and m.ceiling(35) == Some(50)
+    assert m.floor(5) == None and m.ceiling(95) == None
+    assert m.first() == Some(10) and m.last() == Some(90)
+    assert m.range(from: 20, to: 70) == [20, 30, 50, 60]
+    m.remove(50)
+    m.remove(10)
+    m.remove(99)
+    assert m.keys() == [20, 30, 60, 70, 80, 90] and m.len() == 6
+    assert m.values().at(0) == "v20"
+end test
+
+test "agrees with a hashed map" do
+    var tree: SortedMap<Int, Int> = SortedMap.empty()
+    var plain: Map<Int, Int> = Map.empty()
+    for i in 0..3_000 do
+        let k = i * 7_919 % 997
+        if i % 5 == 0 then
+            tree.remove(k)
+            plain = plain.remove(k)
+        else
+            tree.insert(key: k, value: i)
+            plain = plain.insert(key: k, value: i)
+        end if
+    end for
+    assert tree.len() == plain.len()
+    assert tree.keys() == plain.keys().sort()
+    for k in plain.keys() do
+        assert tree.get(k) == plain.get(k)
+    end for
+end test
+
+test "strings in order" do
+    var m: SortedMap<String, Int> = SortedMap.empty()
+    for w in ["pear", "apple", "fig", "kiwi"] do
+        m.insert(key: w, value: w.len())
+    end for
+    assert m.keys() == ["apple", "fig", "kiwi", "pear"]
+    assert m.floor("grape") == Some("fig")
+end test
