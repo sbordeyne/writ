@@ -14,7 +14,7 @@
   * a CLI.
 
   It is about 21,000 lines of Rust. The dependencies are `serde`, `serde_json` and Cranelift (D095).
-* **State:** after Iteration 27, 210 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 28, 211 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and the examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
