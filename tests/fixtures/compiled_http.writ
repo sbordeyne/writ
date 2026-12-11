@@ -1,0 +1,86 @@
+use std.collections.Map
+use std.http.Http
+use std.url.Url
+
+pub record UserPath
+    intent "The path of a user."
+    id: Int where >= 1
+end UserPath
+
+pub record NewUser
+    intent "A user to create."
+    name: String
+    age: Int where 0..150
+end NewUser
+
+fn request(method: String, target: String, body: String) -> Http.Request
+    intent "A request as a client would send it."
+do
+    let text = f"{method} {target} HTTP/1.1\r\nHost: api.test\r\nContent-Type: application/json\r\nContent-Length: {body.to_bytes().len()}\r\n\r\n{body}"
+    Http.parse_request(text.to_bytes()).unwrap()
+end request
+
+fn show_user(req: Http.Request) -> Result<Http.Response, Http.Problem>
+    intent "Shows a user by id."
+do
+    let path: UserPath = req.params_as()?
+    Ok(Http.Response.text(status: 200, body: f"user {path.id}"))
+end show_user
+
+fn create_user(req: Http.Request) -> Result<Http.Response, Http.Problem>
+    intent "Creates a user."
+do
+    let user: NewUser = req.json()?
+    Ok(Http.Response.json(status: 201, value: user))
+end create_user
+
+fn app() -> Http.Router
+    intent "A small API."
+do
+    Http.Router.new().route(pattern: "GET /users/{id}", handler: fn(r) do Http.respond(show_user(r)) end fn).route(
+        pattern: "GET /users/me",
+        handler: fn(r) do Http.Response.text(status: 200, body: "me") end fn
+    ).route(pattern: "POST /users", handler: fn(r) do Http.respond(create_user(r)) end fn).route(pattern: "/files/{path...}", handler: fn(r) do Http.Response.text(status: 200, body: r.param("path")) end fn).route(pattern: "GET /{$}", handler: fn(r) do Http.Response.text(status: 200, body: "home") end fn)
+end app
+
+fn call(method: String, target: String, body: String) -> String
+    intent "The status and body the app answers."
+do
+    let r = app().handle(request(method: method, target: target, body: body))
+    f"{r.status} {r.text_body()}"
+end call
+
+test "routing" do
+    assert call(method: "GET", target: "/users/42", body: "") == "200 user 42"
+    assert call(method: "GET", target: "/users/me", body: "") == "200 me"
+    assert call(method: "HEAD", target: "/users/7", body: "") == "200 user 7"
+    assert call(method: "GET", target: "/files/a/b/c.txt", body: "") == "200 a/b/c.txt"
+    assert call(method: "GET", target: "/", body: "") == "200 home"
+    assert call(method: "GET", target: "/nowhere", body: "").starts_with("404 ")
+    let wrong = app().handle(request(method: "DELETE", target: "/users/1", body: ""))
+    assert wrong.status == 405 and wrong.headers.get("allow") == Some("GET, HEAD")
+    let options = app().handle(request(method: "OPTIONS", target: "/users", body: ""))
+    assert options.status == 204 and options.headers.get("Allow") == Some("POST")
+end test
+
+test "typed extraction" do
+    assert call(method: "GET", target: "/users/0", body: "") == "400 {\"status\":400,\"title\":\"Bad Request\",\"detail\":\"path id: expected Int where >= 1, found 0\"}"
+    assert call(method: "POST", target: "/users", body: "{\"name\": \"Ada\", \"age\": 36}") == "201 {\"name\":\"Ada\",\"age\":36}"
+    assert call(method: "POST", target: "/users", body: "{\"name\": \"Ada\", \"age\": 300}").starts_with("422 ")
+    assert call(method: "POST", target: "/users", body: "{nope").starts_with("400 ")
+end test
+
+test "the wire format" do
+    let req = request(method: "GET", target: "/search?q=a+b&page=2", body: "")
+    assert req.url.to_string() == "http://api.test/search?q=a+b&page=2" and req.url.query.get("q") == Some("a b")
+    assert req.headers.get("content-TYPE") == Some("application/json")
+    assert Http.parse_request("GET / HTTP/1.1\r\nHost: x\r\n".to_bytes()).is_err()
+    let out = Http.write_response(
+        response: Http.Response.text(status: 404, body: "gone").with_header(name: "X-Id", value: "7"),
+        head_only: false
+    )
+    assert out.to_text() == Ok(
+        "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nX-Id: 7\r\nContent-Length: 4\r\nConnection: close\r\n\r\ngone"
+    )
+    assert Http.write_response(response: Http.Response.empty(204), head_only: true).len() == 65
+end test

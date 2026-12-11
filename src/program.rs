@@ -29,6 +29,7 @@ const STD: &[(&str, &str)] = &[
     ("std.graph", include_str!("../std/graph.writ")),
     ("std.glob", include_str!("../std/glob.writ")),
     ("std.hash", include_str!("../std/hash.writ")),
+    ("std.http", include_str!("../std/http.writ")),
     ("std.ini", include_str!("../std/ini.writ")),
     ("std.json", include_str!("../std/json.writ")),
     ("std.log", include_str!("../std/log.writ")),

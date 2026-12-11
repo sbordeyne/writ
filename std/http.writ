@@ -1,0 +1,629 @@
+use std.collections.Map
+use std.data.Data
+use std.data.FromData
+use std.data.ToData
+use std.json.Json
+use std.url.Url
+
+pub extern type Http
+    intent "HTTP/1.1 messages, a router and the helpers handlers use; serving is in Http.serve."
+
+pub enum Http.Method
+    intent "A request method."
+    Get
+    Head
+    Post
+    Put
+    Patch
+    Delete
+    Options
+    Other(String)
+end Method
+
+pub record Http.Header
+    intent "One header line: its name as written, and its value."
+    name: String
+    value: String
+end Header
+
+pub record Http.Headers
+    intent "Headers in order; names compare without regard to case."
+    items: List<Http.Header>
+end Headers
+
+pub record Http.Request
+    intent "An HTTP request as a handler receives it: method, URL, headers, body, and the parameters the route's pattern captured."
+    method: Http.Method
+    url: Url
+    headers: Http.Headers
+    body: Bytes
+    params: Map<String, String>
+end Request
+
+pub record Http.Response
+    intent "An HTTP response: status, headers and body."
+    status: Int where 100..600
+    headers: Http.Headers
+    body: Bytes
+end Response
+
+pub record Http.Problem
+    intent "An error as RFC 9457 problem details: the status, a short title, and what went wrong."
+    status: Int where 400..600
+    title: String
+    detail: String
+end Problem
+
+pub record Http.Route
+    intent "A pattern of the router and the handler it leads to."
+    pattern: String
+    method: Option<String>
+    segments: List<String>
+    handler: fn(Http.Request) -> Http.Response
+end Route
+
+pub record Http.Router
+    intent "Routes matched by method and path, Go 1.22 style: GET /users/{id}, POST /users, /files/{path...}, GET /{$}. The most specific pattern wins; GET also answers HEAD; unknown paths are 404 and wrong methods 405 with Allow."
+    routes: List<Http.Route>
+end Router
+
+pub fn http_pattern(pattern: String) -> Bool
+    intent "True when pattern is a valid route pattern: an optional method and a space, then a path starting with /, whose segments are literals, {name}, {name...} last, or {$} last."
+do
+    Http.parse_pattern(pattern).is_ok()
+end http_pattern
+
+impl Http.Method
+    pub fn parse(text: String) -> Http.Method
+        intent "The method a request line names; methods are case-sensitive."
+    do
+        if text == "GET" then
+            Http.Method.Get
+        else if text == "HEAD" then
+            Http.Method.Head
+        else if text == "POST" then
+            Http.Method.Post
+        else if text == "PUT" then
+            Http.Method.Put
+        else if text == "PATCH" then
+            Http.Method.Patch
+        else if text == "DELETE" then
+            Http.Method.Delete
+        else if text == "OPTIONS" then
+            Http.Method.Options
+        else
+            Http.Method.Other(text)
+        end if
+    end parse
+
+    pub fn name(self) -> String
+        intent "The method as a request line writes it."
+    do
+        match self
+        case Get then
+            "GET"
+        case Head then
+            "HEAD"
+        case Post then
+            "POST"
+        case Put then
+            "PUT"
+        case Patch then
+            "PATCH"
+        case Delete then
+            "DELETE"
+        case Options then
+            "OPTIONS"
+        case Other(m) then
+            m
+        end match
+    end name
+end impl
+
+impl Http.Headers
+    pub fn none() -> Http.Headers
+        intent "No headers."
+    do
+        Http.Headers { items: [] }
+    end none
+
+    pub fn get(self, name: String) -> Option<String>
+        intent "The value of the first header with this name, in any case."
+    do
+        let wanted = name.to_lower()
+        for h in self.items do
+            if h.name.to_lower() == wanted then
+                return Some(h.value)
+            end if
+        end for
+        None
+    end get
+
+    pub fn all(self, name: String) -> List<String>
+        intent "The values of every header with this name, in order."
+    do
+        let wanted = name.to_lower()
+        var out: List<String> = List.empty()
+        for h in self.items do
+            if h.name.to_lower() == wanted then
+                out = out.push(h.value)
+            end if
+        end for
+        out
+    end all
+
+    pub fn add(self, name: String, value: String) -> Http.Headers
+        intent "The headers with one more at the end."
+    do
+        Http.Headers { items: self.items.push(Http.Header { name, value }) }
+    end add
+
+    pub fn set(self, name: String, value: String) -> Http.Headers
+        intent "The headers with every one of this name replaced by one with this value."
+    do
+        self.without(name).add(name: name, value: value)
+    end set
+
+    pub fn without(self, name: String) -> Http.Headers
+        intent "The headers without any of this name."
+    do
+        let wanted = name.to_lower()
+        var out: List<Http.Header> = List.empty()
+        for h in self.items do
+            if h.name.to_lower() != wanted then
+                out = out.push(h)
+            end if
+        end for
+        Http.Headers { items: out }
+    end without
+end impl
+
+impl Http.Request
+    pub fn param(self, name: String) -> String
+        intent "The path parameter the route captured under name; empty if the pattern has none."
+    do
+        match self.params.get(name)
+        case Some(v) then
+            v
+        case None then
+            ""
+        end match
+    end param
+
+    pub fn text(self) -> Result<String, Http.Problem>
+        intent "The body as UTF-8 text; 400 when it is not."
+    do
+        match self.body.to_text()
+        case Ok(t) then
+            Ok(t)
+        case Err(_) then
+            Err(Http.Problem.bad_request("the body is not UTF-8 text"))
+        end match
+    end text
+
+    pub fn json<T: FromData>(self) -> Result<T, Http.Problem>
+        intent "The JSON body as a value of type T: 415 when the content type is not JSON, 400 when the body is not JSON, 422 when it does not fit the type (its refinements included), naming the place."
+    do
+        let kind = match self.headers.get("Content-Type")
+        case Some(t) then
+            t.to_lower()
+        case None then
+            ""
+        end match
+        if not kind.starts_with("application/json") and not kind.contains("+json") then
+            return Err(Http.Problem { status: 415, title: "Unsupported Media Type", detail: "expected Content-Type: application/json" })
+        end if
+        let text = self.text()?
+        match Json.parse(text)
+        case Ok(d) then
+            match d.decode()
+            case Ok(v) then
+                Ok(v)
+            case Err(e) then
+                Err(
+                    Http.Problem { status: 422, title: "Unprocessable Content", detail: f"{e.path}: expected {e.expected}, found {e.found}" }
+                )
+            end match
+        case Err(e) then
+            Err(Http.Problem.bad_request(f"the body is not JSON: {e}"))
+        end match
+    end json
+
+    pub fn query_as<T: FromData>(self) -> Result<T, Http.Problem>
+        intent "The query string as a value of type T (Url.Query.decode); 400 naming the field when it does not fit."
+    do
+        match self.url.query.decode()
+        case Ok(v) then
+            Ok(v)
+        case Err(e) then
+            Err(Http.Problem.bad_request(f"query {e.path}: expected {e.expected}, found {e.found}"))
+        end match
+    end query_as
+
+    pub fn params_as<T: FromData>(self) -> Result<T, Http.Problem>
+        intent "The path parameters as a value of type T, read as text (Data.decode_text); 400 naming the parameter when they do not fit."
+    do
+        var entries: List<Data.Entry> = List.empty()
+        for k in self.params.keys() do
+            entries = entries.push(Data.Entry { key: k, value: Data.Text(self.params.get(k).unwrap()) })
+        end for
+        match Data.Table(entries).decode_text()
+        case Ok(v) then
+            Ok(v)
+        case Err(e) then
+            Err(Http.Problem.bad_request(f"path {e.path}: expected {e.expected}, found {e.found}"))
+        end match
+    end params_as
+end impl
+
+impl Http.Response
+    pub fn text(status: Int where 100..600, body: String) -> Http.Response
+        intent "A plain text response."
+    do
+        Http.Response { status, headers: Http.Headers.none().add(name: "Content-Type", value: "text/plain; charset=utf-8"), body: body.to_bytes() }
+    end text
+
+    pub fn json<T: ToData>(status: Int where 100..600, value: T) -> Http.Response
+        intent "A JSON response of the value."
+    do
+        Http.Response { status, headers: Http.Headers.none().add(name: "Content-Type", value: "application/json"), body: Json.encode(value).to_bytes() }
+    end json
+
+    pub fn empty(status: Int where 100..600) -> Http.Response
+        intent "A response without a body."
+    do
+        Http.Response { status, headers: Http.Headers.none(), body: Bytes.empty() }
+    end empty
+
+    pub fn redirect(status: Int where 300..400, location: String) -> Http.Response
+        intent "A redirection to location."
+    do
+        Http.Response { status, headers: Http.Headers.none().add(name: "Location", value: location), body: Bytes.empty() }
+    end redirect
+
+    pub fn problem(p: Http.Problem) -> Http.Response
+        intent "The problem as application/problem+json (RFC 9457)."
+    do
+        let doc = Data.Table(
+            [Data.Entry { key: "status", value: Data.Int(p.status) }, Data.Entry { key: "title", value: Data.Text(p.title) }, Data.Entry { key: "detail", value: Data.Text(p.detail) }]
+        )
+        Http.Response { status: p.status, headers: Http.Headers.none().add(name: "Content-Type", value: "application/problem+json"), body: Json.write(data: doc, style: Json.Style.Compact).to_bytes() }
+    end problem
+
+    pub fn with_header(self, name: String, value: String) -> Http.Response
+        intent "The response with one more header."
+    do
+        self with { headers: self.headers.add(name: name, value: value) }
+    end with_header
+
+    pub fn text_body(self) -> String
+        intent "The body as text (invalid UTF-8 replaced by nothing useful: tests and logs only)."
+    do
+        match self.body.to_text()
+        case Ok(t) then
+            t
+        case Err(_) then
+            ""
+        end match
+    end text_body
+end impl
+
+impl Http.Problem
+    pub fn bad_request(detail: String) -> Http.Problem
+        intent "400 Bad Request."
+    do
+        Http.Problem { status: 400, title: "Bad Request", detail }
+    end bad_request
+
+    pub fn not_found(detail: String) -> Http.Problem
+        intent "404 Not Found."
+    do
+        Http.Problem { status: 404, title: "Not Found", detail }
+    end not_found
+
+    pub fn unavailable(detail: String) -> Http.Problem
+        intent "503 Service Unavailable."
+    do
+        Http.Problem { status: 503, title: "Service Unavailable", detail }
+    end unavailable
+end impl
+
+impl Http
+    pub fn respond(result: Result<Http.Response, Http.Problem>) -> Http.Response
+        intent "The response, or the problem as a response: handlers can use ? all the way down."
+    do
+        match result
+        case Ok(r) then
+            r
+        case Err(p) then
+            Http.Response.problem(p)
+        end match
+    end respond
+
+    pub fn reason(status: Int) -> String
+        intent "The reason phrase of a status code."
+    do
+        let known = [200, 201, 202, 204, 301, 302, 303, 304, 307, 308, 400, 401, 403, 404, 405, 409, 410, 413, 415, 422, 429, 500, 501, 502, 503, 504]
+        let names = ["OK", "Created", "Accepted", "No Content", "Moved Permanently", "Found", "See Other", "Not Modified", "Temporary Redirect", "Permanent Redirect", "Bad Request", "Unauthorized", "Forbidden", "Not Found", "Method Not Allowed", "Conflict", "Gone", "Content Too Large", "Unsupported Media Type", "Unprocessable Content", "Too Many Requests", "Internal Server Error", "Not Implemented", "Bad Gateway", "Service Unavailable", "Gateway Timeout"]
+        for i in 0..known.len() do
+            if known.at(i) == status then
+                return names.at(i)
+            end if
+        end for
+        if status < 200 then
+            "Informational"
+        else if status < 300 then
+            "Success"
+        else if status < 400 then
+            "Redirection"
+        else if status < 500 then
+            "Client Error"
+        else
+            "Server Error"
+        end if
+    end reason
+
+    pub fn parse_request(bytes: Bytes) -> Result<Http.Request, Http.Problem>
+        intent "An HTTP/1.1 request as it arrives: request line, headers up to an empty line, and a body of Content-Length bytes. The URL is rebuilt from the Host header."
+    do
+        var split = -1
+        var i = 0
+        while i + 3 < bytes.len() and split < 0
+            decreases bytes.len() - i
+        do
+            if bytes.at(i) == 13 and bytes.at(i + 1) == 10 and bytes.at(i + 2) == 13 and bytes.at(i + 3) == 10 then
+                split = i
+            end if
+            i = i + 1
+        end while
+        if split < 0 then
+            return Err(Http.Problem.bad_request("the headers do not end with an empty line"))
+        end if
+        let head = match bytes.slice(from: 0, to: split).to_text()
+        case Ok(t) then
+            t
+        case Err(_) then
+            return Err(Http.Problem.bad_request("the headers are not UTF-8"))
+        end match
+        let lines = head.split("\r\n")
+        let first = lines.at(0).split(" ")
+        if first.len() != 3 or not first.at(2).starts_with("HTTP/1.") then
+            return Err(Http.Problem.bad_request("a malformed request line"))
+        end if
+        var headers = Http.Headers.none()
+        for k in 1..lines.len() do
+            match lines.at(k).find(":")
+            case Some(c) then
+                headers = headers.add(
+                    name: lines.at(k).slice(from: 0, to: c).trim(),
+                    value: lines.at(k).slice(from: c + 1, to: lines.at(k).len()).trim()
+                )
+            case None then
+                return Err(Http.Problem.bad_request(f"a malformed header line: {lines.at(k)}"))
+            end match
+        end for
+        let host = match headers.get("Host")
+        case Some(h) then
+            h
+        case None then
+            "localhost"
+        end match
+        let target = first.at(1)
+        let url = match Url.parse(if target.starts_with("/") then
+            "http://" + host + target
+        else
+            target
+        end if)
+        case Ok(u) then
+            u
+        case Err(e) then
+            return Err(Http.Problem.bad_request(f"a malformed target: {e.message}"))
+        end match
+        let length = match headers.get("Content-Length")
+        case Some(n) then
+            match n.to_int()
+            case Ok(v) then
+                v
+            case Err(_) then
+                -1
+            end match
+        case None then
+            0
+        end match
+        if length < 0 or split + 4 + length > bytes.len() then
+            return Err(Http.Problem.bad_request("the body is shorter than Content-Length"))
+        end if
+        Ok(
+            Http.Request { method: Http.Method.parse(first.at(0)), url, headers, body: bytes.slice(from: split + 4, to: split + 4 + length), params: Map.empty() }
+        )
+    end parse_request
+
+    pub fn write_response(response: Http.Response, head_only: Bool) -> Bytes
+        intent "The response as HTTP/1.1 sends it, with Content-Length and Connection: close; head_only leaves the body out (for HEAD)."
+    do
+        var text = f"HTTP/1.1 {response.status} {Http.reason(response.status)}\r\n"
+        for h in response.headers.without("Content-Length").without("Connection").items do
+            text = text + h.name + ": " + h.value + "\r\n"
+        end for
+        text = text + f"Content-Length: {response.body.len()}\r\nConnection: close\r\n\r\n"
+        if head_only then
+            text.to_bytes()
+        else
+            text.to_bytes().concat(response.body)
+        end if
+    end write_response
+
+    fn parse_pattern(pattern: String) -> Result<Http.Route, String>
+        intent "The method and segments of a pattern, with a placeholder handler."
+    do
+        let space = pattern.find(" ")
+        let method = match space
+        case Some(k) then
+            Some(pattern.slice(from: 0, to: k))
+        case None then
+            None
+        end match
+        let path = match space
+        case Some(k) then
+            pattern.slice(from: k + 1, to: pattern.len()).trim()
+        case None then
+            pattern
+        end match
+        if not path.starts_with("/") then
+            return Err("a pattern's path starts with /")
+        end if
+        let segments = path.slice(from: 1, to: path.len()).split("/")
+        for k in 0..segments.len() do
+            let s = segments.at(k)
+            if s.starts_with("{") then
+                if not s.ends_with("}") or s.len() < 3 then
+                    return Err(f"a malformed wildcard {s}")
+                end if
+                if (s.ends_with("...}") or s == "{$}") and k + 1 != segments.len() then
+                    return Err(f"{s} can only end a pattern")
+                end if
+            end if
+        end for
+        Ok(Http.Route { pattern, method, segments, handler: fn(r) do Http.Response.empty(500) end fn })
+    end parse_pattern
+end impl
+
+impl Http.Router
+    pub fn new() -> Http.Router
+        intent "A router without routes: everything is 404."
+    do
+        Http.Router { routes: [] }
+    end new
+
+    pub fn route(self, pattern: String where http_pattern, handler: fn(Http.Request) -> Http.Response) -> Http.Router
+        intent "The router with one more route."
+    do
+        let r = Http.parse_pattern(pattern).unwrap()
+        Http.Router { routes: self.routes.push(r with { handler }) }
+    end route
+
+    pub fn handle(self, request: Http.Request) -> Http.Response
+        intent "The response of the most specific route matching the request; 404 when no path matches, 405 with Allow when only the method is wrong, 204 with Allow for OPTIONS. GET routes answer HEAD."
+    do
+        let path = Http.segments_of(request.url.path)
+        let wanted = request.method.name()
+        var best = -1
+        var best_score: List<Int> = List.empty()
+        var best_params: Map<String, String> = Map.empty()
+        var allowed: List<String> = List.empty()
+        for i in 0..self.routes.len() do
+            let r = self.routes.at(i)
+            match Http.match_path(segments: r.segments, path: path)
+            case None then
+                continue
+            case Some(params) then
+                let m = match r.method
+                case Some(x) then
+                    x
+                case None then
+                    ""
+                end match
+                for a in if m.is_empty() then
+                    ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+                else if m == "GET" then
+                    ["GET", "HEAD"]
+                else
+                    [m]
+                end if do
+                    if not allowed.contains(a) then
+                        allowed = allowed.push(a)
+                    end if
+                end for
+                let fits = m.is_empty() or m == wanted or (m == "GET" and wanted == "HEAD")
+                if fits then
+                    let score = Http.score(segments: r.segments, method: not m.is_empty())
+                    if best < 0 or score.compare(best_score) == Greater then
+                        best = i
+                        best_score = score
+                        best_params = params
+                    end if
+                end if
+            end match
+        end for
+        if best >= 0 then
+            let r = self.routes.at(best)
+            return r.handler(request with { params: best_params })
+        end if
+        if allowed.len() == 0 then
+            return Http.Response.problem(Http.Problem.not_found(f"no route for {request.url.path}"))
+        end if
+        if wanted == "OPTIONS" then
+            return Http.Response.empty(204).with_header(name: "Allow", value: allowed.join(", "))
+        end if
+        Http.Response.problem(
+            Http.Problem { status: 405, title: "Method Not Allowed", detail: f"{wanted} is not allowed here" }
+        ).with_header(name: "Allow", value: allowed.join(", "))
+    end handle
+end impl
+
+impl Http
+    fn segments_of(path: String) -> List<String>
+        intent "A URL path's segments after the leading slash."
+    do
+        if path.starts_with("/") then
+            path.slice(from: 1, to: path.len()).split("/")
+        else
+            path.split("/")
+        end if
+    end segments_of
+
+    fn match_path(segments: List<String>, path: List<String>) -> Option<Map<String, String>>
+        intent "The parameters when the path fits the pattern's segments."
+    do
+        var params: Map<String, String> = Map.empty()
+        for k in 0..segments.len() do
+            let s = segments.at(k)
+            if s == "{$}" then
+                return if k == path.len() - 1 and path.at(k).is_empty() then
+                    Some(params)
+                else
+                    None
+                end if
+            end if
+            if s.ends_with("...}") then
+                var rest: List<String> = List.empty()
+                for j in k..path.len() do
+                    rest = rest.push(path.at(j))
+                end for
+                return Some(params.insert(key: s.slice(from: 1, to: s.len() - 4), value: rest.join("/")))
+            end if
+            if k >= path.len() then
+                return None
+            end if
+            if s.starts_with("{") then
+                if path.at(k).is_empty() then
+                    return None
+                end if
+                params = params.insert(key: s.slice(from: 1, to: s.len() - 1), value: path.at(k))
+            else if s != path.at(k) then
+                return None
+            end if
+        end for
+        if segments.len() == path.len() then
+            Some(params)
+        else
+            None
+        end if
+    end match_path
+
+    fn score(segments: List<String>, method: Bool) -> List<Int>
+        intent "How specific a pattern is, compared segment by segment: a literal beats {name}, which beats {name...}; a method breaks ties."
+    do
+        var out: List<Int> = List.empty()
+        for s in segments do
+            out = out.push(if s.ends_with("...}") then
+                1
+            else if s.starts_with("{") and s != "{$}" then
+                2
+            else
+                3
+            end if)
+        end for
+        out.push(if method then 1 else 0 end if)
+    end score
+end impl
