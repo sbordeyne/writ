@@ -1,3 +1,4 @@
+use std.collections.DisjointSet
 use std.collections.Map
 use std.collections.SortedMap
 use std.collections.SortedSet
@@ -64,4 +65,16 @@ test "sorted sets" do
     assert s.contains(4) and not s.contains(9)
     let none: SortedSet<Int> = SortedSet.empty()
     assert none.first() == None and none.range(from: 0, to: 10) == []
+end test
+
+test "disjoint sets" do
+    var d: DisjointSet<String> = DisjointSet.empty()
+    assert d.union(a: "a", b: "b")
+    assert d.union(a: "c", b: "d")
+    assert not d.union(a: "b", b: "a")
+    d.add("e")
+    assert d.union(a: "a", b: "d")
+    assert d.count() == 2 and d.len() == 5
+    assert d.same(a: "b", b: "c") and not d.same(a: "a", b: "e") and not d.same(a: "a", b: "zz")
+    assert d.group_lists() == [["a", "b", "c", "d"], ["e"]]
 end test

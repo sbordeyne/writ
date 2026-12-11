@@ -78,6 +78,34 @@ do
     end match
 end roads
 
+pub fn debts(n: Int) -> List<Edge<Int, Int>>
+    intent "A graph with a cycle of negative total cost, 2 -> 3 -> 2."
+do
+    match n
+    case 1 then
+        [Edge { to: 2, cost: 1 }]
+    case 2 then
+        [Edge { to: 3, cost: -2 }]
+    case 3 then
+        [Edge { to: 2, cost: 1 }, Edge { to: 4, cost: 5 }]
+    case _ then
+        []
+    end match
+end debts
+
+pub fn rebates(n: Int) -> List<Edge<Int, Int>>
+    intent "A graph with a negative edge but no negative cycle."
+do
+    match n
+    case 1 then
+        [Edge { to: 2, cost: 4 }, Edge { to: 3, cost: 5 }]
+    case 3 then
+        [Edge { to: 2, cost: -3 }]
+    case _ then
+        []
+    end match
+end rebates
+
 pub fn grid(c: Cell) -> List<Edge<Cell, Int>>
     intent "Moves on a 20 by 20 grid with a wall at x = 10, open at y = 19."
 do
@@ -147,4 +175,23 @@ test "components" do
     assert Graph.connected_components(nodes: [6, 1, 7], edges: neighbours) == [[6, 1, 2, 3, 4, 5], [7]]
     assert Graph.strongly_connected(nodes: [1], edges: looped) == [[1, 2, 3], [4, 5], [6]]
     assert Graph.strongly_connected(nodes: [1], edges: neighbours) == [[1], [2], [3], [4], [5], [6]]
+end test
+
+test "negative costs" do
+    let expected = Map.empty().insert(key: 1, value: 0).insert(key: 2, value: 2).insert(key: 3, value: 5)
+    assert Graph.bellman_ford(start: 1, edges: rebates) == Ok(expected)
+    let towns = Graph.bellman_ford(start: "a", edges: roads)
+    assert towns.is_ok() and towns.unwrap().get("e") == Some(20)
+    match Graph.bellman_ford(start: 1, edges: debts)
+    case Ok(_) then
+        assert false
+    case Err(cycle) then
+        assert cycle.nodes == [2, 3] or cycle.nodes == [3, 2]
+    end match
+end test
+
+test "spanning forest" do
+    let links = Graph.spanning_forest(nodes: ["a"], edges: roads)
+    assert links.map(fn(l) do f"{l.from}-{l.to}" end fn) == ["c-f", "d-e", "a-b", "a-c", "f-e"]
+    assert links.fold(start: 0, combine: fn(sum, l) do sum + l.cost end fn) == 33
 end test

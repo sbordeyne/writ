@@ -1,4 +1,5 @@
 use std.collections.Deque
+use std.collections.DisjointSet
 use std.collections.Heap
 use std.collections.Map
 use std.collections.Set
@@ -24,6 +25,21 @@ pub record Graph.Cycle<N>
     nodes: List<N>
     invariant self.nodes.len() >= 1
 end Cycle
+
+pub record Graph.Link<N, C>
+    intent "An edge with both of its ends."
+    from: N
+    to: N
+    cost: C
+end Link
+
+record Links<N, C>
+    intent "A weighted graph's nodes numbered in the order they were listed, then found, and its edges as parallel lists."
+    nodes: List<N>
+    from: List<Int>
+    to: List<Int>
+    cost: List<C>
+end Links
 
 record Numbered<N>
     intent "A graph's nodes numbered in the order they were listed, then found, with each node's edges as numbers."
@@ -476,4 +492,118 @@ impl Graph
         end if
         out
     end groups
+
+    pub fn bellman_ford<N: Eq + Hash, C: Num + Ord>(
+        start: N,
+        edges: fn(N) -> List<Edge<N, C>>
+    ) -> Result<Map<N, C>, Graph.Cycle<N>>
+        intent "The cost of the cheapest path from start to every node it reaches, by the Bellman-Ford algorithm, which allows negative edge costs; or a cycle of negative total cost reachable from start, which leaves cheapest paths undefined. O(V E)."
+    do
+        let links = Graph.links(nodes: [start], edges: edges)
+        let n = links.nodes.len()
+        let zero: C = num_zero()
+        var dist = Graph.filled(n: n, value: zero)
+        var reached = Graph.filled(n: n, value: false)
+        reached = reached.set(index: 0, item: true)
+        var before = Graph.filled(n: n, value: -1)
+        var changed = -1
+        for _ in 0..n do
+            changed = -1
+            for k in 0..links.from.len() do
+                let u = links.from.at(k)
+                let v = links.to.at(k)
+                if reached.at(u) then
+                    let c = dist.at(u) + links.cost.at(k)
+                    if not reached.at(v) or c < dist.at(v) then
+                        dist = dist.set(index: v, item: c)
+                        reached = reached.set(index: v, item: true)
+                        before = before.set(index: v, item: u)
+                        changed = v
+                    end if
+                end if
+            end for
+            if changed < 0 then
+                break
+            end if
+        end for
+        if changed >= 0 then
+            var at = changed
+            for _ in 0..n do
+                at = before.at(at)
+            end for
+            var walk: List<Int> = [at]
+            var back = before.at(at)
+            while back != at do
+                walk = walk.push(back)
+                back = before.at(back)
+            end while
+            var cycle: List<N> = List.empty()
+            var i = walk.len() - 1
+            while i >= 0
+                decreases i + 1
+            do
+                cycle = cycle.push(links.nodes.at(walk.at(i)))
+                i = i - 1
+            end while
+            return Err(Graph.Cycle { nodes: cycle })
+        end if
+        var out: Map<N, C> = Map.empty()
+        for i in 0..n do
+            out = out.insert(key: links.nodes.at(i), value: dist.at(i))
+        end for
+        Ok(out)
+    end bellman_ford
+
+    pub fn spanning_forest<N: Eq + Hash, C: Num + Ord>(
+        nodes: List<N>,
+        edges: fn(N) -> List<Edge<N, C>>
+    ) -> List<Graph.Link<N, C>>
+        intent "A minimum spanning forest, by Kruskal's algorithm: the cheapest links that join every group of nodes connected by edges (followed either way), cheapest first, ties in the order edges are found. O(E log E)."
+    do
+        let links = Graph.links(nodes: nodes, edges: edges)
+        var order: List<Int> = List.empty()
+        for k in 0..links.from.len() do
+            order = order.push(k)
+        end for
+        var sets: DisjointSet<Int> = DisjointSet.empty()
+        var out: List<Graph.Link<N, C>> = List.empty()
+        for k in order.sort_by(fn(k) do links.cost.at(k) end fn) do
+            if sets.union(a: links.from.at(k), b: links.to.at(k)) then
+                out = out.push(
+                    Graph.Link { from: links.nodes.at(links.from.at(k)), to: links.nodes.at(links.to.at(k)), cost: links.cost.at(k) }
+                )
+            end if
+        end for
+        out
+    end spanning_forest
+
+    fn links<N: Eq + Hash, C>(nodes: List<N>, edges: fn(N) -> List<Edge<N, C>>) -> Links<N, C>
+        intent "The nodes, then the nodes their edges reach, numbered in that order, with every edge as numbered ends and a cost."
+    do
+        var all: List<N> = List.empty()
+        var ids: Map<N, Int> = Map.empty()
+        for n in nodes do
+            if not ids.contains(n) then
+                ids = ids.insert(key: n, value: all.len())
+                all = all.push(n)
+            end if
+        end for
+        var from: List<Int> = List.empty()
+        var to: List<Int> = List.empty()
+        var cost: List<C> = List.empty()
+        var i = 0
+        while i < all.len() do
+            for e in edges(all.at(i)) do
+                if not ids.contains(e.to) then
+                    ids = ids.insert(key: e.to, value: all.len())
+                    all = all.push(e.to)
+                end if
+                from = from.push(i)
+                to = to.push(ids.get(e.to).unwrap())
+                cost = cost.push(e.cost)
+            end for
+            i = i + 1
+        end while
+        Links { nodes: all, from, to, cost }
+    end links
 end impl

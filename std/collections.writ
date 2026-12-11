@@ -668,3 +668,118 @@ impl<T: Ord> SortedSet<T>
         self.map.range(from: from, to: to)
     end range
 end impl
+
+pub record DisjointSet<T>
+    intent "Items split into disjoint groups that can only merge (union-find): union by size, so finding an item's group takes O(log n)."
+    index: Map<T, Int>
+    items: List<T>
+    parent: List<Int>
+    size: List<Int>
+    groups: Int where >= 0
+end DisjointSet
+
+impl<T: Eq + Hash> DisjointSet<T>
+    pub fn empty() -> DisjointSet<T>
+        intent "No items."
+    do
+        DisjointSet { index: Map.empty(), items: List.empty(), parent: List.empty(), size: List.empty(), groups: 0 }
+    end empty
+
+    pub fn len(self) -> Int where >= 0
+        intent "The number of items."
+    do
+        self.items.len()
+    end len
+
+    pub fn count(self) -> Int where >= 0
+        intent "The number of groups."
+    do
+        self.groups
+    end count
+
+    pub fn add(var self, item: T)
+        intent "Adds item in a group of its own, if it is not there yet."
+    do
+        if self.index.contains(item) then
+            return
+        end if
+        self.index = self.index.insert(key: item, value: self.items.len())
+        self.parent = self.parent.push(self.items.len())
+        self.size = self.size.push(1)
+        self.items = self.items.push(item)
+        self.groups = self.groups + 1
+    end add
+
+    pub fn union(var self, a: T, b: T) -> Bool
+        intent "Merges the groups of a and b, adding either if missing; false when they were already together."
+    do
+        self.add(a)
+        self.add(b)
+        let x = self.root(self.index.get(a).unwrap())
+        let y = self.root(self.index.get(b).unwrap())
+        if x == y then
+            return false
+        end if
+        let big = if self.size.at(x) >= self.size.at(y) then x else y end if
+        let small = if big == x then y else x end if
+        self.parent = self.parent.set(index: small, item: big)
+        self.size = self.size.set(index: big, item: self.size.at(big) + self.size.at(small))
+        self.groups = self.groups - 1
+        true
+    end union
+
+    pub fn same(self, a: T, b: T) -> Bool
+        intent "True when a and b are in one group (an item is with itself, even if missing)."
+    do
+        if a == b then
+            return true
+        end if
+        let i = self.index.get(a)
+        let j = self.index.get(b)
+        if i.is_none() or j.is_none() then
+            return false
+        end if
+        self.root(i.unwrap()) == self.root(j.unwrap())
+    end same
+
+    pub fn group_lists(self) -> List<List<T>>
+        intent "The groups, each in the order its items were added, ordered by their first item."
+    do
+        var number: Map<Int, Int> = Map.empty()
+        var keys: List<Int> = List.empty()
+        var ids: List<Int> = List.empty()
+        for i in 0..self.items.len() do
+            let r = self.root(i)
+            if not number.contains(r) then
+                number = number.insert(key: r, value: number.len())
+            end if
+            keys = keys.push(number.get(r).unwrap())
+            ids = ids.push(i)
+        end for
+        var out: List<List<T>> = List.empty()
+        var group: List<T> = List.empty()
+        var current = 0
+        for i in ids.sort_by(fn(i) do keys.at(i) end fn) do
+            if keys.at(i) != current then
+                out = out.push(group)
+                group = List.empty()
+                current = keys.at(i)
+            end if
+            group = group.push(self.items.at(i))
+        end for
+        if group.len() > 0 then
+            out = out.push(group)
+        end if
+        out
+    end group_lists
+
+    fn root(self, i: Int) -> Int
+        intent "The representative of item number i's group."
+    do
+        var at = i
+        while self.parent.at(at) != at do
+            at = self.parent.at(at)
+        end while
+        at
+    end root
+end impl
