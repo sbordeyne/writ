@@ -1485,13 +1485,41 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 body,
             } => self.for_loop(cx, var.as_ref(), iter, invariants, body)?,
             StmtKind::Assert(e) => {
-                let ok = self.expr(cx, e)?;
-                let message = vec![Part::Text(format!(
-                    "assertion failed: {}",
-                    self.src(m, e.span)
-                ))];
                 let site = self.site(m, e.span);
-                self.check(cx, ok, message, site);
+                if let ExprKind::Binary { op, lhs, rhs } = &e.kind
+                    && matches!(
+                        op,
+                        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                    )
+                {
+                    let (lt, rt) = (self.ty_of(cx, lhs)?, self.ty_of(cx, rhs)?);
+                    let a = self.expr(cx, lhs)?;
+                    let a = Operand::Local(cx.hold(lt, a));
+                    let b = self.expr(cx, rhs)?;
+                    let b = Operand::Local(cx.hold(rt, b));
+                    let cmp = self.comparison(m, *op, e.span)?;
+                    let ok = self.compare(cx, cmp, lt, a.clone(), b.clone(), site.clone())?;
+                    let quote = |t: Ty| if t == Ty::Str { "\"" } else { "" };
+                    let message = vec![
+                        Part::Text(format!(
+                            "assertion failed: {} (left: {}",
+                            self.src(m, e.span),
+                            quote(lt)
+                        )),
+                        Part::Value(a, lt),
+                        Part::Text(format!("{}, right: {}", quote(lt), quote(rt))),
+                        Part::Value(b, rt),
+                        Part::Text(format!("{})", quote(rt))),
+                    ];
+                    self.check(cx, ok, message, site);
+                } else {
+                    let ok = self.expr(cx, e)?;
+                    let message = vec![Part::Text(format!(
+                        "assertion failed: {}",
+                        self.src(m, e.span)
+                    ))];
+                    self.check(cx, ok, message, site);
+                }
             }
             StmtKind::Note(_) => {}
             StmtKind::Expr(e) => {

@@ -593,7 +593,32 @@ impl<'e, 'a> Interp<'e, 'a> {
                 }
             }
             StmtKind::Assert(e) => {
-                if !self.truth(f, e)? {
+                // A failed comparison shows both sides, the usual question when a test fails.
+                if let ExprKind::Binary { op, lhs, rhs } = &e.kind
+                    && matches!(
+                        op,
+                        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                    )
+                {
+                    let (a, b) = (self.expr(f, lhs)?, self.expr(f, rhs)?);
+                    let show = |v: &Value| match v {
+                        Value::Str(s) => format!("\"{s}\""),
+                        _ => v.to_string(),
+                    };
+                    let shown = (show(&a), show(&b));
+                    if self.apply_binary(*op, a, b, m, e.span)? != Value::Bool(true) {
+                        return fail(
+                            format!(
+                                "assertion failed: {} (left: {}, right: {})",
+                                self.src(m, e.span),
+                                shown.0,
+                                shown.1
+                            ),
+                            m,
+                            e.span,
+                        );
+                    }
+                } else if !self.truth(f, e)? {
                     return fail(
                         format!("assertion failed: {}", self.src(m, e.span)),
                         m,
@@ -1466,6 +1491,18 @@ impl<'e, 'a> Interp<'e, 'a> {
             _ => {}
         }
         let (a, b) = (self.expr(f, lhs)?, self.expr(f, rhs)?);
+        self.apply_binary(op, a, b, m, span)
+    }
+
+    /// A binary operator other than `and`, `or` and `=>` on two values.
+    fn apply_binary(
+        &mut self,
+        op: BinOp,
+        a: Value<'a>,
+        b: Value<'a>,
+        m: usize,
+        span: Span,
+    ) -> R<'a, Value<'a>> {
         use Value::{Bool, Float, Int, Str};
         let v = match (op, &a, &b) {
             (BinOp::Eq, _, _) => Bool(a == b),

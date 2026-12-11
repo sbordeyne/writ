@@ -108,7 +108,7 @@ fn contracts_are_checked_at_runtime() {
     );
     assert_eq!(
         outcome(&test("assert 1 + 1 == 3")),
-        "assertion failed: 1 + 1 == 3"
+        "assertion failed: 1 + 1 == 3 (left: 2, right: 3)"
     );
     assert_eq!(
         outcome(&test("let x: Int = ?todo\nassert x == 1")),
