@@ -1,0 +1,58 @@
+use std.regex.Regex
+
+fn first(pattern: String, text: String) -> String
+    intent "The first match and its groups, none, or the compile error."
+do
+    match Regex.parse(pattern)
+    case Ok(r) then
+        match r.find(text)
+        case Some(m) then
+            f"{m.text} {m.from}..{m.to} {m.groups}"
+        case None then
+            "none"
+        end match
+    case Err(e) then
+        f"{e}"
+    end match
+end first
+
+test "matching" do
+    assert first(pattern: "a+b", text: "xxaaab") == "aaab 2..6 [Some(aaab)]"
+    assert first(pattern: "(\\d{4})-(\\d{2})", text: "on 2024-05 ok") == "2024-05 3..10 [Some(2024-05), Some(2024), Some(05)]"
+    assert first(pattern: "a|ab", text: "ab") == "a 0..1 [Some(a)]"
+    assert first(pattern: "a*?b", text: "aaab") == "aaab 0..4 [Some(aaab)]"
+    assert first(pattern: "\\bcat\\b", text: "concat cat") == "cat 7..10 [Some(cat)]"
+    assert first(pattern: "[^aeiou ]+", text: "aei xyz") == "xyz 4..7 [Some(xyz)]"
+    assert first(pattern: "(a|b)*c", text: "ababc") == "ababc 0..5 [Some(ababc), Some(b)]"
+    assert first(pattern: "(x)?y", text: "y") == "y 0..1 [Some(y), None]"
+    assert first(pattern: "(a*)*b", text: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == "none"
+    assert first(pattern: "^$", text: "") == " 0..0 [Some()]"
+end test
+
+test "named groups and whole matches" do
+    let r = Regex.new("(?P<user>\\w+)@(?<host>[a-z.]+)")
+    let m = r.find("mail bob@example.com now").unwrap()
+    assert m.named.get("user") == Some("bob") and m.named.get("host") == Some("example.com")
+    assert Regex.new("[0-9]+").matches("123") and not Regex.new("[0-9]+").matches("12a")
+    assert Regex.new("a|ab").matches("ab")
+end test
+
+test "finding, replacing and splitting" do
+    assert Regex.new("\\d").find_all("a1b22c").map(fn(m) do m.text end fn) == ["1", "2", "2"]
+    assert Regex.new("x*").find_all("axb").len() == 3
+    assert Regex.new("(\\w+)=(\\d+)").replace_all(text: "x=1, y=22", replacement: "$2:${1} $$") == "1:x $, 22:y $"
+    assert Regex.new("\\s*,\\s*").split("a , b,c ,d") == ["a", "b", "c", "d"]
+end test
+
+test "errors" do
+    assert first(pattern: "(", text: "") == "Error { at: 0, message: an unclosed ( }"
+    assert first(pattern: "a**", text: "") == "Error { at: 2, message: a repeated quantifier }"
+    assert first(pattern: "[z-a]", text: "") == "Error { at: 1, message: a range out of order }"
+    assert first(pattern: "\\q", text: "") == "Error { at: 0, message: an unknown escape }"
+    assert first(pattern: "a)", text: "") == "Error { at: 1, message: an unmatched ) }"
+end test
+
+test "a bad literal pattern breaks the refinement" do
+    let r = Regex.new("[a")
+    assert r.matches("a")
+end test

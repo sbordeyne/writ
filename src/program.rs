@@ -29,6 +29,7 @@ const STD: &[(&str, &str)] = &[
     ("std.net", include_str!("../std/net.writ")),
     ("std.path", include_str!("../std/path.writ")),
     ("std.random", include_str!("../std/random.writ")),
+    ("std.regex", include_str!("../std/regex.writ")),
     ("std.time", include_str!("../std/time.writ")),
     ("std.toml", include_str!("../std/toml.writ")),
     ("std.uuid", include_str!("../std/uuid.writ")),

@@ -1,0 +1,781 @@
+use std.collections.Map
+
+pub record Regex
+    intent "A compiled regular expression, in a subset of RE2 syntax. Matching runs a Pike VM: time linear in the text times the pattern, with no backtracking, so untrusted text cannot make it slow."
+    pattern: String
+    program: List<Regex.Inst>
+    whole: List<Regex.Inst>
+    groups: Int where >= 1
+    names: Map<String, Int>
+end Regex
+
+pub enum Regex.Inst
+    intent "One instruction of a matching program."
+    Chars { ranges: List<Int>, negated: Bool }
+    Split { first: Int, second: Int }
+    Jump(Int)
+    Save(Int)
+    Assert(Int)
+    Match
+end Inst
+
+pub enum Regex.Node
+    intent "A parsed pattern, before it is compiled."
+    Empty
+    Set { ranges: List<Int>, negated: Bool }
+    Concat(List<Regex.Node>)
+    Alt(List<Regex.Node>)
+    Repeat { node: Regex.Node, min: Int, max: Int, greedy: Bool }
+    Group { node: Regex.Node, index: Int }
+    Check(Int)
+end Node
+
+pub record Regex.Match
+    intent "Where a pattern matched: the text it matched, its position in Unicode scalars (from up to, not including, to), and what each group captured."
+    text: String
+    from: Int where >= 0
+    to: Int where >= 0
+    groups: List<Option<String>>
+    named: Map<String, String>
+    invariant self.from <= self.to
+end Match
+
+pub record Regex.Error
+    intent "Why a pattern does not compile: the position of the problem and what it is."
+    at: Int where >= 0
+    message: String
+end Error
+
+record Parser
+    intent "The state of parsing a pattern: the next capture group's number and the groups' names."
+    groups: Int
+    names: Map<String, Int>
+end Parser
+
+pub fn valid_regex(pattern: String) -> Bool
+    intent "True when pattern compiles: the refinement Regex.new takes, so a bad literal pattern is reported where it is written."
+do
+    Regex.parse(pattern).is_ok()
+end valid_regex
+
+impl Regex
+    pub fn new(pattern: String where valid_regex) -> Regex
+        intent "The compiled pattern."
+    do
+        Regex.parse(pattern).unwrap()
+    end new
+
+    pub fn parse(pattern: String) -> Result<Regex, Regex.Error>
+        intent "The compiled pattern, or where and why it does not compile. Supported: literals and escapes, ., classes [a-z] and [^...], \\d \\w \\s and their negations, ^ $ \\A \\z \\b \\B, groups (...), (?:...) and (?P<name>...) or (?<name>...), alternation |, and the quantifiers * + ? {n} {n,} {n,m}, lazy with a trailing ?."
+    do
+        let cs = pattern.codes()
+        var at = 0
+        var state = Parser { groups: 1, names: Map.empty() }
+        let node = Regex.alternation(cs: cs, at: at, state: state, depth: 0)?
+        if at < cs.len() then
+            return Err(Regex.Error { at, message: "an unmatched )" })
+        end if
+        let body = Regex.Node.Group { node, index: 0 }
+        var program: List<Regex.Inst> = List.empty()
+        Regex.emit(node: body, program: program)
+        program = program.push(Regex.Inst.Match)
+        var whole: List<Regex.Inst> = List.empty()
+        Regex.emit(node: Regex.Node.Concat([body, Regex.Node.Check(1)]), program: whole)
+        whole = whole.push(Regex.Inst.Match)
+        Ok(Regex { pattern, program, whole, groups: state.groups, names: state.names })
+    end parse
+
+    pub fn matches(self, text: String) -> Bool
+        intent "True when the whole text matches the pattern."
+    do
+        Regex.run(program: self.whole, groups: self.groups, cs: text.codes(), start: 0, anchored: true).is_some()
+    end matches
+
+    pub fn find(self, text: String) -> Option<Regex.Match>
+        intent "The leftmost match, preferring what the pattern lists first (as Perl and RE2 do)."
+    do
+        let cs = text.codes()
+        match Regex.run(program: self.program, groups: self.groups, cs: cs, start: 0, anchored: false)
+        case Some(caps) then
+            Some(self.found(cs: cs, caps: caps))
+        case None then
+            None
+        end match
+    end find
+
+    pub fn find_all(self, text: String) -> List<Regex.Match>
+        intent "The successive non-overlapping matches, left to right; an empty match right after the previous match is skipped."
+    do
+        let cs = text.codes()
+        var out: List<Regex.Match> = List.empty()
+        var at = 0
+        var last = -1
+        while at <= cs.len()
+            decreases cs.len() + 1 - at
+        do
+            match Regex.run(program: self.program, groups: self.groups, cs: cs, start: at, anchored: false)
+            case None then
+                break
+            case Some(caps) then
+                let from = caps.at(0)
+                let to = caps.at(1)
+                if from == to and from == last then
+                    at = at + 1
+                    continue
+                end if
+                out = out.push(self.found(cs: cs, caps: caps))
+                last = to
+                at = if to > from then to else to + 1 end if
+            end match
+        end while
+        out
+    end find_all
+
+    pub fn replace_all(self, text: String, replacement: String) -> String
+        intent "The text with every match replaced by replacement, in which $1 or ${1} stands for a group's text, ${name} for a named group's, and $$ for a dollar sign."
+    do
+        let cs = text.codes()
+        var out: List<Int> = List.empty()
+        var at = 0
+        for m in self.find_all(text) do
+            for i in at..m.from do
+                out = out.push(cs.at(i))
+            end for
+            for c in self.expand(template: replacement, found: m).codes() do
+                out = out.push(c)
+            end for
+            at = m.to
+        end for
+        for i in at..cs.len() do
+            out = out.push(cs.at(i))
+        end for
+        String.from_codes(out).unwrap()
+    end replace_all
+
+    pub fn split(self, text: String) -> List<String>
+        intent "The parts of the text between matches."
+    do
+        var out: List<String> = List.empty()
+        var at = 0
+        for m in self.find_all(text) do
+            out = out.push(text.slice(from: at, to: m.from))
+            at = m.to
+        end for
+        out.push(text.slice(from: at, to: text.len()))
+    end split
+
+    fn found(self, cs: List<Int>, caps: List<Int>) -> Regex.Match
+        intent "A match from the capture positions."
+    do
+        var groups: List<Option<String>> = List.empty()
+        for g in 0..self.groups do
+            let from = caps.at(2 * g)
+            let to = caps.at(2 * g + 1)
+            groups = groups.push(if from >= 0 and to >= from then
+                Some(Regex.span(cs: cs, from: from, to: to))
+            else
+                None
+            end if)
+        end for
+        var named: Map<String, String> = Map.empty()
+        for name in self.names.keys() do
+            match groups.at(self.names.get(name).unwrap())
+            case Some(t) then
+                named = named.insert(key: name, value: t)
+            case None then
+                continue
+            end match
+        end for
+        Regex.Match { text: groups.at(0).unwrap(), from: caps.at(0), to: caps.at(1), groups, named }
+    end found
+
+    fn expand(self, template: String, found: Regex.Match) -> String
+        intent "The replacement text for one match."
+    do
+        let cs = template.codes()
+        var out: List<Int> = List.empty()
+        var i = 0
+        while i < cs.len()
+            decreases cs.len() - i
+        do
+            let c = cs.at(i)
+            if c != 36 or i + 1 >= cs.len() then
+                out = out.push(c)
+                i = i + 1
+                continue
+            end if
+            if cs.at(i + 1) == 36 then
+                out = out.push(36)
+                i = i + 2
+                continue
+            end if
+            var name: List<Int> = List.empty()
+            var j = i + 1
+            if cs.at(j) == 123 then
+                j = j + 1
+                while j < cs.len() and cs.at(j) != 125 do
+                    name = name.push(cs.at(j))
+                    j = j + 1
+                end while
+                j = j + 1
+            else
+                while j < cs.len() and cs.at(j) >= 48 and cs.at(j) <= 57 do
+                    name = name.push(cs.at(j))
+                    j = j + 1
+                end while
+            end if
+            let key = String.from_codes(name).unwrap()
+            let index = match key.to_int()
+            case Ok(n) then
+                n
+            case Err(_) then
+                match self.names.get(key)
+                case Some(n) then
+                    n
+                case None then
+                    -1
+                end match
+            end match
+            if index >= 0 and index < found.groups.len() and found.groups.at(index).is_some() then
+                for x in found.groups.at(index).unwrap().codes() do
+                    out = out.push(x)
+                end for
+            end if
+            i = if j > i + 1 then j else i + 1 end if
+        end while
+        String.from_codes(out).unwrap()
+    end expand
+
+    fn span(cs: List<Int>, from: Int, to: Int) -> String
+        intent "The text of cs from up to to."
+    do
+        var out: List<Int> = List.empty()
+        for i in from..to do
+            out = out.push(cs.at(i))
+        end for
+        String.from_codes(out).unwrap()
+    end span
+
+    fn alternation(cs: List<Int>, var at: Int, var state: Parser, depth: Int) -> Result<Regex.Node, Regex.Error>
+        intent "Alternatives separated by |."
+    do
+        if depth > 200 then
+            return Err(Regex.Error { at, message: "nested too deep" })
+        end if
+        var options: List<Regex.Node> = [Regex.concatenation(cs: cs, at: at, state: state, depth: depth)?]
+        while at < cs.len() and cs.at(at) == 124 do
+            at = at + 1
+            options = options.push(Regex.concatenation(cs: cs, at: at, state: state, depth: depth)?)
+        end while
+        Ok(if options.len() == 1 then
+            options.at(0)
+        else
+            Regex.Node.Alt(options)
+        end if)
+    end alternation
+
+    fn concatenation(cs: List<Int>, var at: Int, var state: Parser, depth: Int) -> Result<Regex.Node, Regex.Error>
+        intent "Pieces one after the other, up to | or ) or the end."
+    do
+        var parts: List<Regex.Node> = List.empty()
+        while at < cs.len() and cs.at(at) != 124 and cs.at(at) != 41 do
+            parts = parts.push(Regex.repetition(cs: cs, at: at, state: state, depth: depth)?)
+        end while
+        Ok(if parts.len() == 1 then
+            parts.at(0)
+        else
+            Regex.Node.Concat(parts)
+        end if)
+    end concatenation
+
+    fn repetition(cs: List<Int>, var at: Int, var state: Parser, depth: Int) -> Result<Regex.Node, Regex.Error>
+        intent "An atom and its quantifier, if any."
+    do
+        let start = at
+        let node = Regex.atom(cs: cs, at: at, state: state, depth: depth)?
+        if at >= cs.len() then
+            return Ok(node)
+        end if
+        let c = cs.at(at)
+        var min = -1
+        var max = -1
+        if c == 42 then
+            min = 0
+            at = at + 1
+        else if c == 43 then
+            min = 1
+            at = at + 1
+        else if c == 63 then
+            min = 0
+            max = 1
+            at = at + 1
+        else if c == 123 then
+            var j = at + 1
+            let low = Regex.digits(cs: cs, at: j)
+            if low >= 0 then
+                var high = low
+                if j < cs.len() and cs.at(j) == 44 then
+                    j = j + 1
+                    high = Regex.digits(cs: cs, at: j)
+                end if
+                if j < cs.len() and cs.at(j) == 125 then
+                    if high >= 0 and high < low then
+                        return Err(Regex.Error { at, message: "a repetition whose maximum is below its minimum" })
+                    end if
+                    if low > 1_000 or high > 1_000 then
+                        return Err(Regex.Error { at, message: "a repetition above 1000" })
+                    end if
+                    min = low
+                    max = high
+                    at = j + 1
+                end if
+            end if
+        end if
+        if min < 0 then
+            return Ok(node)
+        end if
+        var greedy = true
+        if at < cs.len() and cs.at(at) == 63 then
+            greedy = false
+            at = at + 1
+        end if
+        if at < cs.len() and (cs.at(at) == 42 or cs.at(at) == 43 or cs.at(at) == 63) then
+            return Err(Regex.Error { at, message: "a repeated quantifier" })
+        end if
+        match node
+        case Check(_) then
+            Err(Regex.Error { at: start, message: "nothing to repeat" })
+        case _ then
+            Ok(Regex.Node.Repeat { node, min, max, greedy })
+        end match
+    end repetition
+
+    fn digits(cs: List<Int>, var at: Int) -> Int
+        intent "The decimal number at at, which moves past it, or -1 when there is none."
+    do
+        var n = -1
+        while at < cs.len() and cs.at(at) >= 48 and cs.at(at) <= 57 do
+            n = if n < 0 then
+                cs.at(at) - 48
+            else
+                n * 10 + cs.at(at) - 48
+            end if
+            at = at + 1
+            if n > 100_000 then
+                return n
+            end if
+        end while
+        n
+    end digits
+
+    fn atom(cs: List<Int>, var at: Int, var state: Parser, depth: Int) -> Result<Regex.Node, Regex.Error>
+        intent "One character, class, group or assertion."
+    do
+        let c = cs.at(at)
+        if c == 40 then
+            return Regex.group(cs: cs, at: at, state: state, depth: depth)
+        end if
+        if c == 91 then
+            return Regex.class(cs: cs, at: at)
+        end if
+        if c == 42 or c == 43 or c == 63 then
+            return Err(Regex.Error { at, message: "nothing to repeat" })
+        end if
+        at = at + 1
+        if c == 46 then
+            Ok(Regex.Node.Set { ranges: [10, 10], negated: true })
+        else if c == 94 then
+            Ok(Regex.Node.Check(0))
+        else if c == 36 then
+            Ok(Regex.Node.Check(1))
+        else if c == 92 then
+            Regex.escape(cs: cs, at: at)
+        else
+            Ok(Regex.Node.Set { ranges: [c, c], negated: false })
+        end if
+    end atom
+
+    fn group(cs: List<Int>, var at: Int, var state: Parser, depth: Int) -> Result<Regex.Node, Regex.Error>
+        intent "A group, at its opening parenthesis."
+    do
+        let start = at
+        at = at + 1
+        var index = -1
+        if at + 1 < cs.len() and cs.at(at) == 63 and cs.at(at + 1) == 58 then
+            at = at + 2
+        else if at < cs.len() and cs.at(at) == 63 then
+            at = at + 1
+            if at < cs.len() and cs.at(at) == 80 then
+                at = at + 1
+            end if
+            if at >= cs.len() or cs.at(at) != 60 then
+                return Err(Regex.Error { at, message: "only (?:...) and named groups (?P<name>...) are supported" })
+            end if
+            at = at + 1
+            var name: List<Int> = List.empty()
+            while at < cs.len() and cs.at(at) != 62 do
+                let n = cs.at(at)
+                if not ((n >= 48 and n <= 57) or (n >= 65 and n <= 90) or (n >= 97 and n <= 122) or n == 95) then
+                    return Err(Regex.Error { at, message: "a group name has letters, digits and _ only" })
+                end if
+                name = name.push(n)
+                at = at + 1
+            end while
+            if at >= cs.len() or name.len() == 0 then
+                return Err(Regex.Error { at, message: "an unterminated group name" })
+            end if
+            at = at + 1
+            let key = String.from_codes(name).unwrap()
+            if state.names.contains(key) then
+                return Err(Regex.Error { at: start, message: f"the group name {key} is used twice" })
+            end if
+            index = state.groups
+            state.names = state.names.insert(key: key, value: index)
+            state.groups = state.groups + 1
+        else
+            index = state.groups
+            state.groups = state.groups + 1
+        end if
+        let node = Regex.alternation(cs: cs, at: at, state: state, depth: depth + 1)?
+        if at >= cs.len() or cs.at(at) != 41 then
+            return Err(Regex.Error { at: start, message: "an unclosed (" })
+        end if
+        at = at + 1
+        Ok(if index >= 0 then
+            Regex.Node.Group { node, index }
+        else
+            node
+        end if)
+    end group
+
+    fn escape(cs: List<Int>, var at: Int) -> Result<Regex.Node, Regex.Error>
+        intent "What follows a backslash outside a class."
+    do
+        if at >= cs.len() then
+            return Err(Regex.Error { at, message: "a trailing backslash" })
+        end if
+        let c = cs.at(at)
+        at = at + 1
+        if c == 98 then
+            return Ok(Regex.Node.Check(2))
+        else if c == 66 then
+            return Ok(Regex.Node.Check(3))
+        else if c == 65 then
+            return Ok(Regex.Node.Check(0))
+        else if c == 122 then
+            return Ok(Regex.Node.Check(1))
+        end if
+        match Regex.escaped(c)
+        case Some(chars) then
+            Ok(chars)
+        case None then
+            Err(Regex.Error { at: at - 2, message: "an unknown escape" })
+        end match
+    end escape
+
+    fn escaped(c: Int) -> Option<Regex.Node>
+        intent "The characters an escape letter stands for: \\d \\w \\s, their upper-case negations, control escapes, and escaped punctuation."
+    do
+        let digit = [48, 57]
+        let word = [48, 57, 65, 90, 95, 95, 97, 122]
+        let space = [9, 10, 12, 13, 32, 32]
+        if c == 100 or c == 68 then
+            Some(Regex.Node.Set { ranges: digit, negated: c == 68 })
+        else if c == 119 or c == 87 then
+            Some(Regex.Node.Set { ranges: word, negated: c == 87 })
+        else if c == 115 or c == 83 then
+            Some(Regex.Node.Set { ranges: space, negated: c == 83 })
+        else if c == 110 then
+            Some(Regex.Node.Set { ranges: [10, 10], negated: false })
+        else if c == 116 then
+            Some(Regex.Node.Set { ranges: [9, 9], negated: false })
+        else if c == 114 then
+            Some(Regex.Node.Set { ranges: [13, 13], negated: false })
+        else if c == 102 then
+            Some(Regex.Node.Set { ranges: [12, 12], negated: false })
+        else if c == 118 then
+            Some(Regex.Node.Set { ranges: [11, 11], negated: false })
+        else if (c >= 33 and c <= 47) or (c >= 58 and c <= 64) or (c >= 91 and c <= 96) or (c >= 123 and c <= 126) then
+            Some(Regex.Node.Set { ranges: [c, c], negated: false })
+        else
+            None
+        end if
+    end escaped
+
+    fn class(cs: List<Int>, var at: Int) -> Result<Regex.Node, Regex.Error>
+        intent "A class [...], at its opening bracket."
+    do
+        let start = at
+        at = at + 1
+        var negated = false
+        if at < cs.len() and cs.at(at) == 94 then
+            negated = true
+            at = at + 1
+        end if
+        var ranges: List<Int> = List.empty()
+        var first = true
+        while true do
+            if at >= cs.len() then
+                return Err(Regex.Error { at: start, message: "an unclosed [" })
+            end if
+            let c = cs.at(at)
+            if c == 93 and not first then
+                at = at + 1
+                break
+            end if
+            first = false
+            var low = c
+            at = at + 1
+            if c == 92 then
+                if at >= cs.len() then
+                    return Err(Regex.Error { at, message: "a trailing backslash" })
+                end if
+                let e = cs.at(at)
+                at = at + 1
+                match Regex.escaped(e)
+                case Some(Set { ranges: rs, negated: false }) then
+                    if rs.len() > 2 then
+                        for r in rs do
+                            ranges = ranges.push(r)
+                        end for
+                        continue
+                    end if
+                    low = rs.at(0)
+                case _ then
+                    return Err(Regex.Error { at: at - 2, message: "this escape is not supported in a class" })
+                end match
+            end if
+            var high = low
+            if at + 1 < cs.len() and cs.at(at) == 45 and cs.at(at + 1) != 93 then
+                high = cs.at(at + 1)
+                at = at + 2
+                if high == 92 then
+                    if at >= cs.len() then
+                        return Err(Regex.Error { at, message: "a trailing backslash" })
+                    end if
+                    match Regex.escaped(cs.at(at))
+                    case Some(Set { ranges: rs, negated: false }) then
+                        if rs.len() > 2 then
+                            return Err(Regex.Error { at, message: "a class cannot end a range" })
+                        end if
+                        high = rs.at(0)
+                    case _ then
+                        return Err(Regex.Error { at, message: "an unknown escape" })
+                    end match
+                    at = at + 1
+                end if
+                if high < low then
+                    return Err(Regex.Error { at: at - 3, message: "a range out of order" })
+                end if
+            end if
+            ranges = ranges.push(low)
+            ranges = ranges.push(high)
+        end while
+        Ok(Regex.Node.Set { ranges, negated })
+    end class
+
+    fn emit(node: Regex.Node, var program: List<Regex.Inst>)
+        intent "Appends the instructions of node to program."
+    do
+        match node
+        case Empty then
+            program = program
+        case Set { ranges, negated } then
+            program = program.push(Regex.Inst.Chars { ranges, negated })
+        case Concat(parts) then
+            for p in parts do
+                Regex.emit(node: p, program: program)
+            end for
+        case Alt(options) then
+            var jumps: List<Int> = List.empty()
+            for i in 0..options.len() do
+                if i + 1 < options.len() then
+                    let split = program.len()
+                    program = program.push(Regex.Inst.Split { first: split + 1, second: -1 })
+                    Regex.emit(node: options.at(i), program: program)
+                    jumps = jumps.push(program.len())
+                    program = program.push(Regex.Inst.Jump(-1))
+                    program = program.set(index: split, item: Regex.Inst.Split { first: split + 1, second: program.len() })
+                else
+                    Regex.emit(node: options.at(i), program: program)
+                end if
+            end for
+            for j in jumps do
+                program = program.set(index: j, item: Regex.Inst.Jump(program.len()))
+            end for
+        case Group { node: inner, index } then
+            program = program.push(Regex.Inst.Save(2 * index))
+            Regex.emit(node: inner, program: program)
+            program = program.push(Regex.Inst.Save(2 * index + 1))
+        case Check(k) then
+            program = program.push(Regex.Inst.Assert(k))
+        case Repeat { node: inner, min, max, greedy } then
+            for _ in 0..min do
+                Regex.emit(node: inner, program: program)
+            end for
+            if max < 0 then
+                let loop = program.len()
+                program = program.push(Regex.Inst.Jump(-1))
+                Regex.emit(node: inner, program: program)
+                program = program.push(Regex.Inst.Jump(loop))
+                let after = program.len()
+                program = program.set(index: loop, item: if greedy then
+                    Regex.Inst.Split { first: loop + 1, second: after }
+                else
+                    Regex.Inst.Split { first: after, second: loop + 1 }
+                end if)
+            else
+                var holes: List<Int> = List.empty()
+                for _ in min..max do
+                    holes = holes.push(program.len())
+                    program = program.push(Regex.Inst.Jump(-1))
+                    Regex.emit(node: inner, program: program)
+                end for
+                let after = program.len()
+                for h in holes do
+                    program = program.set(index: h, item: if greedy then
+                        Regex.Inst.Split { first: h + 1, second: after }
+                    else
+                        Regex.Inst.Split { first: after, second: h + 1 }
+                    end if)
+                end for
+            end if
+        end match
+    end emit
+
+    fn run(program: List<Regex.Inst>, groups: Int, cs: List<Int>, start: Int, anchored: Bool) -> Option<List<Int>>
+        intent "The capture positions of the leftmost-first match starting at start or later (at start only when anchored), by a Pike VM."
+    do
+        var none: List<Int> = List.empty()
+        for _ in 0..2 * groups do
+            none = none.push(-1)
+        end for
+        var seen: List<Int> = List.empty()
+        for _ in 0..program.len() do
+            seen = seen.push(-1)
+        end for
+        var pcs: List<Int> = List.empty()
+        var caps: List<List<Int>> = List.empty()
+        var matched: Option<List<Int>> = None
+        var pos = start
+        while pos <= cs.len()
+            decreases cs.len() + 1 - pos
+        do
+            if matched.is_none() and (not anchored or pos == start) then
+                Regex.add(program: program, cs: cs, pcs: pcs, caps: caps, seen: seen, mark: pos, pc: 0, saved: none, pos: pos)
+            end if
+            if pcs.len() == 0 and (anchored or matched.is_some()) then
+                break
+            end if
+            var next_pcs: List<Int> = List.empty()
+            var next_caps: List<List<Int>> = List.empty()
+            for i in 0..pcs.len() do
+                match program.at(pcs.at(i))
+                case Match then
+                    matched = Some(caps.at(i))
+                    break
+                case Chars { ranges, negated } then
+                    if pos < cs.len() and Regex.member(c: cs.at(pos), ranges: ranges) != negated then
+                        Regex.add(
+                            program: program,
+                            cs: cs,
+                            pcs: next_pcs,
+                            caps: next_caps,
+                            seen: seen,
+                            mark: pos + 1,
+                            pc: pcs.at(i) + 1,
+                            saved: caps.at(i),
+                            pos: pos + 1
+                        )
+                    end if
+                case _ then
+                    continue
+                end match
+            end for
+            pcs = next_pcs
+            caps = next_caps
+            pos = pos + 1
+        end while
+        matched
+    end run
+
+    fn add(
+        program: List<Regex.Inst>,
+        cs: List<Int>,
+        var pcs: List<Int>,
+        var caps: List<List<Int>>,
+        var seen: List<Int>,
+        mark: Int,
+        pc: Int,
+        saved: List<Int>,
+        pos: Int
+    )
+        intent "Adds a thread at pc, following jumps, splits (first choice first), saves and assertions, each instruction at most once per position."
+    do
+        if seen.at(pc) == mark then
+            return
+        end if
+        seen = seen.set(index: pc, item: mark)
+        match program.at(pc)
+        case Jump(target) then
+            Regex.add(program: program, cs: cs, pcs: pcs, caps: caps, seen: seen, mark: mark, pc: target, saved: saved, pos: pos)
+        case Split { first, second } then
+            Regex.add(program: program, cs: cs, pcs: pcs, caps: caps, seen: seen, mark: mark, pc: first, saved: saved, pos: pos)
+            Regex.add(program: program, cs: cs, pcs: pcs, caps: caps, seen: seen, mark: mark, pc: second, saved: saved, pos: pos)
+        case Save(slot) then
+            Regex.add(
+                program: program,
+                cs: cs,
+                pcs: pcs,
+                caps: caps,
+                seen: seen,
+                mark: mark,
+                pc: pc + 1,
+                saved: saved.set(index: slot, item: pos),
+                pos: pos
+            )
+        case Assert(kind) then
+            if Regex.holds(kind: kind, cs: cs, pos: pos) then
+                Regex.add(program: program, cs: cs, pcs: pcs, caps: caps, seen: seen, mark: mark, pc: pc + 1, saved: saved, pos: pos)
+            end if
+        case _ then
+            pcs = pcs.push(pc)
+            caps = caps.push(saved)
+        end match
+    end add
+
+    fn member(c: Int, ranges: List<Int>) -> Bool
+        intent "True when c falls in one of the ranges, given as low, high pairs."
+    do
+        var i = 0
+        while i + 1 < ranges.len()
+            decreases ranges.len() - i
+        do
+            if c >= ranges.at(i) and c <= ranges.at(i + 1) then
+                return true
+            end if
+            i = i + 2
+        end while
+        false
+    end member
+
+    fn word(cs: List<Int>, at: Int) -> Bool
+        intent "True when the character at at is a word character (ASCII letter, digit or _)."
+    do
+        at >= 0 and at < cs.len() and Regex.member(c: cs.at(at), ranges: [48, 57, 65, 90, 95, 95, 97, 122])
+    end word
+
+    fn holds(kind: Int, cs: List<Int>, pos: Int) -> Bool
+        intent "Whether an assertion holds at pos: 0 text start, 1 text end, 2 word boundary, 3 not a word boundary."
+    do
+        if kind == 0 then
+            pos == 0
+        else if kind == 1 then
+            pos == cs.len()
+        else if kind == 2 then
+            Regex.word(cs: cs, at: pos - 1) != Regex.word(cs: cs, at: pos)
+        else
+            Regex.word(cs: cs, at: pos - 1) == Regex.word(cs: cs, at: pos)
+        end if
+    end holds
+end impl
