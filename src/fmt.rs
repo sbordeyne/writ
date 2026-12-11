@@ -111,6 +111,10 @@ impl Printer {
                     self.intent_line(intent);
                 }
                 for field in &r.fields {
+                    for a in &field.attributes {
+                        self.attribute(a);
+                        self.nl();
+                    }
                     self.field_decl(field);
                     self.nl();
                 }
@@ -757,6 +761,21 @@ impl Printer {
             self.expr(single_simple_expr(e).expect("checked by caller"), 0);
         }
         self.w(" end if");
+    }
+
+    fn attribute(&mut self, a: &Attribute) {
+        self.w("@");
+        self.w(&a.name.name);
+        self.w("(");
+        for (i, arg) in a.args.iter().enumerate() {
+            if i > 0 {
+                self.w(", ");
+            }
+            self.w(&arg.label.name);
+            self.w(": ");
+            self.lit(&arg.value);
+        }
+        self.w(")");
     }
 
     fn lit(&mut self, lit: &Lit) {

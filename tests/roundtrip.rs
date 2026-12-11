@@ -343,6 +343,7 @@ fn parser_survives_random_mutations() {
         "var self",
         "invariant",
         "decreases",
+        "@data(name: \"x\")",
         "f\"",
         "{",
         "}}",

@@ -72,6 +72,7 @@ pub enum TokenKind {
     Percent,
     Question,
     Underscore,
+    At,
 
     Newline,
     Eof,
@@ -122,6 +123,7 @@ impl TokenKind {
             Percent => "%",
             Question => "?",
             Underscore => "_",
+            At => "@",
             _ => return None,
         })
     }

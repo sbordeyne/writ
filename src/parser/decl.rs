@@ -138,6 +138,44 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `@name(label: literal, ...)`, the `@` next.
+    fn parse_attribute(&mut self) -> PResult<Attribute> {
+        let start = self.bump().span;
+        let name = self.expect_lower("an attribute name")?;
+        self.expect(&TokenKind::LParen)?;
+        let args = self.with_newlines(false, |p| -> PResult<Vec<AttributeArg>> {
+            let mut args = Vec::new();
+            while !p.at(&TokenKind::RParen) {
+                let label = p.expect_lower("an argument name")?;
+                p.expect(&TokenKind::Colon)?;
+                let value = match p.peek_kind().clone() {
+                    TokenKind::Str(s) => Lit::Str(s),
+                    TokenKind::Int(n) => Lit::Int(n),
+                    TokenKind::Float(x) => Lit::Float(x),
+                    TokenKind::Kw(Kw::True) => Lit::Bool(true),
+                    TokenKind::Kw(Kw::False) => Lit::Bool(false),
+                    _ => return Err(p.unexpected(&["a literal".to_string()])),
+                };
+                let end = p.bump().span;
+                args.push(AttributeArg {
+                    span: label.span.to(end),
+                    label,
+                    value,
+                });
+                if !p.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            Ok(args)
+        })?;
+        let end = self.expect(&TokenKind::RParen)?.span;
+        Ok(Attribute {
+            name,
+            args,
+            span: start.to(end),
+        })
+    }
+
     fn set_intent(&mut self, slot: &mut Option<Intent>, intent: Intent) {
         if slot.is_some() {
             let d = Diagnostic::error(codes::DUPLICATE_INTENT, intent.span, "duplicate `intent`")
@@ -430,14 +468,25 @@ impl<'a> Parser<'a> {
                     self.bump();
                     invariants.push(self.parse_expr()?);
                 }
-                _ if matches!(self.peek_kind(), TokenKind::Ident(_)) => {
+                _ if matches!(self.peek_kind(), TokenKind::Ident(_) | TokenKind::At) => {
+                    let mut attributes = Vec::new();
+                    while self.at(&TokenKind::At) {
+                        attributes.push(self.parse_attribute()?);
+                        self.expect_item_end()?;
+                        self.skip_newlines();
+                    }
                     let field = self.expect_lower("a field name")?;
                     let ty = self.expect_field_type(&field, "field")?;
-                    fields.push(FieldDecl { name: field, ty });
+                    fields.push(FieldDecl {
+                        name: field,
+                        ty,
+                        attributes,
+                    });
                 }
                 _ => {
                     return Err(self.unexpected(&[
                         "a field (`name: Type`)".to_string(),
+                        "an attribute (`@data(...)`)".to_string(),
                         "`invariant`".to_string(),
                         "`intent`".to_string(),
                         format!("`end {}`", name.name),
@@ -524,7 +573,11 @@ impl<'a> Parser<'a> {
                     }
                     let field = p.expect_lower("a field name")?;
                     let ty = p.expect_field_type(&field, "field")?;
-                    fields.push(FieldDecl { name: field, ty });
+                    fields.push(FieldDecl {
+                        name: field,
+                        ty,
+                        attributes: Vec::new(),
+                    });
                     if !p.eat(&TokenKind::Comma) {
                         break;
                     }

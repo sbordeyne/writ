@@ -171,6 +171,24 @@ pub struct RecordDecl {
 pub struct FieldDecl {
     pub name: Ident,
     pub ty: Type,
+    /// `@data(name: "userId")` lines before a record field (D125).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<Attribute>,
+}
+
+/// `@name(label: literal, ...)`: how a value is encoded, never what it means.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Attribute {
+    pub name: Ident,
+    pub args: Vec<AttributeArg>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AttributeArg {
+    pub label: Ident,
+    pub value: Lit,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

@@ -53,6 +53,9 @@ pub(crate) fn check_module(env: &Env, m: usize) -> TypeOutput {
                 let mut fcx = Fcx::new(env, m, &mut out);
                 fcx.self_ty = Some(self_ty);
                 r.fields.iter().for_each(|f| fcx.refinements(&f.ty));
+                for f in &r.fields {
+                    attributes(&f.attributes, &f.name.name, &mut fcx);
+                }
                 for inv in &r.invariants {
                     fcx.check(inv, &Ty::prim(ty::BOOL));
                 }
@@ -1886,6 +1889,39 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
 }
 
 /// An `impl Interface for Type` defines exactly the interface's methods.
+/// Checks a field's attributes: only `@data(name: "<text>")` exists so far (D125).
+fn attributes(attrs: &[Attribute], field: &str, fcx: &mut Fcx) {
+    let mut seen = false;
+    for a in attrs {
+        if a.name.name != "data" {
+            let message = format!("`@{}` is not an attribute", a.name.name);
+            let d = Diagnostic::error(codes::BAD_ATTRIBUTE, a.name.span, message)
+                .with_help(
+                    "the only attribute is `@data(name: \"...\")`, the field's name in documents",
+                )
+                .with_replacement(a.span, "", "remove the attribute");
+            fcx.report(d);
+            continue;
+        }
+        if seen {
+            let d = Diagnostic::error(codes::BAD_ATTRIBUTE, a.span, "a field has one `@data`")
+                .with_replacement(a.span, "", "remove this `@data`");
+            fcx.report(d);
+        }
+        seen = true;
+        for arg in &a.args {
+            let ok = arg.label.name == "name" && matches!(&arg.value, Lit::Str(s) if !s.is_empty());
+            if !ok {
+                let message = format!(
+                    "`@data` takes `name: \"...\"`, a non-empty name for `{field}` in documents"
+                );
+                let d = Diagnostic::error(codes::BAD_ATTRIBUTE, arg.span, message);
+                fcx.report(d);
+            }
+        }
+    }
+}
+
 fn check_impl_completeness(env: &Env, m: usize, imp: &ImplDecl, diags: &mut Vec<Diagnostic>) {
     let Some(iface_ty) = &imp.interface else {
         return;

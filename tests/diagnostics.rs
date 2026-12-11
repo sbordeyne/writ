@@ -364,3 +364,18 @@ fn fstring_mistakes() {
     );
     assert_eq!(codes(&in_fn(r#"f"{a b}""#)), vec!["E0100"]);
 }
+
+#[test]
+fn attributes_round_trip_and_only_data_names_exist() {
+    let src =
+        "record User\n    @data(name: \"userId\")\n    user_id: Int\n    name: String\nend User\n";
+    let parsed = parse(src);
+    assert!(parsed.is_ok());
+    assert_eq!(writ::format_module(&parsed.module), src);
+    let report = writ::check_source(
+        "main",
+        "record U\n    @json(x: 1)\n    a: Int\n    @data(name: \"\")\n    b: Int\nend U\n",
+    );
+    let codes: Vec<_> = report.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, vec!["E0317", "E0317"]);
+}

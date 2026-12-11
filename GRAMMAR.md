@@ -123,7 +123,7 @@ error-propagation operator instead (`f(x)?`).
 ### 2.6 Operators and punctuation
 
 ```
-(  )  [  ]  {  }  ,  .  ..  :  ->  =>  =  ==  !=  <  <=  >  >=  +  -  *  /  %  ?  _
+(  )  [  ]  {  }  ,  .  ..  :  ->  =>  =  ==  !=  <  <=  >  >=  +  -  *  /  %  ?  _  @
 ```
 
 ### 2.7 Foreign syntax (rejected with a fix)
@@ -209,7 +209,9 @@ RecordDecl    = "record" TypeDeclName [ GenericParams ] NL
                 "end" UPPER_IDENT ;
 RecordItem    = "intent" STRING
               | "invariant" Expr                                (* may use `self` *)
-              | LOWER_IDENT ":" Type ;
+              | { Attribute NL } LOWER_IDENT ":" Type ;
+Attribute     = "@" LOWER_IDENT "(" [ AttrArg { "," AttrArg } ] ")" ;   (* encoding only *)
+AttrArg       = LOWER_IDENT ":" ( STRING | INT | FLOAT | "true" | "false" ) ;
 
 EnumDecl      = "enum" TypeDeclName [ GenericParams ] NL
                 { EnumItem NL }
@@ -435,7 +437,8 @@ of a program:
   `do`, which keeps diffs minimal.
 * An `extern fn` is printed like a function header without `do` or a body. An `extern type` is one line,
   with its `intent` on the next line, indented by 4.
-* In records and enums, `intent` comes first, then fields or variants, then invariants.
+* In records and enums, `intent` comes first, then fields or variants, then invariants. A field's
+  attributes each go on their own line just before it, at its indentation.
 * Interfaces put a blank line after the `intent` and between method signatures; `impl` blocks put a blank
   line between methods.
 * An `if` is written on one line when every branch is a single expression with no nested `if`, `match`

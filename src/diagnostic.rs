@@ -51,6 +51,7 @@ pub mod codes {
     pub const CANNOT_INFER: &str = "E0314";
     pub const SELF_INTERFACE_VALUE: &str = "E0315";
     pub const NUM_IMPL: &str = "E0316";
+    pub const BAD_ATTRIBUTE: &str = "E0317";
     pub const CAPABILITY_STORED: &str = "E0400";
     pub const CAPABILITY_IMPL: &str = "E0401";
     pub const ENTRY_PARAM: &str = "E0402";
