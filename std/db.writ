@@ -1,5 +1,9 @@
+use std.data.FromData
+use std.data.ToData
+use std.json.Json
+
 pub extern type Db
-    intent "Database handle. Code reaches the database only through its capabilities."
+    intent "Database handle. Code reaches the database only through its capabilities. With WRIT_DB set to a directory, writ run and built programs keep each table in a log file there, replayed on first use; otherwise, and always in tests, tables live in memory."
 
 pub extern type Db.Read
     intent "Capability to read from the database."
@@ -15,9 +19,21 @@ pub enum Db.Error
 end Error
 
 pub record Db.Table<K, V>
-    intent "A table of values of type V by key of type K, named in the database."
+    intent "A table of values of type V by key of type K, named in the database: letters, digits, _, - and . only. Keys and values are stored as JSON, so they must convert to and from documents."
     name: String
 end Table
+
+record Found
+    intent "What the runtime found under a key: status 0 found, 1 missing, 2 failed with value as the reason."
+    status: Int
+    value: String
+end Found
+
+record Rows
+    intent "Every stored value of a table, or why they could not be read."
+    error: String
+    values: List<String>
+end Rows
 
 impl Capability for Db.Read
 end impl
@@ -25,21 +41,103 @@ end impl
 impl Capability for Db.Write
 end impl
 
+impl Db.Read
+    extern fn load(self, table: String, key: String) -> Found
+        intent "The stored text under key in table."
+
+    extern fn all(self, table: String) -> Rows
+        intent "The stored texts of table, in key insertion order."
+end impl
+
 impl Db.Write
     pub extern fn read_only(self) -> Db.Read
         intent "The same database, for reading only: give a callee no more than it needs."
+
+    extern fn store(self, table: String, key: String, value: String) -> String
+        intent "Stores value under key, in place if the key is there; the reason it failed, or empty."
+
+    extern fn erase(self, table: String, key: String) -> String
+        intent "Removes the entry of key; the reason it failed, or empty."
 end impl
 
-impl<K, V> Db.Table<K, V>
-    pub extern fn get(self, db: Db.Read, key: K) -> Result<Option<V>, Db.Error>
+impl<K: ToData + FromData, V: ToData + FromData> Db.Table<K, V>
+    pub fn get(self, db: Db.Read, key: K) -> Result<Option<V>, Db.Error>
         intent "The value stored under key, if any."
+    do
+        Db.Table.check(self.name)?
+        let found = db.load(table: self.name, key: Json.encode(key))
+        if found.status == 1 then
+            return Ok(None)
+        end if
+        if found.status == 2 then
+            return Err(Db.Error.Failed { message: found.value })
+        end if
+        match Json.decode(found.value)
+        case Ok(v) then
+            Ok(Some(v))
+        case Err(e) then
+            Err(Db.Error.Failed { message: f"a stored value of {self.name} does not fit its type: {e}" })
+        end match
+    end get
 
-    pub extern fn put(self, db: Db.Write, key: K, value: V) -> Result<Unit, Db.Error>
-        intent "Store value under key, replacing any previous one."
+    pub fn put(self, db: Db.Write, key: K, value: V) -> Result<Unit, Db.Error>
+        intent "Store value under key, replacing any previous one where it stands."
+    do
+        Db.Table.check(self.name)?
+        Db.Table.done(db.store(table: self.name, key: Json.encode(key), value: Json.encode(value)))
+    end put
 
-    pub extern fn delete(self, db: Db.Write, key: K) -> Result<Unit, Db.Error>
+    pub fn delete(self, db: Db.Write, key: K) -> Result<Unit, Db.Error>
         intent "Remove the value stored under key, if any."
+    do
+        Db.Table.check(self.name)?
+        Db.Table.done(db.erase(table: self.name, key: Json.encode(key)))
+    end delete
 
-    pub extern fn scan(self, db: Db.Read) -> Result<List<V>, Db.Error>
+    pub fn scan(self, db: Db.Read) -> Result<List<V>, Db.Error>
         intent "Every value of the table, in key insertion order."
+    do
+        Db.Table.check(self.name)?
+        let rows = db.all(self.name)
+        if not rows.error.is_empty() then
+            return Err(Db.Error.Failed { message: rows.error })
+        end if
+        var out: List<V> = List.empty()
+        for text in rows.values do
+            match Json.decode(text)
+            case Ok(v) then
+                out = out.push(v)
+            case Err(e) then
+                return Err(Db.Error.Failed { message: f"a stored value of {self.name} does not fit its type: {e}" })
+            end match
+        end for
+        Ok(out)
+    end scan
+
+    fn check(name: String) -> Result<Unit, Db.Error>
+        intent "A table name usable as a file name."
+    do
+        let cs = name.codes()
+        var ok = cs.len() > 0 and cs.at(0) != 46
+        for c in cs do
+            if not ((c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c == 45 or c == 46) then
+                ok = false
+            end if
+        end for
+        if ok then
+            Ok(Unit)
+        else
+            Err(Db.Error.Failed { message: f"{name} is not a table name: letters, digits, _, - and . only" })
+        end if
+    end check
+
+    fn done(error: String) -> Result<Unit, Db.Error>
+        intent "Ok when the runtime reported no error."
+    do
+        if error.is_empty() then
+            Ok(Unit)
+        else
+            Err(Db.Error.Failed { message: error })
+        end if
+    end done
 end impl

@@ -26,7 +26,6 @@ const FS_ERROR: &str = "std.fs::Fs::Error";
 const NET_ERROR: &str = "std.net::Net::Error";
 const DB_READ: &str = "std.db::Db::Read";
 const DB_WRITE: &str = "std.db::Db::Write";
-const DB_TABLE: &str = "std.db::Db::Table";
 /// `Time.DateTime`, which documents hold as `Data.Time`.
 const DATETIME: &str = "std.time::Time::DateTime";
 const CONSOLE: &str = "std.console::Console";
@@ -250,7 +249,7 @@ pub(crate) struct Interp<'e, 'a> {
     /// The fake file system: the text of each file, by path from its root.
     files: std::collections::BTreeMap<String, String>,
     /// The fake database: the entries of each table, in insertion order.
-    tables: HashMap<String, Vec<(Value<'a>, Value<'a>)>>,
+    tables: Tables,
     /// The fake network: the response stubbed for each URL.
     stubs: Vec<(String, Value<'a>)>,
     /// The listening side: real sockets under `writ run`, injected requests in tests.
@@ -300,7 +299,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             clock: CLOCK_START,
             random: Rng(RANDOM_SEED),
             files: Default::default(),
-            tables: HashMap::new(),
+            tables: Tables::default(),
             stubs: Vec::new(),
             listen: Listening::default(),
             programs: Vec::new(),
@@ -334,7 +333,7 @@ impl<'e, 'a> Interp<'e, 'a> {
         self.clock = CLOCK_START;
         self.random = Rng(RANDOM_SEED);
         self.files.clear();
-        self.tables.clear();
+        self.tables = Tables::default();
         self.stubs.clear();
         self.listen = Listening::default();
         self.programs.clear();
@@ -2966,7 +2965,62 @@ impl<'e, 'a> Interp<'e, 'a> {
             (NET, "get" | "post", Some(Cap(..))) if self.host == Host::Real => real_net(name, &arg),
             (NET, _, Some(Cap(..))) => return self.net(name, &arg),
             (DB_WRITE, "read_only", Some(Cap(..))) => Cap(Rc::from(DB_READ), Rc::from("")),
-            (DB_TABLE, _, Some(table)) => return self.table(name, &table, &arg),
+            (DB_READ | DB_WRITE, "load" | "all" | "store" | "erase", Some(Cap(..))) => {
+                let text_arg = |i: usize| match arg(i) {
+                    Some(Str(t)) => t.to_string(),
+                    _ => String::new(),
+                };
+                let real = self.host == Host::Real;
+                let (table, key) = (text_arg(0), text_arg(1));
+                let record = |ctor: &str, fields: Vec<(&str, Value<'a>)>| Value::Data {
+                    ctor: Rc::from(ctor),
+                    owner: Rc::from(ctor),
+                    fields: Rc::new(
+                        fields
+                            .into_iter()
+                            .map(|(n, v)| (n.to_string(), v))
+                            .collect(),
+                    ),
+                };
+                match name {
+                    "load" => match self.tables.open(&table, real) {
+                        Err(e) => record(
+                            "std.db::Found",
+                            vec![("status", Int(2)), ("value", text(&e))],
+                        ),
+                        Ok(t) => match t.get(&key) {
+                            Some(v) => record(
+                                "std.db::Found",
+                                vec![("status", Int(0)), ("value", text(v))],
+                            ),
+                            None => record(
+                                "std.db::Found",
+                                vec![("status", Int(1)), ("value", text(""))],
+                            ),
+                        },
+                    },
+                    "all" => match self.tables.open(&table, real) {
+                        Err(e) => record(
+                            "std.db::Rows",
+                            vec![("error", text(&e)), ("values", List(Rc::new(Vec::new())))],
+                        ),
+                        Ok(t) => {
+                            let values = t.values().map(|v| text(v)).collect();
+                            record(
+                                "std.db::Rows",
+                                vec![("error", text("")), ("values", List(Rc::new(values)))],
+                            )
+                        }
+                    },
+                    _ => {
+                        let value = (name == "store").then(|| text_arg(2));
+                        match self.tables.change(&table, &key, value.as_deref(), real) {
+                            Ok(()) => text(""),
+                            Err(e) => text(&e),
+                        }
+                    }
+                }
+            }
             ("std.collections::Map", "get", Some(Map(entries))) => {
                 let key = arg(0).unwrap_or_else(unit);
                 match entries.iter().find(|(k, _)| *k == key) {
@@ -3590,51 +3644,6 @@ impl<'e, 'a> Interp<'e, 'a> {
                 let message = text(&format!("no response stubbed for {url}"));
                 err(error(NET_ERROR, "Unreachable", &[("message", message)]))
             }
-        })
-    }
-
-    /// The fake database: each table is a list of entries, in insertion order.
-    fn table(
-        &mut self,
-        name: &str,
-        table: &Value<'a>,
-        arg: &dyn Fn(usize) -> Option<Value<'a>>,
-    ) -> R<'a, Value<'a>> {
-        let Value::Data { fields, .. } = table else {
-            return Ok(unit());
-        };
-        let table_name = match fields.iter().find(|(n, _)| n == "name") {
-            Some((_, Value::Str(n))) => n.to_string(),
-            _ => String::new(),
-        };
-        let entries = self.tables.entry(table_name).or_default();
-        let key = arg(1).unwrap_or_else(unit);
-        Ok(match name {
-            "get" => {
-                let found = entries
-                    .iter()
-                    .find(|(k, _)| *k == key)
-                    .map(|(_, v)| v.clone());
-                ok(match found {
-                    Some(v) => wrap(ty::OPTION, "Some", Some(v)),
-                    None => wrap(ty::OPTION, "None", None),
-                })
-            }
-            "put" => {
-                let value = arg(2).unwrap_or_else(unit);
-                match entries.iter_mut().find(|(k, _)| *k == key) {
-                    Some(entry) => entry.1 = value,
-                    None => entries.push((key, value)),
-                }
-                ok(unit())
-            }
-            "delete" => {
-                entries.retain(|(k, _)| *k != key);
-                ok(unit())
-            }
-            _ => ok(Value::List(Rc::new(
-                entries.iter().map(|(_, v)| v.clone()).collect(),
-            ))),
         })
     }
 }
@@ -4497,5 +4506,124 @@ fn run_program(
             (0, i128::from(code), out, err, String::new())
         }
         None => (2, 0, out, err, String::new()),
+    }
+}
+
+/// The database's tables, as JSON text by JSON key. Under `writ run` with
+/// `WRIT_DB` set, each table is also a log file in that directory: `P`, key
+/// and value, or `D` and key, separated by tabs, one change per line,
+/// replayed when the table is first used (the same format built programs use).
+#[derive(Default)]
+struct Tables {
+    tables: HashMap<String, TextTable>,
+}
+
+/// One table: its entries in key insertion order (`None` once deleted), and
+/// where each key is.
+#[derive(Default)]
+struct TextTable {
+    entries: Vec<Option<(String, String)>>,
+    index: HashMap<String, usize>,
+}
+
+impl TextTable {
+    fn get(&self, key: &str) -> Option<&String> {
+        self.index
+            .get(key)
+            .and_then(|i| self.entries[*i].as_ref())
+            .map(|(_, v)| v)
+    }
+
+    fn values(&self) -> impl Iterator<Item = &String> {
+        self.entries.iter().flatten().map(|(_, v)| v)
+    }
+
+    fn apply(&mut self, key: &str, value: Option<&str>) {
+        match (self.index.get(key).copied(), value) {
+            (Some(i), Some(v)) => self.entries[i] = Some((key.to_string(), v.to_string())),
+            (Some(i), None) => {
+                self.entries[i] = None;
+                self.index.remove(key);
+            }
+            (None, Some(v)) => {
+                self.index.insert(key.to_string(), self.entries.len());
+                self.entries.push(Some((key.to_string(), v.to_string())));
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+impl Tables {
+    fn log_path(name: &str) -> Option<std::path::PathBuf> {
+        let dir = std::env::var_os("WRIT_DB")?;
+        Some(std::path::Path::new(&dir).join(format!("{name}.log")))
+    }
+
+    fn open(&mut self, name: &str, real: bool) -> Result<&TextTable, String> {
+        if !self.tables.contains_key(name) {
+            let mut t = TextTable::default();
+            if let Some(path) = Self::log_path(name).filter(|_| real) {
+                match std::fs::read_to_string(&path) {
+                    Ok(log) => {
+                        let mut lines = 0;
+                        for line in log.lines() {
+                            lines += 1;
+                            let mut parts = line.splitn(3, '\t');
+                            match (parts.next(), parts.next(), parts.next()) {
+                                (Some("P"), Some(k), Some(v)) => t.apply(k, Some(v)),
+                                (Some("D"), Some(k), _) => t.apply(k, None),
+                                _ => {}
+                            }
+                        }
+                        // Rewrite a log mostly made of superseded changes.
+                        if lines > 2 * t.index.len() + 64 {
+                            let mut compact = String::new();
+                            for (k, v) in t.entries.iter().flatten() {
+                                compact.push_str(&format!("P\t{k}\t{v}\n"));
+                            }
+                            let tmp = path.with_extension("log.tmp");
+                            if std::fs::write(&tmp, compact).is_ok() {
+                                let _ = std::fs::rename(&tmp, &path);
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+                }
+            }
+            self.tables.insert(name.to_string(), t);
+        }
+        Ok(&self.tables[name])
+    }
+
+    fn change(
+        &mut self,
+        name: &str,
+        key: &str,
+        value: Option<&str>,
+        real: bool,
+    ) -> Result<(), String> {
+        self.open(name, real)?;
+        if let Some(path) = Self::log_path(name).filter(|_| real) {
+            use std::io::Write;
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let line = match value {
+                Some(v) => format!("P\t{key}\t{v}\n"),
+                None => format!("D\t{key}\n"),
+            };
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .and_then(|mut f| f.write_all(line.as_bytes()))
+                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        }
+        if let Some(t) = self.tables.get_mut(name) {
+            t.apply(key, value);
+        }
+        Ok(())
     }
 }

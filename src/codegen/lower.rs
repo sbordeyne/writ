@@ -9,7 +9,7 @@
 //! function taking that closure first.
 
 use super::ir::{
-    DbOp, Func, Local, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty, Variant,
+    Func, Local, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty, Variant,
 };
 use crate::ast::*;
 use crate::resolve::DefId;
@@ -50,7 +50,6 @@ const LISTEN: &str = "std.net::Net::Listen";
 const PROCESS: &str = "std.process::Process";
 const DB_READ: &str = "std.db::Db::Read";
 const DB_WRITE: &str = "std.db::Db::Write";
-const DB_TABLE: &str = "std.db::Db::Table";
 const FS_READ: &str = "std.fs::Fs::Read";
 const ENV_EXIT: &str = "std.env::Env::Exit";
 const CAPABILITY: &str = "std.prelude::Capability";
@@ -3629,30 +3628,10 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (LISTEN, "inject") => rt(RtOp::ListenInject, args),
             (LISTEN, "replies") => rt(RtOp::ListenReplies(obj(ret)), Vec::new()),
             (DB_WRITE, "read_only") => Rvalue::Use(recv),
-            (DB_TABLE, "get" | "put" | "delete" | "scan") => {
-                let Some((kt, vt)) = self.table_types(cx, e) else {
-                    return Err(self.unsupported(m, e.span, "this table"));
-                };
-                let key = format!("table map {kt:?} {vt:?}");
-                let map = match self.type_ids.get(&key) {
-                    Some(t) => *t,
-                    None => self.intern(key, ObjType::Map { key: kt, value: vt }),
-                };
-                let op = match name {
-                    "get" => DbOp::Get,
-                    "put" => DbOp::Put,
-                    "delete" => DbOp::Delete,
-                    _ => DbOp::Scan,
-                };
-                rt(
-                    RtOp::Db {
-                        op,
-                        map,
-                        res: obj(ret),
-                    },
-                    args,
-                )
-            }
+            (DB_READ, "load") => rt(RtOp::DbLoad(obj(ret)), args),
+            (DB_READ, "all") => rt(RtOp::DbAll(obj(ret)), args),
+            (DB_WRITE, "store") => rt(RtOp::DbStore, args),
+            (DB_WRITE, "erase") => rt(RtOp::DbErase, args),
             (FS | FS_READ, "read") => rt(RtOp::FsRead(obj(ret)), args),
             (FS | FS_READ, "read_bytes") => rt(RtOp::FsReadBytes(obj(ret)), args),
             (FS, "write") => rt(RtOp::FsWrite(obj(ret)), args),
@@ -3682,23 +3661,6 @@ impl<'e, 'a> Lowering<'e, 'a> {
             }
         };
         Ok(cx.set(ret, rv))
-    }
-
-    /// `list.first()`: `Some` of the first item, or `None`.
-    /// The key and value types of the `Db.Table<K, V>` a call is made on.
-    fn table_types(&mut self, cx: &Cx, e: &Expr) -> Option<(Ty, Ty)> {
-        let ExprKind::Call { callee, .. } = &e.kind else {
-            return None;
-        };
-        let ExprKind::Field { base, .. } = &callee.kind else {
-            return None;
-        };
-        let Some(CheckedTy::Named(_, targs)) = self.checked_of(cx, base) else {
-            return None;
-        };
-        let k = self.ir_ty(cx.module, e.span, targs.first()?).ok()?;
-        let v = self.ir_ty(cx.module, e.span, targs.get(1)?).ok()?;
-        Some((k, v))
     }
 
     /// `list.first()`, or `list.last()` when `last`: `Some` of the item, or `None`.

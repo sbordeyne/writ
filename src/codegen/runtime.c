@@ -1481,67 +1481,232 @@ double writ_int_to_float(int64_t w) {
 
 /* ------------------------------------------------------------ database */
 
-/* `Db` tables, in memory as under `writ run` and in tests: a map per table
- * name, made with the map descriptor of the first call that names it. */
+/* `Db` tables: JSON text by JSON key, in key insertion order (a put keeps
+ * an existing key's place). With WRIT_DB set, outside tests, each table is
+ * also a log `<dir>/<name>.log` of changes (`P\tkey\tvalue` or `D\tkey`),
+ * replayed on first use, as `writ run` does. */
+static const writ_desc db_text_map = {KIND_MAP, 0, "Map", 3, 0, "hh", "", 0, -1};
+__attribute__((unused)) static const writ_desc writ_list_of_text = {KIND_LIST, 0, "List", 4, 0, "h", "", 0, -1};
 static obj **db_names;
 static obj **db_maps;
 static size_t db_tables;
 
-static obj *db_table(const obj *table, const writ_desc *map_desc) {
-    const obj *name = (const obj *)table->slots[0];
+static void db_put(obj **m, obj *key, obj *value) {
+    int64_t at = map_find(*m, (int64_t)key);
+    if (at >= 0) {
+        writ_retain(value);
+        writ_release((obj *)VAL(*m, at));
+        VAL(*m, at) = (int64_t)value;
+    } else {
+        *m = map_append(*m, (int64_t)key, (int64_t)value);
+    }
+}
+
+#ifndef WRIT_TESTS
+/* The log file of a table, or NULL without WRIT_DB. */
+static char *db_log(const obj *name) {
+    const char *dir = getenv("WRIT_DB");
+    if (!dir || !*dir) return NULL;
+    size_t n = strlen(dir), k = (size_t)blen(name);
+    char *path = malloc(n + k + 6);
+    if (!path) out_of_memory();
+    memcpy(path, dir, n);
+    path[n] = '/';
+    memcpy(path + n + 1, bytes(name), k);
+    memcpy(path + n + 1 + k, ".log", 5);
+    return path;
+}
+
+static obj *db_error(const char *what, const char *path) {
+    buf m = {0};
+    put(&m, what, strlen(what));
+    put(&m, path, strlen(path));
+    put(&m, ": ", 2);
+    put(&m, strerror(errno), strlen(strerror(errno)));
+    return finish(&m);
+}
+#endif
+
+/* The table named `name`, replayed from its log on first use; NULL with
+ * `*error` set when the log cannot be read. */
+static obj *db_open(const obj *name, obj **error) {
+    *error = NULL;
     for (size_t i = 0; i < db_tables; i++)
         if (!writ_str_cmp(db_names[i], name)) return db_maps[i];
+    obj *m = writ_map_new(&db_text_map);
+#ifndef WRIT_TESTS
+    char *path = db_log(name);
+    if (path) {
+        FILE *f = fopen(path, "rb");
+        if (!f && errno != ENOENT) {
+            *error = db_error("cannot read ", path);
+            free(path);
+            writ_release(m);
+            return NULL;
+        }
+        if (f) {
+            buf all = {0};
+            char chunk[65536];
+            size_t n;
+            while ((n = fread(chunk, 1, sizeof chunk, f)) > 0) put(&all, chunk, n);
+            fclose(f);
+            size_t i = 0, lines = 0;
+            while (i < all.len) {
+                lines++;
+                size_t j = i;
+                while (j < all.len && all.data[j] != '\n') j++;
+                const char *line = all.data + i;
+                size_t len = j - i, t1 = 0, t2 = 0;
+                for (size_t k = 0; k < len; k++) {
+                    if (line[k] != '\t') continue;
+                    if (!t1) t1 = k;
+                    else if (!t2) { t2 = k; break; }
+                }
+                if (len > 2 && line[0] == 'P' && t1 == 1 && t2 > t1) {
+                    obj *key = new_string(line + 2, t2 - 2), *value = new_string(line + t2 + 1, len - t2 - 1);
+                    db_put(&m, key, value);
+                    writ_release(key);
+                    writ_release(value);
+                } else if (len > 2 && line[0] == 'D' && t1 == 1) {
+                    obj *key = new_string(line + 2, len - 2);
+                    int64_t at = map_find(m, (int64_t)key);
+                    if (at >= 0) map_cut(m, at);
+                    writ_release(key);
+                }
+                i = j + 1;
+            }
+            free(all.data);
+            /* Rewrite a log mostly made of superseded changes. */
+            int64_t alive = m->slots[4];
+            if ((int64_t)lines > 2 * alive + 64) {
+                size_t k = strlen(path);
+                char *tmp = malloc(k + 5);
+                if (!tmp) out_of_memory();
+                memcpy(tmp, path, k);
+                memcpy(tmp + k, ".tmp", 5);
+                FILE *out = fopen(tmp, "wb");
+                if (out) {
+                    obj *keys = writ_map_column(m, 0, &writ_list_of_text);
+                    obj *values = writ_map_column(m, 1, &writ_list_of_text);
+                    for (int64_t e = 0; e < keys->slots[0]; e++) {
+                        const obj *key = (const obj *)keys->slots[2 + e], *value = (const obj *)values->slots[2 + e];
+                        fputs("P\t", out);
+                        fwrite(bytes(key), 1, (size_t)blen(key), out);
+                        fputc('\t', out);
+                        fwrite(bytes(value), 1, (size_t)blen(value), out);
+                        fputc('\n', out);
+                    }
+                    writ_release(keys);
+                    writ_release(values);
+                    if (fclose(out) == 0) rename(tmp, path);
+                }
+                free(tmp);
+            }
+        }
+        free(path);
+    }
+#endif
     db_names = realloc(db_names, (db_tables + 1) * sizeof(obj *));
     db_maps = realloc(db_maps, (db_tables + 1) * sizeof(obj *));
     if (!db_names || !db_maps) out_of_memory();
     writ_retain((obj *)name);
     db_names[db_tables] = (obj *)name;
-    db_maps[db_tables] = writ_map_new(map_desc);
+    db_maps[db_tables] = m;
     return db_maps[db_tables++];
 }
 
-static void db_store(const obj *table, obj *m) {
-    const obj *name = (const obj *)table->slots[0];
+static void db_keep(const obj *name, obj *m) {
     for (size_t i = 0; i < db_tables; i++)
         if (!writ_str_cmp(db_names[i], name)) db_maps[i] = m;
 }
 
-static obj *db_ok(const writ_desc *ok, int64_t payload) {
-    obj *r = writ_alloc(ok, 1);
-    r->slots[0] = payload;
+/* Appends a change to the table's log; the reason it failed, or NULL. */
+static obj *db_append(const obj *name, const obj *key, const obj *value) {
+#ifdef WRIT_TESTS
+    (void)name, (void)key, (void)value;
+    return NULL;
+#else
+    char *path = db_log(name);
+    if (!path) return NULL;
+    const char *dir = getenv("WRIT_DB");
+    mkdir(dir, 0777);
+    FILE *f = fopen(path, "ab");
+    if (!f) {
+        obj *e = db_error("cannot write ", path);
+        free(path);
+        return e;
+    }
+    fputc(value ? 'P' : 'D', f);
+    fputc('\t', f);
+    fwrite(bytes(key), 1, (size_t)blen(key), f);
+    if (value) {
+        fputc('\t', f);
+        fwrite(bytes(value), 1, (size_t)blen(value), f);
+    }
+    fputc('\n', f);
+    int bad = fclose(f) != 0;
+    obj *e = bad ? db_error("cannot write ", path) : NULL;
+    free(path);
+    return e;
+#endif
+}
+
+obj *writ_db_load(const obj *name, const obj *key, const writ_desc *found) {
+    obj *error;
+    obj *m = db_open(name, &error);
+    obj *r = writ_alloc(found, 2);
+    if (!m) {
+        r->slots[0] = 2 << 1;
+        r->slots[1] = (int64_t)error;
+        return r;
+    }
+    int64_t at = map_find(m, (int64_t)key);
+    if (at < 0) {
+        r->slots[0] = 1 << 1;
+        r->slots[1] = (int64_t)new_string("", 0);
+    } else {
+        obj *v = (obj *)VAL(m, at);
+        writ_retain(v);
+        r->slots[0] = 0;
+        r->slots[1] = (int64_t)v;
+    }
     return r;
 }
 
-obj *writ_db_get(const obj *table, int64_t key, const writ_desc *map_desc, const writ_desc *ok,
-                 const writ_desc *some, obj *none) {
-    return db_ok(ok, (int64_t)writ_map_get(db_table(table, map_desc), key, some, none));
-}
-
-/* Replaces the value in place, or adds the entry last, as the interpreter does. */
-obj *writ_db_put(const obj *table, int64_t key, int64_t value, const writ_desc *map_desc,
-                 const writ_desc *ok) {
-    obj *m = db_table(table, map_desc);
-    int64_t at = map_find(m, key);
-    if (at >= 0) {
-        writ_retain(slot_obj(m->desc->kinds[1], value));
-        writ_release(slot_obj(m->desc->kinds[1], VAL(m, at)));
-        VAL(m, at) = value;
-    } else {
-        db_store(table, map_append(m, key, value));
+obj *writ_db_all(const obj *name, const writ_desc *rows, const writ_desc *list) {
+    obj *error;
+    obj *m = db_open(name, &error);
+    obj *r = writ_alloc(rows, 2);
+    if (!m) {
+        r->slots[0] = (int64_t)error;
+        r->slots[1] = (int64_t)writ_list_new(list, 0);
+        return r;
     }
-    return db_ok(ok, 0);
+    r->slots[0] = (int64_t)new_string("", 0);
+    r->slots[1] = (int64_t)writ_map_column(m, 1, list);
+    return r;
 }
 
-obj *writ_db_delete(const obj *table, int64_t key, const writ_desc *map_desc, const writ_desc *ok) {
-    obj *m = db_table(table, map_desc);
-    int64_t at = map_find(m, key);
+obj *writ_db_store(obj *name, obj *key, obj *value) {
+    obj *error;
+    obj *m = db_open(name, &error);
+    if (!m) return error;
+    obj *failed = db_append(name, key, value);
+    if (failed) return failed;
+    db_put(&m, key, value);
+    db_keep(name, m);
+    return new_string("", 0);
+}
+
+obj *writ_db_erase(obj *name, obj *key) {
+    obj *error;
+    obj *m = db_open(name, &error);
+    if (!m) return error;
+    obj *failed = db_append(name, key, NULL);
+    if (failed) return failed;
+    int64_t at = map_find(m, (int64_t)key);
     if (at >= 0) map_cut(m, at);
-    return db_ok(ok, 0);
-}
-
-obj *writ_db_scan(const obj *table, const writ_desc *map_desc, const writ_desc *ok,
-                  const writ_desc *list) {
-    return db_ok(ok, (int64_t)writ_map_column(db_table(table, map_desc), 1, list));
+    return new_string("", 0);
 }
 
 /* ------------------------------------------------------------ failures */

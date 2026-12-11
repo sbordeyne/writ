@@ -238,3 +238,36 @@ fn run_sends_http_requests_through_net() {
     assert!(seen[0].contains(&format!("Host: 127.0.0.1:{port}\r\n")));
     assert!(seen[1].starts_with("POST /b HTTP/1.1\r\n") && seen[1].ends_with("ping"));
 }
+
+/// With `WRIT_DB`, `writ run` keeps tables in log files that later runs
+/// replay; without it, every run starts empty.
+#[test]
+fn tables_persist_across_runs_with_writ_db() {
+    let dir = std::env::temp_dir().join(format!("writ-db-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a temporary directory");
+    let program = dir.join("count.writ");
+    std::fs::write(
+        &program,
+        "use std.console.Console\nuse std.db.Db\n\npub fn main(console: Console, db: Db.Write)\n    intent \"Counts its runs.\"\ndo\n    let runs: Db.Table<String, Int> = Db.Table { name: \"runs\" }\n    let before = match runs.get(db: db.read_only(), key: \"n\")\n        case Ok(Some(n)) then\n            n\n        case _ then\n            0\n        end match\n    assert runs.put(db: db, key: \"n\", value: before + 1).is_ok()\n    console.print(f\"{before + 1}\")\nend main\n",
+    )
+    .expect("the program is written");
+    let run = |db: Option<&std::path::Path>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_writ"));
+        cmd.arg("run").arg(&program);
+        match db {
+            Some(d) => cmd.env("WRIT_DB", d),
+            None => cmd.env_remove("WRIT_DB"),
+        };
+        String::from_utf8_lossy(&cmd.output().expect("writ runs").stdout).into_owned()
+    };
+    let store = dir.join("data");
+    assert_eq!(run(Some(&store)), "1\n");
+    assert_eq!(run(Some(&store)), "2\n");
+    assert_eq!(run(None), "1\n");
+    assert_eq!(
+        std::fs::read_to_string(store.join("runs.log")).unwrap_or_default(),
+        "P\t\"n\"\t1\nP\t\"n\"\t2\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

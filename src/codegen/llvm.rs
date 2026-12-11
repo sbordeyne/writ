@@ -12,7 +12,7 @@ use super::clif::{
     small, symbol,
 };
 use super::ir::{
-    DbOp, Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty,
+    Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty,
     add_releases, movable, unread,
 };
 use std::collections::HashMap;
@@ -1319,36 +1319,23 @@ impl Gen<'_, '_> {
                     &[values[1].clone(), body, timeout, table],
                 )?
             }
-            RtOp::Db { op, map, res } => {
-                let map_desc = self.desc_value(map, 0);
-                let ok = self.desc_value(res, 0);
-                let table = values[0].clone();
-                match op {
-                    DbOp::Get => {
-                        let Some(Ty::Obj(opt)) = self.m.program.types[res].field(0, 0) else {
-                            return Err("`get` without an `Option`".into());
-                        };
-                        let (some, none) = self.option_parts(opt);
-                        let key = slot(self, 2);
-                        self.call1("writ_db_get", &[table, key, map_desc, ok, some, none])?
-                    }
-                    DbOp::Put => {
-                        let (key, value) = (slot(self, 2), slot(self, 3));
-                        self.call1("writ_db_put", &[table, key, value, map_desc, ok])?
-                    }
-                    DbOp::Delete => {
-                        let key = slot(self, 2);
-                        self.call1("writ_db_delete", &[table, key, map_desc, ok])?
-                    }
-                    DbOp::Scan => {
-                        let Some(Ty::Obj(list)) = self.m.program.types[res].field(0, 0) else {
-                            return Err("`scan` without a list".into());
-                        };
-                        let list_desc = self.desc_value(list, 0);
-                        self.call1("writ_db_scan", &[table, map_desc, ok, list_desc])?
-                    }
+            RtOp::DbLoad(t) | RtOp::DbAll(t) => {
+                let desc = self.desc_value(t, 0);
+                if matches!(op, RtOp::DbLoad(_)) {
+                    self.call1(
+                        "writ_db_load",
+                        &[values[1].clone(), values[2].clone(), desc],
+                    )?
+                } else {
+                    let Some(Ty::Obj(list)) = self.m.program.types[t].field(0, 1) else {
+                        return Err("`all` without a list".into());
+                    };
+                    let list_desc = self.desc_value(list, 0);
+                    self.call1("writ_db_all", &[values[1].clone(), desc, list_desc])?
                 }
             }
+            RtOp::DbStore => self.call1("writ_db_store", &rest)?,
+            RtOp::DbErase => self.call1("writ_db_erase", &rest)?,
             RtOp::ProcessSpawn(raw) => {
                 let mut all = rest.clone();
                 all.push(self.desc_value(raw, 0));

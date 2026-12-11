@@ -216,7 +216,7 @@ Ranked by how much they will hurt the next milestones.
     clauses on functions and `while` loops are checked and proved (D117). Mutual recursion is not covered.*
 14. **Compiled code does not cover everything yet:** interfaces implemented by primitives or generic
     types are E0600 for `writ build` (functions with preconditions compile as values since D140). Every
-    capability compiles; `Db` tables live in memory, as under `writ run`. `writ run` runs any program meanwhile. Linking needs a C compiler. `Net` under `writ
+    capability compiles; `Db` tables persist as log files when `WRIT_DB` names a directory (D161), in memory otherwise. Linking needs a C compiler. `Net` under `writ
     run` speaks plain HTTP only: `https://` waits for TLS (D101, D112).
 
 ---

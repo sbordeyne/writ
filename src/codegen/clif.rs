@@ -11,7 +11,7 @@
 //! inline; anything else calls the runtime's big integer functions.
 
 use super::ir::{
-    DbOp, Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty,
+    Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty,
     add_releases, movable, unread,
 };
 use cranelift_codegen::Context;
@@ -151,10 +151,10 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_listen_reply", &['i', 'p'], &[]),
     ("writ_listen_inject", &['i', 'p'], &[]),
     ("writ_listen_replies", &['p'], &['p']),
-    ("writ_db_get", &['p', 'i', 'p', 'p', 'p', 'p'], &['p']),
-    ("writ_db_put", &['p', 'i', 'i', 'p', 'p'], &['p']),
-    ("writ_db_delete", &['p', 'i', 'p', 'p'], &['p']),
-    ("writ_db_scan", &['p', 'p', 'p', 'p'], &['p']),
+    ("writ_db_load", &['p', 'p', 'p'], &['p']),
+    ("writ_db_all", &['p', 'p', 'p'], &['p']),
+    ("writ_db_store", &['p', 'p', 'p'], &['p']),
+    ("writ_db_erase", &['p', 'p'], &['p']),
     ("writ_fs_within", &['p', 'p'], &['p']),
     ("writ_random_int", &['i', 'i'], &['i']),
     ("writ_exit", &['i'], &[]),
@@ -1517,43 +1517,22 @@ impl Gen<'_, '_, '_> {
                 };
                 self.call1("writ_net_request", &[values[1], body, timeout, table])?
             }
-            RtOp::Db { op, map, res } => {
-                let map_id = self.backend.desc(map, 0)?;
-                let map_desc = self.data_addr(map_id);
-                let ok_id = self.backend.desc(res, 0)?;
-                let ok = self.data_addr(ok_id);
-                let slot = |g: &mut Self, i: usize| {
-                    let ty = g.operand_ty(&args[i]);
-                    g.slot_of(values[i], ty)
-                };
-                match op {
-                    DbOp::Get => {
-                        let Some(Ty::Obj(opt)) = self.backend.program.types[res].field(0, 0) else {
-                            return Err("`get` without an `Option`".into());
-                        };
-                        let (some, none) = self.option_parts(opt)?;
-                        let key = slot(self, 2);
-                        self.call1("writ_db_get", &[values[0], key, map_desc, ok, some, none])?
-                    }
-                    DbOp::Put => {
-                        let (key, value) = (slot(self, 2), slot(self, 3));
-                        self.call1("writ_db_put", &[values[0], key, value, map_desc, ok])?
-                    }
-                    DbOp::Delete => {
-                        let key = slot(self, 2);
-                        self.call1("writ_db_delete", &[values[0], key, map_desc, ok])?
-                    }
-                    DbOp::Scan => {
-                        let Some(Ty::Obj(list)) = self.backend.program.types[res].field(0, 0)
-                        else {
-                            return Err("`scan` without a list".into());
-                        };
-                        let list_id = self.backend.desc(list, 0)?;
-                        let list_desc = self.data_addr(list_id);
-                        self.call1("writ_db_scan", &[values[0], map_desc, ok, list_desc])?
-                    }
+            RtOp::DbLoad(t) | RtOp::DbAll(t) => {
+                let desc_id = self.backend.desc(t, 0)?;
+                let desc = self.data_addr(desc_id);
+                if matches!(op, RtOp::DbLoad(_)) {
+                    self.call1("writ_db_load", &[values[1], values[2], desc])?
+                } else {
+                    let Some(Ty::Obj(list)) = self.backend.program.types[t].field(0, 1) else {
+                        return Err("`all` without a list".into());
+                    };
+                    let list_id = self.backend.desc(list, 0)?;
+                    let list_desc = self.data_addr(list_id);
+                    self.call1("writ_db_all", &[values[1], desc, list_desc])?
                 }
             }
+            RtOp::DbStore => self.call1("writ_db_store", &rest)?,
+            RtOp::DbErase => self.call1("writ_db_erase", &rest)?,
             RtOp::ProcessSpawn(raw) => {
                 let desc_id = self.backend.desc(raw, 0)?;
                 let desc = self.data_addr(desc_id);

@@ -144,14 +144,6 @@ impl Op {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DbOp {
-    Get,
-    Put,
-    Delete,
-    Scan,
-}
-
 /// Where a runtime failure is reported: the module and span `writ test` would
 /// name, and the `path:line:col` an executable prints.
 #[derive(Clone, Debug, PartialEq)]
@@ -319,14 +311,14 @@ pub enum RtOp {
     ListenInject,
     /// Tests only: the replies so far, a `List<Bytes>` of type `n`.
     ListenReplies(usize),
-    /// `Db.Table` methods: `table, db, key` (`get`, `delete`), `table, db,
-    /// key, value` (`put`) or `table, db` (`scan`), with the `Map<K, V>`
-    /// type a table is kept as and the `Result` type returned.
-    Db {
-        op: DbOp,
-        map: usize,
-        res: usize,
-    },
+    /// `db, table, key`: a `std.db::Found` of type `n`.
+    DbLoad(usize),
+    /// `db, table`: a `std.db::Rows` of type `n`.
+    DbAll(usize),
+    /// `db, table, key, value` and `db, table, key`: the reason they
+    /// failed, or the empty string.
+    DbStore,
+    DbErase,
     /// `fs, dir`: true when dir stays inside the capability's directory.
     FsInside,
     /// `fs, dir`: the capability narrowed to dir.
