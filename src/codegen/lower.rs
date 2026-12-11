@@ -4699,6 +4699,40 @@ impl<'e, 'a> Lowering<'e, 'a> {
         Ok(())
     }
 
+    /// `Bytes` from text, which formats without a byte type write as base64,
+    /// read by `Base64.decode` in `std.encoding`, as the interpreter does.
+    fn base64_bytes(&mut self, cx: &mut Cx, dec: &Decoding, text: Operand, t: Ty) -> R<Operand> {
+        let at = dec.at;
+        let owner = DefId("std.encoding::Base64".to_string());
+        let Some((method, body)) = self
+            .find_method(&owner, "decode")
+            .and_then(|m| m.body.map(|b| (m, b)))
+        else {
+            return Err(self.unsupported(at.module, at.span, "decoding bytes from text"));
+        };
+        let key = format!("{}#decode", owner.0);
+        let func = self.lower_fn(key, method.module, method.sig, body, None, Subst::new());
+        if let Some(u) = self.failed.get(&func) {
+            return Err(u.clone());
+        }
+        let Some(Ty::Obj(res)) = self.funcs[func].as_ref().map(|f| f.ret) else {
+            return Err(self.unsupported(at.module, at.span, "decoding bytes from text"));
+        };
+        let r = self.call_derived(cx, func, vec![text], Ty::Obj(res), at);
+        let tag = cx.set(Ty::Int, Rvalue::Tag(r.clone()));
+        let ok = self.int_eq(cx, tag, Operand::Int(0), at);
+        self.doc_require(cx, dec, ok, "Bytes as base64")?;
+        Ok(cx.set(
+            t,
+            Rvalue::Field {
+                obj: r,
+                ty: res,
+                variant: 0,
+                index: 0,
+            },
+        ))
+    }
+
     fn doc_payload(cx: &mut Cx, dec: &Decoding, variant: usize, ty: Ty) -> Operand {
         cx.set(
             ty,
@@ -4799,7 +4833,6 @@ impl<'e, 'a> Lowering<'e, 'a> {
             checked::INT => Some(D_INT),
             checked::BOOL => Some(D_BOOL),
             checked::STRING => Some(D_TEXT),
-            BYTES => Some(D_BYTES),
             _ => None,
         };
         if let Some(k) = scalar {
@@ -4808,6 +4841,29 @@ impl<'e, 'a> Lowering<'e, 'a> {
             return Ok(Self::doc_payload(cx, dec, k, t));
         }
         match def.0.as_str() {
+            BYTES => {
+                let res = cx.local(t);
+                let bytes = is(self, cx, D_BYTES);
+                let (then, ()) = cx.nested(|cx| {
+                    let b = Self::doc_payload(cx, dec, D_BYTES, t);
+                    cx.emit(Stmt::Set(res, Rvalue::Use(b)));
+                    Ok(())
+                })?;
+                let (els, ()) = cx.nested(|cx| {
+                    let text = is(self, cx, D_TEXT);
+                    self.doc_require(cx, dec, text, &shape)?;
+                    let s = Self::doc_payload(cx, dec, D_TEXT, Ty::Str);
+                    let b = self.base64_bytes(cx, dec, s, t)?;
+                    cx.emit(Stmt::Set(res, Rvalue::Use(b)));
+                    Ok(())
+                })?;
+                cx.emit(Stmt::If {
+                    cond: bytes,
+                    then,
+                    els,
+                });
+                Ok(Operand::Local(res))
+            }
             checked::FLOAT => {
                 let res = cx.local(Ty::Float);
                 let float = is(self, cx, D_FLOAT);

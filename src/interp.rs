@@ -209,6 +209,7 @@ struct Frame<'a> {
 }
 
 /// A callable function or method body found in the program.
+#[derive(Clone)]
 struct Callable<'a> {
     module: usize,
     sig: &'a FnSig,
@@ -713,6 +714,26 @@ impl<'e, 'a> Interp<'e, 'a> {
         fields.iter().map(document_name).collect()
     }
 
+    /// `Bytes` from text, which formats without a byte type write as base64,
+    /// read by `Base64.decode` in `std.encoding`, as compiled code does.
+    fn base64_bytes(
+        &mut self,
+        text: Option<Value<'a>>,
+        path: &str,
+        d: &Value<'a>,
+    ) -> Result<Value<'a>, Value<'a>> {
+        let key = ("std.encoding::Base64".to_string(), "decode".to_string());
+        let (Some(c), Some(text)) = (self.methods.get(&key).cloned(), text) else {
+            return Err(data_error(path, "Bytes", &describe(d)));
+        };
+        match self.invoke(&c, None, vec![(None, text)], Span::default(), c.module) {
+            Ok((Value::Data { ctor, fields, .. }, ..)) if ctor.ends_with("::Ok") => {
+                Ok(fields.first().map_or_else(unit, |(_, b)| b.clone()))
+            }
+            _ => Err(data_error(path, "Bytes as base64", &describe(d))),
+        }
+    }
+
     /// `data.decode()` into `t`: the value, or a `Data.Error` at `path`.
     fn decode_value(&mut self, d: &Value<'a>, t: &Ty, path: &str) -> Result<Value<'a>, Value<'a>> {
         let shape = |expected: &str| Err(data_error(path, expected, &describe(d)));
@@ -742,6 +763,7 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Some(Value::Big(n)) => n.to_string().parse().unwrap_or(f64::INFINITY),
                 _ => 0.0,
             })),
+            (ty::BYTES, "Text") => self.base64_bytes(payload, path, d),
             (ty::UNIT, "Null") => Ok(unit()),
             (ty::DATA, _) => Ok(d.clone()),
             (ty::OPTION, "Null") => Ok(wrap(ty::OPTION, "None", None)),

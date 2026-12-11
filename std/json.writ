@@ -1,6 +1,7 @@
 use std.data.Data
 use std.data.FromData
 use std.data.ToData
+use std.encoding.Base64
 
 pub extern type Json
     intent "JSON text (RFC 8259): read into Data, and Data written as text."
@@ -363,7 +364,7 @@ impl Json
         case Data.Text(s) then
             Json.quote(s)
         case Data.Bytes(b) then
-            Json.quote(Json.base64(b))
+            Json.quote(Base64.encode(b))
         case Data.List(items) then
             if items.len() == 0 then
                 return "[]"
@@ -453,24 +454,4 @@ impl Json
         out = out.push(34)
         String.from_codes(out).unwrap()
     end quote
-
-    fn base64(b: Bytes) -> String
-        intent "Standard base64 with padding (RFC 4648)."
-    do
-        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".codes()
-        var out: List<Int> = List.empty()
-        var i = 0
-        while i < b.len()
-            decreases b.len() - i
-        do
-            let n = b.len() - i
-            let x = b.at(i) * 65_536 + if n > 1 then b.at(i + 1) * 256 else 0 end if + if n > 2 then b.at(i + 2) else 0 end if
-            out = out.push(alphabet.at(x / 262_144))
-            out = out.push(alphabet.at(x / 4_096 % 64))
-            out = out.push(if n > 1 then alphabet.at(x / 64 % 64) else 61 end if)
-            out = out.push(if n > 2 then alphabet.at(x % 64) else 61 end if)
-            i = i + 3
-        end while
-        String.from_codes(out).unwrap()
-    end base64
 end impl

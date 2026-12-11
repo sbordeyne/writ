@@ -1,0 +1,65 @@
+use std.encoding.Base64
+use std.encoding.Hex
+use std.json.Json
+
+pub record Blob
+    intent "Some named bytes."
+    name: String
+    content: Bytes
+end Blob
+
+fn text(s: String) -> Bytes
+    intent "The UTF-8 bytes of s."
+do
+    s.to_bytes()
+end text
+
+test "base64 of the RFC 4648 vectors" do
+    assert Base64.encode(text("")) == ""
+    assert Base64.encode(text("f")) == "Zg=="
+    assert Base64.encode(text("fo")) == "Zm8="
+    assert Base64.encode(text("foo")) == "Zm9v"
+    assert Base64.encode(text("foob")) == "Zm9vYg=="
+    assert Base64.encode(text("fooba")) == "Zm9vYmE="
+    assert Base64.encode(text("foobar")) == "Zm9vYmFy"
+    assert Base64.encode(Bytes.of([0, 255, 62, 63])) == "AP8+Pw=="
+end test
+
+test "base64 decoding" do
+    assert Base64.decode("Zm9vYmE=") == Ok(text("fooba"))
+    assert Base64.decode("AP8+Pw==") == Ok(Bytes.of([0, 255, 62, 63]))
+    assert Base64.decode("") == Ok(Bytes.empty())
+end test
+
+test "base64 errors" do
+    assert Base64.decode("Zm9") == Err(Base64.Error { at: 3, message: "the length is not a multiple of 4" })
+    assert Base64.decode("Zm9v!A==") == Err(Base64.Error { at: 4, message: "not a base64 character here" })
+    assert Base64.decode("Z===") == Err(Base64.Error { at: 1, message: "not a base64 character here" })
+    assert Base64.decode("Zm=v") == Err(Base64.Error { at: 3, message: "not a base64 character here" })
+    assert Base64.decode("Zh==") == Err(Base64.Error { at: 1, message: "the bits before the padding are not zero" })
+end test
+
+test "hex" do
+    assert Hex.encode(Bytes.of([0, 15, 171, 255])) == "000fabff"
+    assert Hex.decode("000FabfF") == Ok(Bytes.of([0, 15, 171, 255]))
+    assert Hex.decode("abc") == Err(Hex.Error { at: 3, message: "an odd number of digits" })
+    assert Hex.decode("0g") == Err(Hex.Error { at: 1, message: "not a hexadecimal digit" })
+end test
+
+test "bytes round-trip through JSON" do
+    let blob = Blob { name: "logo", content: Bytes.of([137, 80, 78, 71, 0]) }
+    let json = Json.encode(blob)
+    assert json == "{\"name\":\"logo\",\"content\":\"iVBORwA=\"}"
+    let back: Result<Blob, Json.Error> = Json.decode(json)
+    assert back == Ok(blob)
+end test
+
+test "text that is not base64 does not decode as bytes" do
+    let back: Result<Blob, Json.Error> = Json.decode("{\"name\": \"x\", \"content\": \"no!\"}")
+    match back
+    case Ok(_) then
+        assert false
+    case Err(e) then
+        assert f"{e}" == "Shape(Error { path: content, expected: Bytes as base64, found: \"no!\" })"
+    end match
+end test

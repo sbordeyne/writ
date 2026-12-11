@@ -40,7 +40,7 @@
   `Hash`, `Num`, sorting and searching, `Set`, a hashed `Map`, `Heap`, `Deque`, `SortedMap`, `std.text`
   distances, `std.math`, `std.graph` (traversals, Dijkstra, A*), and `std.data` with `std.json`, whose
   `Json.decode<T>` checks refinements and invariants through derived `ToData`/`FromData` (fields renamed
-  with `@data`). `Bytes` is in the prelude, and HTTP bodies are bytes. Functions and
+  with `@data`), and `std.encoding` (`Base64`, `Hex`). `Bytes` is in the prelude, and HTTP bodies are bytes. Functions and
   `while` loops can state a `decreases` measure, checked at runtime and proved by `writ verify`.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended

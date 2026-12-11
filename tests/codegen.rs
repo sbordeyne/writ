@@ -95,6 +95,7 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
         "tests/fixtures/compiled_decode.writ",
         "tests/fixtures/compiled_graph.writ",
         "tests/fixtures/compiled_sorted.writ",
+        "tests/fixtures/compiled_encoding.writ",
     ] {
         let src = std::fs::read_to_string(fixture).expect("the fixture");
         let interpreted = outcomes(&src, None);

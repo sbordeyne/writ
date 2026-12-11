@@ -1,0 +1,156 @@
+pub extern type Base64
+    intent "Base64 (RFC 4648): bytes as text of letters, digits, + and /, padded with = to a multiple of 4."
+
+pub record Base64.Error
+    intent "Why text is not base64: the position of the first character that does not fit."
+    at: Int where >= 0
+    message: String
+end Error
+
+impl Base64
+    pub fn encode(bytes: Bytes) -> String
+        ensures Base64.decode(result) == Ok(bytes)
+        intent "Standard base64 with padding."
+    do
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".codes()
+        var out: List<Int> = List.empty()
+        var i = 0
+        while i < bytes.len()
+            decreases bytes.len() - i
+        do
+            let n = bytes.len() - i
+            let x = bytes.at(i) * 65_536 + if n > 1 then bytes.at(i + 1) * 256 else 0 end if + if n > 2 then bytes.at(i + 2) else 0 end if
+            out = out.push(alphabet.at(x / 262_144))
+            out = out.push(alphabet.at(x / 4_096 % 64))
+            out = out.push(if n > 1 then alphabet.at(x / 64 % 64) else 61 end if)
+            out = out.push(if n > 2 then alphabet.at(x % 64) else 61 end if)
+            i = i + 3
+        end while
+        String.from_codes(out).unwrap()
+    end encode
+
+    pub fn decode(text: String) -> Result<Bytes, Base64.Error>
+        intent "The bytes standard base64 text holds. Padding is required, whitespace is not allowed, and the bits padding leaves over must be zero, so each byte string has exactly one encoding."
+    do
+        let codes = text.codes()
+        if codes.len() % 4 != 0 then
+            return Err(Base64.Error { at: codes.len(), message: "the length is not a multiple of 4" })
+        end if
+        var out: List<Int> = List.empty()
+        var i = 0
+        while i < codes.len()
+            decreases codes.len() - i
+        do
+            let last = i + 4 == codes.len()
+            var x = 0
+            var pad = 0
+            for k in 0..4 do
+                let c = codes.at(i + k)
+                if c == 61 and last and k >= 2 then
+                    pad = pad + 1
+                    x = x * 64
+                else
+                    let v = Base64.digit(c)
+                    if v < 0 or pad > 0 then
+                        return Err(Base64.Error { at: i + k, message: "not a base64 character here" })
+                    end if
+                    x = x * 64 + v
+                end if
+            end for
+            if (pad == 1 and x % 256 != 0) or (pad == 2 and x % 65_536 != 0) then
+                return Err(Base64.Error { at: i + 3 - pad, message: "the bits before the padding are not zero" })
+            end if
+            out = out.push(x / 65_536)
+            if pad < 2 then
+                out = out.push(x / 256 % 256)
+            end if
+            if pad < 1 then
+                out = out.push(x % 256)
+            end if
+            i = i + 4
+        end while
+        Ok(Bytes.of(out))
+    end decode
+
+    fn digit(c: Int) -> Int where -1..64
+        intent "The value of a base64 character code, or -1."
+    do
+        if c >= 65 and c <= 90 then
+            c - 65
+        else if c >= 97 and c <= 122 then
+            c - 71
+        else if c >= 48 and c <= 57 then
+            c + 4
+        else if c == 43 then
+            62
+        else if c == 47 then
+            63
+        else
+            -1
+        end if
+    end digit
+end impl
+
+pub extern type Hex
+    intent "Hexadecimal: each byte as two digits, 0-9 and a-f."
+
+pub record Hex.Error
+    intent "Why text is not hexadecimal: the position of the first character that does not fit."
+    at: Int where >= 0
+    message: String
+end Error
+
+impl Hex
+    pub fn encode(bytes: Bytes) -> String
+        ensures Hex.decode(result) == Ok(bytes)
+        intent "Lower-case hexadecimal, two digits per byte."
+    do
+        let digits = "0123456789abcdef".codes()
+        var out: List<Int> = List.empty()
+        for i in 0..bytes.len() do
+            out = out.push(digits.at(bytes.at(i) / 16))
+            out = out.push(digits.at(bytes.at(i) % 16))
+        end for
+        String.from_codes(out).unwrap()
+    end encode
+
+    pub fn decode(text: String) -> Result<Bytes, Hex.Error>
+        intent "The bytes hexadecimal text holds, in either case."
+    do
+        let codes = text.codes()
+        if codes.len() % 2 != 0 then
+            return Err(Hex.Error { at: codes.len(), message: "an odd number of digits" })
+        end if
+        var out: List<Int> = List.empty()
+        var i = 0
+        while i < codes.len()
+            decreases codes.len() - i
+        do
+            let high = Hex.digit(codes.at(i))
+            let low = Hex.digit(codes.at(i + 1))
+            if high < 0 then
+                return Err(Hex.Error { at: i, message: "not a hexadecimal digit" })
+            end if
+            if low < 0 then
+                return Err(Hex.Error { at: i + 1, message: "not a hexadecimal digit" })
+            end if
+            out = out.push(high * 16 + low)
+            i = i + 2
+        end while
+        Ok(Bytes.of(out))
+    end decode
+
+    fn digit(c: Int) -> Int where -1..16
+        intent "The value of a hexadecimal digit's code, or -1."
+    do
+        if c >= 48 and c <= 57 then
+            c - 48
+        else if c >= 97 and c <= 102 then
+            c - 87
+        else if c >= 65 and c <= 70 then
+            c - 55
+        else
+            -1
+        end if
+    end digit
+end impl
