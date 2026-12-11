@@ -1,5 +1,6 @@
 use std.collections.Map
 use std.collections.SortedMap
+use std.collections.SortedSet
 
 test "ordered queries" do
     var m: SortedMap<Int, String> = SortedMap.empty()
@@ -48,4 +49,19 @@ test "strings in order" do
     end for
     assert m.keys() == ["apple", "fig", "kiwi", "pear"]
     assert m.floor("grape") == Some("fig")
+end test
+
+test "sorted sets" do
+    var s = SortedSet.of([5, 1, 9, 1, 3])
+    assert s.items() == [1, 3, 5, 9]
+    assert s.len() == 4
+    s.insert(4)
+    s.remove(9)
+    assert s.items() == [1, 3, 4, 5]
+    assert s.first() == Some(1) and s.last() == Some(5)
+    assert s.floor(2) == Some(1) and s.ceiling(2) == Some(3)
+    assert s.range(from: 2, to: 5) == [3, 4]
+    assert s.contains(4) and not s.contains(9)
+    let none: SortedSet<Int> = SortedSet.empty()
+    assert none.first() == None and none.range(from: 0, to: 10) == []
 end test

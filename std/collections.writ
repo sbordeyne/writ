@@ -306,15 +306,37 @@ impl<K: Ord, V> SortedMap<K, V>
     end values
 
     pub fn first(self) -> Option<K>
-        intent "The smallest key, if any."
+        intent "The smallest key, if any. O(log n)."
     do
-        self.keys().first()
+        var node = self.tree
+        var best: Option<K> = None
+        while true do
+            match node
+            case Leaf then
+                return best
+            case Branch { left, key, .. } then
+                best = Some(key)
+                node = left
+            end match
+        end while
+        best
     end first
 
     pub fn last(self) -> Option<K>
-        intent "The largest key, if any."
+        intent "The largest key, if any. O(log n)."
     do
-        self.keys().last()
+        var node = self.tree
+        var best: Option<K> = None
+        while true do
+            match node
+            case Leaf then
+                return best
+            case Branch { key, right, .. } then
+                best = Some(key)
+                node = right
+            end match
+        end while
+        best
     end last
 
     pub fn floor(self, key: K) -> Option<K>
@@ -368,16 +390,33 @@ impl<K: Ord, V> SortedMap<K, V>
     end ceiling
 
     pub fn range(self, from: K, to: K) -> List<K>
-        intent "The keys at least from and below to, in ascending order."
+        intent "The keys at least from and below to, in ascending order. O(log n + k) for k keys."
     do
-        var out: List<K> = List.empty()
-        for k in self.keys() do
-            if k.compare(from) != Less and k.compare(to) == Less then
-                out = out.push(k)
-            end if
-        end for
-        out
+        SortedMap.between(node: self.tree, from: from, to: to, out: List.empty())
     end range
+
+    fn between(node: SortedMap.Tree<K, V>, from: K, to: K, out: List<K>) -> List<K>
+        intent "out, then the keys of node at least from and below to, in order; skips subtrees outside the range."
+    do
+        match node
+        case Leaf then
+            out
+        case Branch { left, key, right, .. } then
+            var acc = out
+            let above = key.compare(from) != Less
+            let below = key.compare(to) == Less
+            if above then
+                acc = SortedMap.between(node: left, from: from, to: to, out: acc)
+            end if
+            if above and below then
+                acc = acc.push(key)
+            end if
+            if below then
+                acc = SortedMap.between(node: right, from: from, to: to, out: acc)
+            end if
+            acc
+        end match
+    end between
 
     fn size(node: SortedMap.Tree<K, V>) -> Int where >= 0
         intent "Entries under node."
@@ -545,4 +584,87 @@ impl<K: Ord, V> SortedMap<K, V>
             SortedMap.walk_values(node: right, out: with_left.push(value))
         end match
     end walk_values
+end impl
+
+pub record SortedSet<T>
+    intent "A set kept in order: a SortedMap from its items to Unit. insert, remove and contains take O(log n)."
+    map: SortedMap<T, Unit>
+end SortedSet
+
+impl<T: Ord> SortedSet<T>
+    pub fn empty() -> SortedSet<T>
+        intent "The set with no items."
+    do
+        SortedSet { map: SortedMap.empty() }
+    end empty
+
+    pub fn of(items: List<T>) -> SortedSet<T>
+        intent "The set of the distinct items. O(n log n)."
+    do
+        var set: SortedSet<T> = SortedSet.empty()
+        for x in items do
+            set.insert(x)
+        end for
+        set
+    end of
+
+    pub fn len(self) -> Int where >= 0
+        intent "Number of items. O(1)."
+    do
+        self.map.len()
+    end len
+
+    pub fn contains(self, item: T) -> Bool
+        intent "True if item is in the set. O(log n)."
+    do
+        self.map.contains(item)
+    end contains
+
+    pub fn insert(var self, item: T)
+        intent "Adds item, if it is not there yet."
+    do
+        self.map.insert(key: item, value: Unit)
+    end insert
+
+    pub fn remove(var self, item: T)
+        intent "Removes item, if it is there."
+    do
+        self.map.remove(item)
+    end remove
+
+    pub fn items(self) -> List<T>
+        intent "The items, in ascending order."
+    do
+        self.map.keys()
+    end items
+
+    pub fn first(self) -> Option<T>
+        intent "The smallest item, if any. O(log n)."
+    do
+        self.map.first()
+    end first
+
+    pub fn last(self) -> Option<T>
+        intent "The largest item, if any. O(log n)."
+    do
+        self.map.last()
+    end last
+
+    pub fn floor(self, item: T) -> Option<T>
+        intent "The largest item at most item, if any. O(log n)."
+    do
+        self.map.floor(item)
+    end floor
+
+    pub fn ceiling(self, item: T) -> Option<T>
+        intent "The smallest item at least item, if any. O(log n)."
+    do
+        self.map.ceiling(item)
+    end ceiling
+
+    pub fn range(self, from: T, to: T) -> List<T>
+        intent "The items at least from and below to, in ascending order."
+    do
+        self.map.range(from: from, to: to)
+    end range
 end impl

@@ -19,6 +19,18 @@ end Path
 pub extern type Graph
     intent "Graph algorithms. Each takes the edges as a function, so it works on an explicit graph (a Map of adjacency lists) and on an implicit one alike."
 
+pub record Graph.Cycle<N>
+    intent "A cycle: each node has an edge to the next, and the last node to the first."
+    nodes: List<N>
+    invariant self.nodes.len() >= 1
+end Cycle
+
+record Numbered<N>
+    intent "A graph's nodes numbered in the order they were listed, then found, with each node's edges as numbers."
+    nodes: List<N>
+    out: List<List<Int>>
+end Numbered
+
 record Visit<C>
     intent "A node waiting in the search's queue, ordered by priority, then by when it was queued."
     priority: C
@@ -204,4 +216,264 @@ impl Graph
         end while
         None
     end search
+
+    pub fn topological_sort<N: Eq + Hash>(nodes: List<N>, edges: fn(N) -> List<N>) -> Result<List<N>, Graph.Cycle<N>>
+        intent "The nodes, and those their edges reach, ordered so that every edge goes forward, by Kahn's algorithm; or a cycle that makes it impossible. Ties keep the order nodes are listed, then found. O(V + E)."
+    do
+        let g = Graph.numbered(nodes: nodes, edges: edges)
+        let n = g.nodes.len()
+        var indegree = Graph.filled(n: n, value: 0)
+        for targets in g.out do
+            for t in targets do
+                indegree = indegree.set(index: t, item: indegree.at(t) + 1)
+            end for
+        end for
+        var queue: Deque<Int> = Deque.empty()
+        for i in 0..n do
+            if indegree.at(i) == 0 then queue.push_back(i) end if
+        end for
+        var order: List<N> = List.empty()
+        while queue.len() > 0 do
+            let i = queue.pop_front().unwrap()
+            order = order.push(g.nodes.at(i))
+            for t in g.out.at(i) do
+                indegree = indegree.set(index: t, item: indegree.at(t) - 1)
+                if indegree.at(t) == 0 then queue.push_back(t) end if
+            end for
+        end while
+        if order.len() == n then
+            return Ok(order)
+        end if
+        Err(Graph.Cycle { nodes: Graph.cycle_among(g: g, left: indegree) })
+    end topological_sort
+
+    pub fn is_acyclic<N: Eq + Hash>(nodes: List<N>, edges: fn(N) -> List<N>) -> Bool
+        intent "True when no cycle can be reached from the nodes. O(V + E)."
+    do
+        Graph.topological_sort(nodes: nodes, edges: edges).is_ok()
+    end is_acyclic
+
+    pub fn connected_components<N: Eq + Hash>(nodes: List<N>, edges: fn(N) -> List<N>) -> List<List<N>>
+        intent "The groups of nodes joined by edges followed either way (weakly connected components), each in the order nodes are listed then found, ordered by their first node. O((V + E) log V) with union-find."
+    do
+        let g = Graph.numbered(nodes: nodes, edges: edges)
+        var parent: List<Int> = List.empty()
+        for i in 0..g.nodes.len() do
+            parent = parent.push(i)
+        end for
+        for i in 0..g.nodes.len() do
+            for t in g.out.at(i) do
+                let a = Graph.root(parent: parent, i: i)
+                let b = Graph.root(parent: parent, i: t)
+                if a < b then
+                    parent = parent.set(index: b, item: a)
+                else if b < a then
+                    parent = parent.set(index: a, item: b)
+                end if
+            end for
+        end for
+        var labels: List<Int> = List.empty()
+        for i in 0..g.nodes.len() do
+            labels = labels.push(Graph.root(parent: parent, i: i))
+        end for
+        Graph.groups(nodes: g.nodes, labels: labels)
+    end connected_components
+
+    pub fn strongly_connected<N: Eq + Hash>(nodes: List<N>, edges: fn(N) -> List<N>) -> List<List<N>>
+        intent "The groups of nodes that can all reach each other (strongly connected components), by Kosaraju's algorithm, iterative; each group in the order nodes are listed then found, groups ordered by their first node. O(V + E)."
+    do
+        let g = Graph.numbered(nodes: nodes, edges: edges)
+        let n = g.nodes.len()
+        var seen = Graph.filled(n: n, value: false)
+        var finished: List<Int> = List.empty()
+        for s in 0..n do
+            if seen.at(s) then
+                continue
+            end if
+            seen = seen.set(index: s, item: true)
+            var stack: List<Int> = [s]
+            var next: List<Int> = [0]
+            while stack.len() > 0 do
+                let top = stack.last().unwrap()
+                let k = next.last().unwrap()
+                let targets = g.out.at(top)
+                if k < targets.len() then
+                    next = next.set(index: next.len() - 1, item: k + 1)
+                    let t = targets.at(k)
+                    if not seen.at(t) then
+                        seen = seen.set(index: t, item: true)
+                        stack = stack.push(t)
+                        next = next.push(0)
+                    end if
+                else
+                    finished = finished.push(top)
+                    stack = stack.remove_last()
+                    next = next.remove_last()
+                end if
+            end while
+        end for
+        note "Predecessors, packed: those of i are from.at(p) for p in start.at(i)..start.at(i + 1)."
+        var start = Graph.filled(n: n + 1, value: 0)
+        for targets in g.out do
+            for t in targets do
+                start = start.set(index: t + 1, item: start.at(t + 1) + 1)
+            end for
+        end for
+        for i in 0..n do
+            start = start.set(index: i + 1, item: start.at(i + 1) + start.at(i))
+        end for
+        var fill = start
+        var from = Graph.filled(n: start.at(n), value: 0)
+        for i in 0..n do
+            for t in g.out.at(i) do
+                from = from.set(index: fill.at(t), item: i)
+                fill = fill.set(index: t, item: fill.at(t) + 1)
+            end for
+        end for
+        var labels = Graph.filled(n: n, value: -1)
+        var j = n - 1
+        while j >= 0
+            decreases j + 1
+        do
+            let root = finished.at(j)
+            if labels.at(root) < 0 then
+                labels = labels.set(index: root, item: root)
+                var stack: List<Int> = [root]
+                while stack.len() > 0 do
+                    let v = stack.last().unwrap()
+                    stack = stack.remove_last()
+                    for p in start.at(v)..start.at(v + 1) do
+                        let u = from.at(p)
+                        if labels.at(u) < 0 then
+                            labels = labels.set(index: u, item: root)
+                            stack = stack.push(u)
+                        end if
+                    end for
+                end while
+            end if
+            j = j - 1
+        end while
+        Graph.groups(nodes: g.nodes, labels: labels)
+    end strongly_connected
+
+    fn numbered<N: Eq + Hash>(nodes: List<N>, edges: fn(N) -> List<N>) -> Numbered<N>
+        intent "The nodes, then the nodes their edges reach that are not among them, numbered in that order, with their edges as numbers."
+    do
+        var all: List<N> = List.empty()
+        var ids: Map<N, Int> = Map.empty()
+        for n in nodes do
+            if not ids.contains(n) then
+                ids = ids.insert(key: n, value: all.len())
+                all = all.push(n)
+            end if
+        end for
+        var out: List<List<Int>> = List.empty()
+        var i = 0
+        while i < all.len() do
+            var targets: List<Int> = List.empty()
+            for m in edges(all.at(i)) do
+                match ids.get(m)
+                case Some(k) then
+                    targets = targets.push(k)
+                case None then
+                    ids = ids.insert(key: m, value: all.len())
+                    targets = targets.push(all.len())
+                    all = all.push(m)
+                end match
+            end for
+            out = out.push(targets)
+            i = i + 1
+        end while
+        Numbered { nodes: all, out }
+    end numbered
+
+    fn filled<T>(n: Int, value: T) -> List<T>
+        intent "A list of n copies of value."
+    do
+        var out: List<T> = List.with_capacity(n)
+        for _ in 0..n do
+            out = out.push(value)
+        end for
+        out
+    end filled
+
+    fn cycle_among<N>(g: Numbered<N>, left: List<Int>) -> List<N>
+        intent "A cycle among the nodes Kahn's algorithm left (those with edges still coming in): each has a predecessor among them, so walking predecessors must repeat a node."
+    do
+        var before = Graph.filled(n: g.nodes.len(), value: -1)
+        for i in 0..g.nodes.len() do
+            if left.at(i) > 0 then
+                for t in g.out.at(i) do
+                    if left.at(t) > 0 and before.at(t) < 0 then
+                        before = before.set(index: t, item: i)
+                    end if
+                end for
+            end if
+        end for
+        var at = 0
+        while left.at(at) == 0 do
+            at = at + 1
+        end while
+        var place = Graph.filled(n: g.nodes.len(), value: -1)
+        var walk: List<Int> = List.empty()
+        while place.at(at) < 0 do
+            place = place.set(index: at, item: walk.len())
+            walk = walk.push(at)
+            at = before.at(at)
+        end while
+        var cycle: List<N> = List.empty()
+        var k = walk.len() - 1
+        while k >= place.at(at)
+            decreases k + 1
+        do
+            cycle = cycle.push(g.nodes.at(walk.at(k)))
+            k = k - 1
+        end while
+        cycle
+    end cycle_among
+
+    fn root(parent: List<Int>, i: Int) -> Int
+        intent "The representative of i's set: the root its parent links lead to."
+    do
+        var at = i
+        while parent.at(at) != at do
+            at = parent.at(at)
+        end while
+        at
+    end root
+
+    fn groups<N>(nodes: List<N>, labels: List<Int>) -> List<List<N>>
+        intent "The nodes grouped by label, each group in node order, groups ordered by their first node."
+    do
+        var number = Graph.filled(n: labels.len(), value: -1)
+        var count = 0
+        var keys: List<Int> = List.empty()
+        for i in 0..labels.len() do
+            if number.at(labels.at(i)) < 0 then
+                number = number.set(index: labels.at(i), item: count)
+                count = count + 1
+            end if
+            keys = keys.push(number.at(labels.at(i)))
+        end for
+        var ids: List<Int> = List.empty()
+        for i in 0..labels.len() do
+            ids = ids.push(i)
+        end for
+        let sorted_ids = ids.sort_by(fn(i) do keys.at(i) end fn)
+        var out: List<List<N>> = List.empty()
+        var group: List<N> = List.empty()
+        var current = 0
+        for i in sorted_ids do
+            if keys.at(i) != current then
+                out = out.push(group)
+                group = List.empty()
+                current = keys.at(i)
+            end if
+            group = group.push(nodes.at(i))
+        end for
+        if group.len() > 0 then
+            out = out.push(group)
+        end if
+        out
+    end groups
 end impl

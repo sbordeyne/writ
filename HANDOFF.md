@@ -38,7 +38,7 @@
   Lists, maps, sets and records are updated in place when unique (`docs/design/codegen.md`). The standard
   library is designed (`docs/design/standard-library.md`, accepted); written in Writ so far: `Ord`, `Eq`,
   `Hash`, `Num`, sorting and searching, `Set`, a hashed `Map`, `Heap`, `Deque`, `SortedMap`, `std.text`
-  distances, `std.math`, `std.graph` (traversals, Dijkstra, A*), and `std.data` with `std.json`, whose
+  distances, `std.math`, `SortedSet`, `std.graph` (traversals, Dijkstra, A*, topological sort, components), and `std.data` with `std.json`, whose
   `Json.decode<T>` checks refinements and invariants through derived `ToData`/`FromData` (fields renamed
   with `@data`), and `std.encoding` (`Base64`, `Hex`). `Bytes` is in the prelude, and HTTP bodies are bytes. Functions and
   `while` loops can state a `decreases` measure, checked at runtime and proved by `writ verify`.

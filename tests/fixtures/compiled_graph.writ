@@ -25,6 +25,40 @@ do
     end match
 end neighbours
 
+pub fn tasks(n: String) -> List<String>
+    intent "What each build step must come before."
+do
+    match n
+    case "fetch" then
+        ["compile", "lint"]
+    case "compile" then
+        ["test", "package"]
+    case "test" then
+        ["package"]
+    case _ then
+        []
+    end match
+end tasks
+
+pub fn looped(n: Int) -> List<Int>
+    intent "A graph with two cycles and a tail."
+do
+    match n
+    case 1 then
+        [2]
+    case 2 then
+        [3]
+    case 3 then
+        [1, 4]
+    case 4 then
+        [5]
+    case 5 then
+        [4, 6]
+    case _ then
+        []
+    end match
+end looped
+
 pub fn roads(n: String) -> List<Edge<String, Int>>
     intent "Weighted roads between towns."
 do
@@ -90,4 +124,27 @@ test "a negative edge" do
         if n == 0 then [Edge { to: 1, cost: -1 }] else [] end if
     end fn
     assert Graph.dijkstra(start: 0, is_goal: fn(n) do n == 1 end fn, edges: bad).is_some()
+end test
+
+test "topological order" do
+    assert Graph.topological_sort(nodes: ["package", "fetch"], edges: tasks) == Ok(["fetch", "compile", "lint", "test", "package"])
+    assert Graph.is_acyclic(nodes: [1], edges: neighbours)
+    assert not Graph.is_acyclic(nodes: [1], edges: looped)
+end test
+
+test "a cycle in the way" do
+    let order = Graph.topological_sort(nodes: [6, 1], edges: looped)
+    match order
+    case Ok(_) then
+        assert false
+    case Err(cycle) then
+        assert cycle.nodes == [1, 2, 3]
+    end match
+    assert Graph.topological_sort(nodes: [4], edges: looped) == Err(Graph.Cycle { nodes: [5, 4] })
+end test
+
+test "components" do
+    assert Graph.connected_components(nodes: [6, 1, 7], edges: neighbours) == [[6, 1, 2, 3, 4, 5], [7]]
+    assert Graph.strongly_connected(nodes: [1], edges: looped) == [[1, 2, 3], [4, 5], [6]]
+    assert Graph.strongly_connected(nodes: [1], edges: neighbours) == [[1], [2], [3], [4], [5], [6]]
 end test
