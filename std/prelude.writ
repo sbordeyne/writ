@@ -78,6 +78,342 @@ impl String
         intent "The text of these Unicode scalar values; None if one is not (a surrogate, or beyond 0x10FFFF)."
 end impl
 
+impl String
+    pub fn is_empty(self) -> Bool
+        ensures result == (self.len() == 0)
+        intent "True for the empty string."
+    do
+        self.len() == 0
+    end is_empty
+
+    pub fn find(self, part: String) -> Option<Int where >= 0>
+        intent "The position of the first occurrence of part, in Unicode scalars; Some(0) for an empty part. O(n m)."
+    do
+        String.find_codes(text: self.codes(), part: part.codes(), from: 0)
+    end find
+
+    pub fn contains(self, part: String) -> Bool
+        intent "True if part occurs in the string."
+    do
+        self.find(part).is_some()
+    end contains
+
+    pub fn starts_with(self, prefix: String) -> Bool
+        intent "True if the string begins with prefix."
+    do
+        let cs = self.codes()
+        let ps = prefix.codes()
+        String.matches_at(text: cs, part: ps, at: 0)
+    end starts_with
+
+    pub fn ends_with(self, suffix: String) -> Bool
+        intent "True if the string ends with suffix."
+    do
+        let cs = self.codes()
+        let ss = suffix.codes()
+        ss.len() <= cs.len() and String.matches_at(text: cs, part: ss, at: cs.len() - ss.len())
+    end ends_with
+
+    pub fn slice(self, from: Int, to: Int) -> String
+        requires 0 <= from and from <= to and to <= self.len()
+        ensures result.len() == to - from
+        intent "The Unicode scalars from position from up to, not including, to."
+    do
+        let cs = self.codes()
+        var out: List<Int> = List.with_capacity(to - from)
+        for i in from..to do
+            out = out.push(cs.at(i))
+        end for
+        String.from_codes(out).unwrap()
+    end slice
+
+    pub fn split(self, separator: String) -> List<String>
+        requires separator.len() > 0
+        intent "The parts between occurrences of separator, empty ones included: \"a,,b\" split by \",\" is [\"a\", \"\", \"b\"]."
+    do
+        let cs = self.codes()
+        let sep = separator.codes()
+        var parts: List<String> = List.empty()
+        var start = 0
+        var i = 0
+        while i + sep.len() <= cs.len()
+            decreases cs.len() - i
+        do
+            if String.matches_at(text: cs, part: sep, at: i) then
+                parts = parts.push(String.span(codes: cs, from: start, to: i))
+                i = i + sep.len()
+                start = i
+            else
+                i = i + 1
+            end if
+        end while
+        parts.push(String.span(codes: cs, from: start, to: cs.len()))
+    end split
+
+    pub fn lines(self) -> List<String>
+        intent "The lines, without their line breaks (LF or CRLF); a final line break does not start another line."
+    do
+        let cs = self.codes()
+        var out: List<String> = List.empty()
+        var start = 0
+        for i in 0..cs.len() do
+            if cs.at(i) == 10 then
+                let stop = if i > start and cs.at(i - 1) == 13 then i - 1 else i end if
+                out = out.push(String.span(codes: cs, from: start, to: stop))
+                start = i + 1
+            end if
+        end for
+        if start < cs.len() then
+            out = out.push(String.span(codes: cs, from: start, to: cs.len()))
+        end if
+        out
+    end lines
+
+    pub fn words(self) -> List<String>
+        intent "The runs of characters between whitespace, none of them empty."
+    do
+        let cs = self.codes()
+        var out: List<String> = List.empty()
+        var start = -1
+        for i in 0..cs.len() do
+            if String.space(cs.at(i)) then
+                if start >= 0 then
+                    out = out.push(String.span(codes: cs, from: start, to: i))
+                    start = -1
+                end if
+            else if start < 0 then
+                start = i
+            end if
+        end for
+        if start >= 0 then
+            out = out.push(String.span(codes: cs, from: start, to: cs.len()))
+        end if
+        out
+    end words
+
+    pub fn trim(self) -> String
+        intent "The string without whitespace at either end (Unicode White_Space)."
+    do
+        let cs = self.codes()
+        var from = 0
+        var to = cs.len()
+        while from < to and String.space(cs.at(from)) do
+            from = from + 1
+        end while
+        while to > from and String.space(cs.at(to - 1)) do
+            to = to - 1
+        end while
+        String.span(codes: cs, from: from, to: to)
+    end trim
+
+    pub fn trim_start(self) -> String
+        intent "The string without whitespace at its start."
+    do
+        let cs = self.codes()
+        var from = 0
+        while from < cs.len() and String.space(cs.at(from)) do
+            from = from + 1
+        end while
+        String.span(codes: cs, from: from, to: cs.len())
+    end trim_start
+
+    pub fn trim_end(self) -> String
+        intent "The string without whitespace at its end."
+    do
+        let cs = self.codes()
+        var to = cs.len()
+        while to > 0 and String.space(cs.at(to - 1)) do
+            to = to - 1
+        end while
+        String.span(codes: cs, from: 0, to: to)
+    end trim_end
+
+    pub fn replace(self, old: String, new: String) -> String
+        requires old.len() > 0
+        intent "The string with every occurrence of old, from left to right without overlaps, replaced by new."
+    do
+        let cs = self.codes()
+        let os = old.codes()
+        let ns = new.codes()
+        var out: List<Int> = List.with_capacity(cs.len())
+        var i = 0
+        while i < cs.len()
+            decreases cs.len() - i
+        do
+            if String.matches_at(text: cs, part: os, at: i) then
+                for c in ns do
+                    out = out.push(c)
+                end for
+                i = i + os.len()
+            else
+                out = out.push(cs.at(i))
+                i = i + 1
+            end if
+        end while
+        String.from_codes(out).unwrap()
+    end replace
+
+    pub fn to_upper(self) -> String
+        intent "The string in upper case: simple case mapping of ASCII and Latin-1 letters, Greek (with tonos) and Cyrillic; other characters, ß included, are kept."
+    do
+        var out: List<Int> = List.empty()
+        for c in self.codes() do
+            out = out.push(String.upper(c))
+        end for
+        String.from_codes(out).unwrap()
+    end to_upper
+
+    pub fn to_lower(self) -> String
+        intent "The string in lower case: simple case mapping of ASCII and Latin-1 letters, Greek (with tonos) and Cyrillic; other characters are kept."
+    do
+        var out: List<Int> = List.empty()
+        for c in self.codes() do
+            out = out.push(String.lower(c))
+        end for
+        String.from_codes(out).unwrap()
+    end to_lower
+
+    pub fn repeat(self, times: Int where >= 0) -> String
+        intent "The string times times over."
+    do
+        var out: List<Int> = List.empty()
+        let cs = self.codes()
+        for _ in 0..times do
+            for c in cs do
+                out = out.push(c)
+            end for
+        end for
+        String.from_codes(out).unwrap()
+    end repeat
+
+    pub fn pad_left(self, width: Int where >= 0, fill: String) -> String
+        requires fill.len() == 1
+        intent "The string with fill in front, up to width scalars; unchanged when already that long."
+    do
+        if self.len() >= width then
+            return self
+        end if
+        fill.repeat(width - self.len()) + self
+    end pad_left
+
+    pub fn pad_right(self, width: Int where >= 0, fill: String) -> String
+        requires fill.len() == 1
+        intent "The string with fill after it, up to width scalars; unchanged when already that long."
+    do
+        if self.len() >= width then
+            return self
+        end if
+        self + fill.repeat(width - self.len())
+    end pad_right
+
+    fn span(codes: List<Int>, from: Int, to: Int) -> String
+        intent "The text of codes from up to to."
+    do
+        var out: List<Int> = List.with_capacity(to - from)
+        for i in from..to do
+            out = out.push(codes.at(i))
+        end for
+        String.from_codes(out).unwrap()
+    end span
+
+    fn matches_at(text: List<Int>, part: List<Int>, at: Int) -> Bool
+        intent "True if part occurs in text at position at."
+    do
+        if at < 0 or at + part.len() > text.len() then
+            return false
+        end if
+        for k in 0..part.len() do
+            if text.at(at + k) != part.at(k) then
+                return false
+            end if
+        end for
+        true
+    end matches_at
+
+    fn find_codes(text: List<Int>, part: List<Int>, from: Int) -> Option<Int where >= 0>
+        intent "The first position at least from where part occurs in text."
+    do
+        var i = if from < 0 then 0 else from end if
+        while i + part.len() <= text.len()
+            decreases text.len() - i
+        do
+            if String.matches_at(text: text, part: part, at: i) then
+                return Some(i)
+            end if
+            i = i + 1
+        end while
+        None
+    end find_codes
+
+    fn space(c: Int) -> Bool
+        intent "True for Unicode White_Space."
+    do
+        (c >= 9 and c <= 13) or c == 32 or c == 133 or c == 160 or c == 5_760 or (c >= 8_192 and c <= 8_202) or c == 8_232 or c == 8_233 or c == 8_239 or c == 8_287 or c == 12_288
+    end space
+
+    fn upper(c: Int) -> Int
+        intent "The simple upper-case mapping of c for Latin, Greek and Cyrillic, else c."
+    do
+        if (c >= 97 and c <= 122) or (c >= 224 and c <= 254 and c != 247) or (c >= 945 and c <= 969 and c != 962) or (c >= 1_072 and c <= 1_103) then
+            c - 32
+        else if c == 962 then
+            931
+        else if c == 940 then
+            902
+        else if c >= 941 and c <= 943 then
+            c - 37
+        else if c == 972 then
+            908
+        else if c == 973 or c == 974 then
+            c - 63
+        else if c >= 1_104 and c <= 1_119 then
+            c - 80
+        else
+            c
+        end if
+    end upper
+
+    fn lower(c: Int) -> Int
+        intent "The simple lower-case mapping of c for Latin, Greek and Cyrillic, else c."
+    do
+        if (c >= 65 and c <= 90) or (c >= 192 and c <= 222 and c != 215) or (c >= 913 and c <= 937 and c != 930) or (c >= 1_040 and c <= 1_071) then
+            c + 32
+        else if c == 902 then
+            940
+        else if c >= 904 and c <= 906 then
+            c + 37
+        else if c == 908 then
+            972
+        else if c == 910 or c == 911 then
+            c + 63
+        else if c >= 1_024 and c <= 1_039 then
+            c + 80
+        else
+            c
+        end if
+    end lower
+end impl
+
+impl List<String>
+    pub fn join(self, separator: String) -> String
+        intent "The strings with separator between each two."
+    do
+        var out: List<Int> = List.empty()
+        let sep = separator.codes()
+        for i in 0..self.len() do
+            if i > 0 then
+                for c in sep do
+                    out = out.push(c)
+                end for
+            end if
+            for c in self.at(i).codes() do
+                out = out.push(c)
+            end for
+        end for
+        String.from_codes(out).unwrap()
+    end join
+end impl
+
 impl Bytes
     pub extern fn empty() -> Bytes
         intent "No bytes."

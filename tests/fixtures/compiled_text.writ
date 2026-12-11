@@ -1,0 +1,33 @@
+test "searching" do
+    let s = "héllo, wörld"
+    assert s.contains("wör") and not s.contains("xyz") and s.contains("")
+    assert s.find("l") == Some(2) and s.find("z") == None
+    assert s.starts_with("hé") and s.ends_with("rld") and not s.ends_with("hé")
+    assert "".is_empty() and not s.is_empty()
+    assert s.slice(from: 7, to: 12) == "wörld"
+end test
+
+test "splitting and joining" do
+    assert "a,,b".split(",") == ["a", "", "b"]
+    assert "a--b--".split("--") == ["a", "b", ""]
+    assert "one\r\ntwo\n\nthree\n".lines() == ["one", "two", "", "three"]
+    assert "  to be\tor\n not ".words() == ["to", "be", "or", "not"]
+    assert ["x", "y", "z"].join(", ") == "x, y, z"
+    let empty: List<String> = []
+    assert empty.join("-") == ""
+end test
+
+test "transforming" do
+    assert "\t padded \n".trim() == "padded"
+    assert "  x ".trim_start() == "x " and "  x ".trim_end() == "  x"
+    assert "aaa".replace(old: "aa", new: "b") == "ba"
+    assert "Straße Éclair Ωμέγα Жук".to_upper() == "STRAßE ÉCLAIR ΩΜΈΓΑ ЖУК"
+    assert "ÀÉÎ ΣΑΣ ЁЖ".to_lower() == "àéî σασ ёж"
+    assert "ab".repeat(3) == "ababab" and "x".repeat(0) == ""
+    assert "7".pad_left(width: 3, fill: "0") == "007" and "1234".pad_left(width: 3, fill: "0") == "1234"
+    assert "id".pad_right(width: 4, fill: ".") == "id.."
+end test
+
+test "slicing out of range" do
+    assert "abc".slice(from: 2, to: 5) == "c"
+end test
