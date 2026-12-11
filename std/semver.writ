@@ -1,0 +1,322 @@
+pub record Semver
+    intent "A semantic version (SemVer 2.0.0): major.minor.patch, optional pre-release identifiers after -, optional build metadata after +. Versions sort by SemVer precedence."
+    major: Int where >= 0
+    minor: Int where >= 0
+    patch: Int where >= 0
+    pre: List<String>
+    build: List<String>
+end Semver
+
+pub record Semver.Error
+    intent "Why text is not a version or a range: the position of the problem and what it is."
+    at: Int where >= 0
+    message: String
+end Error
+
+record Comparator
+    intent "One condition of a range: an operator (=, >, >=, <, <=) and a version."
+    op: String
+    version: Semver
+end Comparator
+
+impl Ord for Semver
+    fn compare(self, other: Semver) -> Ordering
+    do
+        let core = [self.major.compare(other.major), self.minor.compare(other.minor), self.patch.compare(other.patch)]
+        for c in core do
+            if c != Equal then
+                return c
+            end if
+        end for
+        if self.pre.len() == 0 or other.pre.len() == 0 then
+            return other.pre.len().compare(self.pre.len())
+        end if
+        for i in 0..self.pre.len().min(other.pre.len()) do
+            let c = Semver.identifier(a: self.pre.at(i), b: other.pre.at(i))
+            if c != Equal then
+                return c
+            end if
+        end for
+        self.pre.len().compare(other.pre.len())
+    end compare
+end impl
+
+impl Semver
+    pub fn parse(text: String) -> Result<Semver, Semver.Error>
+        intent "The version in text, strictly as SemVer 2.0.0 writes it: no leading v, no leading zeros in numbers or numeric pre-release identifiers, identifiers of letters, digits and -."
+    do
+        var core = text
+        var build: List<String> = List.empty()
+        var pre: List<String> = List.empty()
+        match core.find("+")
+        case Some(k) then
+            build = core.slice(from: k + 1, to: core.len()).split(".")
+            core = core.slice(from: 0, to: k)
+            for id in build do
+                if not Semver.identifier_ok(id) then
+                    return Err(Semver.Error { at: k + 1, message: "build metadata has identifiers of letters, digits and - only" })
+                end if
+            end for
+        case None then
+            build = build
+        end match
+        match core.find("-")
+        case Some(k) then
+            pre = core.slice(from: k + 1, to: core.len()).split(".")
+            core = core.slice(from: 0, to: k)
+            for id in pre do
+                if not Semver.identifier_ok(id) or (Semver.numeric(id) and id.len() > 1 and id.starts_with("0")) then
+                    return Err(
+                        Semver.Error { at: k + 1, message: "a pre-release identifier is letters, digits and -, and a number has no leading zero" }
+                    )
+                end if
+            end for
+        case None then
+            pre = pre
+        end match
+        let parts = core.split(".")
+        if parts.len() != 3 then
+            return Err(Semver.Error { at: 0, message: "a version is major.minor.patch" })
+        end if
+        var numbers: List<Int> = List.empty()
+        for p in parts do
+            if not Semver.numeric(p) or (p.len() > 1 and p.starts_with("0")) then
+                return Err(Semver.Error { at: 0, message: "major, minor and patch are numbers without leading zeros" })
+            end if
+            numbers = numbers.push(p.to_int().unwrap())
+        end for
+        Ok(Semver { major: numbers.at(0), minor: numbers.at(1), patch: numbers.at(2), pre, build })
+    end parse
+
+    pub fn to_string(self) -> String
+        intent "The version as SemVer writes it."
+    do
+        var out = f"{self.major}.{self.minor}.{self.patch}"
+        if self.pre.len() > 0 then
+            out = out + "-" + self.pre.join(".")
+        end if
+        if self.build.len() > 0 then
+            out = out + "+" + self.build.join(".")
+        end if
+        out
+    end to_string
+
+    pub fn satisfies(self, range: String) -> Result<Bool, Semver.Error>
+        intent "Whether the version is in an npm-style range: comparators joined by spaces must all hold, alternatives are joined by ||. Comparators are =, >, >=, <, <= before a version, ^ (same leftmost non-zero part), ~ (same minor, or same major when only major is given), x-ranges (1.x, 1.2.*, *, or a partial version) and hyphen ranges (1.2 - 2.3). A pre-release version only satisfies a range with a comparator on the same major.minor.patch that has a pre-release, as npm decides."
+    do
+        for alternative in range.split("||") do
+            let comparators = Semver.comparators(alternative)?
+            var all = true
+            var pre_allowed = self.pre.len() == 0
+            for c in comparators do
+                if not Semver.holds(version: self, comparator: c) then
+                    all = false
+                end if
+                if c.version.pre.len() > 0 and c.version.major == self.major and c.version.minor == self.minor and c.version.patch == self.patch then
+                    pre_allowed = true
+                end if
+            end for
+            if all and pre_allowed then
+                return Ok(true)
+            end if
+        end for
+        Ok(false)
+    end satisfies
+
+    fn holds(version: Semver, comparator: Comparator) -> Bool
+        intent "Whether one comparator holds."
+    do
+        let c = version.compare(comparator.version)
+        let op = comparator.op
+        if op == ">" then
+            c == Greater
+        else if op == ">=" then
+            c != Less
+        else if op == "<" then
+            c == Less
+        else if op == "<=" then
+            c != Greater
+        else
+            c == Equal
+        end if
+    end holds
+
+    fn comparators(text: String) -> Result<List<Comparator>, Semver.Error>
+        intent "The comparators of one alternative of a range, with ^, ~, x-ranges and hyphen ranges turned into plain ones."
+    do
+        let words = text.words()
+        var out: List<Comparator> = List.empty()
+        if words.len() == 3 and words.at(1) == "-" then
+            let low = Semver.partial(words.at(0))?
+            let high = Semver.partial(words.at(2))?
+            out = out.push(Comparator { op: ">=", version: Semver.floor(low) })
+            out = out.push(Semver.upper(high))
+            return Ok(out)
+        end if
+        for w in words do
+            var op = ""
+            var rest = w
+            for candidate in [">=", "<=", ">", "<", "=", "^", "~"] do
+                if op.is_empty() and rest.starts_with(candidate) then
+                    op = candidate
+                    rest = rest.slice(from: candidate.len(), to: rest.len())
+                end if
+            end for
+            let p = Semver.partial(rest)?
+            let low = Semver.floor(p)
+            if op == "^" then
+                out = out.push(Comparator { op: ">=", version: low })
+                let next = if p.parts.at(0) > 0 or p.given == 1 then
+                    Semver.version(major: p.parts.at(0) + 1, minor: 0, patch: 0)
+                else if p.parts.at(1) > 0 or p.given == 2 then
+                    Semver.version(major: 0, minor: p.parts.at(1) + 1, patch: 0)
+                else
+                    Semver.version(major: 0, minor: 0, patch: p.parts.at(2) + 1)
+                end if
+                out = out.push(Comparator { op: "<", version: next })
+            else if op == "~" then
+                out = out.push(Comparator { op: ">=", version: low })
+                let next = if p.given <= 1 then
+                    Semver.version(major: p.parts.at(0) + 1, minor: 0, patch: 0)
+                else
+                    Semver.version(major: p.parts.at(0), minor: p.parts.at(1) + 1, patch: 0)
+                end if
+                out = out.push(Comparator { op: "<", version: next })
+            else if p.given < 3 then
+                if op.is_empty() or op == "=" then
+                    if p.given > 0 then
+                        out = out.push(Comparator { op: ">=", version: low })
+                        out = out.push(Semver.upper(p))
+                    end if
+                else if op == ">" then
+                    out = out.push(Comparator { op: ">=", version: Semver.upper(p).version })
+                else if op == "<=" then
+                    out = out.push(Semver.upper(p))
+                else
+                    out = out.push(Comparator { op, version: low })
+                end if
+            else
+                out = out.push(Comparator { op: if op.is_empty() then "=" else op end if, version: low })
+            end if
+        end for
+        Ok(out)
+    end comparators
+
+    fn version(major: Int where >= 0, minor: Int where >= 0, patch: Int where >= 0) -> Semver
+        intent "A release version."
+    do
+        Semver { major, minor, patch, pre: [], build: [] }
+    end version
+
+    fn floor(p: Partial) -> Semver
+        intent "The lowest version a partial version stands for."
+    do
+        Semver { major: p.parts.at(0), minor: p.parts.at(1), patch: p.parts.at(2), pre: p.pre, build: [] }
+    end floor
+
+    fn upper(p: Partial) -> Comparator
+        intent "The exclusive upper bound of a partial version: <1.3.0-0 for 1.2, <2.0.0-0 for 1, or <=1.2.3 when complete."
+    do
+        if p.given >= 3 then
+            return Comparator { op: "<=", version: Semver.floor(p) }
+        end if
+        let next = if p.given == 2 then
+            Semver { major: p.parts.at(0), minor: p.parts.at(1) + 1, patch: 0, pre: ["0"], build: [] }
+        else
+            Semver { major: p.parts.at(0) + 1, minor: 0, patch: 0, pre: ["0"], build: [] }
+        end if
+        Comparator { op: "<", version: next }
+    end upper
+
+    fn partial(text: String) -> Result<Partial, Semver.Error>
+        intent "A version where trailing parts may be missing or x, X or *."
+    do
+        var core = text
+        var pre: List<String> = List.empty()
+        match core.find("+")
+        case Some(k) then
+            core = core.slice(from: 0, to: k)
+        case None then
+            core = core
+        end match
+        match core.find("-")
+        case Some(k) then
+            pre = core.slice(from: k + 1, to: core.len()).split(".")
+            core = core.slice(from: 0, to: k)
+        case None then
+            pre = pre
+        end match
+        var parts = [0, 0, 0]
+        var given = 0
+        if core.is_empty() or core == "*" or core == "x" or core == "X" then
+            return Ok(Partial { parts, given: 0, pre })
+        end if
+        let pieces = core.split(".")
+        if pieces.len() > 3 then
+            return Err(Semver.Error { at: 0, message: f"{text} has more than three parts" })
+        end if
+        for i in 0..pieces.len() do
+            let p = pieces.at(i)
+            if p == "x" or p == "X" or p == "*" then
+                return Ok(Partial { parts, given, pre: [] })
+            end if
+            if not Semver.numeric(p) then
+                return Err(Semver.Error { at: 0, message: f"{text} is not a version" })
+            end if
+            parts = parts.set(index: i, item: p.to_int().unwrap())
+            given = given + 1
+        end for
+        Ok(Partial { parts, given, pre: if given == 3 then pre else [] end if })
+    end partial
+
+    fn identifier(a: String, b: String) -> Ordering
+        intent "SemVer order of two pre-release identifiers: numbers numerically and before words, words by ASCII."
+    do
+        let na = Semver.numeric(a)
+        let nb = Semver.numeric(b)
+        if na and nb then
+            a.to_int().unwrap().compare(b.to_int().unwrap())
+        else if na then
+            Less
+        else if nb then
+            Greater
+        else
+            a.compare(b)
+        end if
+    end identifier
+
+    fn numeric(text: String) -> Bool
+        intent "True for a non-empty run of ASCII digits."
+    do
+        if text.is_empty() then
+            return false
+        end if
+        for c in text.codes() do
+            if c < 48 or c > 57 then
+                return false
+            end if
+        end for
+        true
+    end numeric
+
+    fn identifier_ok(text: String) -> Bool
+        intent "True for a non-empty identifier of ASCII letters, digits and -."
+    do
+        if text.is_empty() then
+            return false
+        end if
+        for c in text.codes() do
+            if not ((c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 45) then
+                return false
+            end if
+        end for
+        true
+    end identifier_ok
+end impl
+
+record Partial
+    intent "A version whose trailing parts may be missing: given counts the parts written."
+    parts: List<Int>
+    given: Int where 0..4
+    pre: List<String>
+end Partial

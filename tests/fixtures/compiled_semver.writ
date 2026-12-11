@@ -1,0 +1,47 @@
+use std.semver.Semver
+
+fn ok(version: String, range: String) -> Bool
+    intent "Whether version satisfies range; false when either does not parse."
+do
+    match Semver.parse(version)
+    case Ok(v) then
+        v.satisfies(range) == Ok(true)
+    case Err(_) then
+        false
+    end match
+end ok
+
+test "precedence" do
+    let ordered = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.1", "1.10.0"]
+    let versions = ordered.map(fn(t) do Semver.parse(t).unwrap() end fn)
+    let shuffled = [versions.at(9), versions.at(3), versions.at(7), versions.at(0), versions.at(5), versions.at(1), versions.at(8), versions.at(2), versions.at(6), versions.at(4)]
+    assert shuffled.sort().map(fn(v) do v.to_string() end fn) == ordered
+    assert Semver.parse("1.2.3+build.7").unwrap().to_string() == "1.2.3+build.7"
+end test
+
+test "parse errors" do
+    assert Semver.parse("01.2.3") == Err(Semver.Error { at: 0, message: "major, minor and patch are numbers without leading zeros" })
+    assert Semver.parse("1.2") == Err(Semver.Error { at: 0, message: "a version is major.minor.patch" })
+    assert Semver.parse("v1.2.3").is_err() and Semver.parse("1.2.3-01").is_err()
+end test
+
+test "ranges" do
+    assert ok(version: "1.2.3", range: "^1.2.0") and not ok(version: "2.0.0", range: "^1.2.0")
+    assert ok(version: "0.2.5", range: "^0.2.3") and not ok(version: "0.3.0", range: "^0.2.3")
+    assert ok(version: "0.0.3", range: "^0.0.3") and not ok(version: "0.0.4", range: "^0.0.3")
+    assert ok(version: "1.2.9", range: "~1.2.3") and not ok(version: "1.3.0", range: "~1.2.3")
+    assert ok(version: "1.9.0", range: "~1") and not ok(version: "2.0.0", range: "~1")
+    assert ok(version: "1.5.0", range: "1.x") and not ok(version: "2.0.0", range: "1.x") and ok(version: "7.0.0", range: "*")
+    assert ok(version: "1.2.3", range: ">=1.2.3 <1.3.0") and not ok(version: "1.3.0", range: ">=1.2.3 <1.3.0")
+    assert ok(version: "3.0.0", range: "1.x || >=2.5.0") and not ok(version: "2.4.0", range: "1.x || >=2.5.0")
+    assert ok(version: "2.3.4", range: "1.2.3 - 2.3.4") and not ok(version: "2.3.5", range: "1.2.3 - 2.3.4")
+    assert ok(version: "2.3.9", range: "1.2 - 2.3") and not ok(version: "2.4.0", range: "1.2 - 2.3")
+    assert ok(version: "1.3.0", range: ">1.2") and not ok(version: "1.2.9", range: ">1.2")
+    assert ok(version: "1.2.3", range: "1.2.3") and not ok(version: "1.2.4", range: "=1.2.3")
+end test
+
+test "pre-releases need a comparator on their version" do
+    assert ok(version: "1.2.3-beta.1", range: "^1.2.3-alpha")
+    assert not ok(version: "1.2.4-beta", range: "^1.2.3-alpha")
+    assert not ok(version: "2.0.0-rc.1", range: "^1.0.0")
+end test
