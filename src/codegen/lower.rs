@@ -2889,6 +2889,26 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 let op = RtOp::StrFromCodes(opt);
                 return Ok(cx.set(ret, Rvalue::Runtime { op, args }));
             }
+            if owner.0 == checked::FLOAT
+                && matches!(name.name.as_str(), "from_bits" | "from_bits32")
+            {
+                let method = self
+                    .find_method(owner, &name.name)
+                    .ok_or_else(|| self.unsupported(m, name.span, "this conversion"))?;
+                let values = self.args(cx, args)?;
+                let bound = self.checks(
+                    cx,
+                    method.module,
+                    method.sig,
+                    None,
+                    values,
+                    e.span,
+                    Subst::new(),
+                )?;
+                let op = RtOp::FloatBits(if name.name == "from_bits" { 1 } else { 3 });
+                let args = bound.into_iter().map(Operand::Local).collect();
+                return Ok(cx.set(Ty::Float, Rvalue::Runtime { op, args }));
+            }
             if owner.0 == BITS {
                 let code = [
                     "bit_and",
@@ -3431,6 +3451,8 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (checked::STRING, "to_bytes") => rt(RtOp::StrToBytes, args),
             (checked::STRING, "to_float") => rt(RtOp::StrToFloat(obj(ret)), args),
             (checked::FLOAT, "to_int") => rt(RtOp::FloatToInt(obj(ret)), args),
+            (checked::FLOAT, "to_bits") => rt(RtOp::FloatBits(0), args),
+            (checked::FLOAT, "to_bits32") => rt(RtOp::FloatBits(2), args),
             (checked::FLOAT, f) if float_math(f).is_some() => {
                 rt(RtOp::FloatMath(float_math(f).unwrap_or("sqrt")), args)
             }

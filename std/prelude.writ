@@ -736,6 +736,18 @@ impl Float
     pub extern fn to_int(self) -> Result<Int, String>
         intent "The whole part as an exact Int, rounded toward zero; an error for NaN and infinities."
 
+    pub extern fn to_bits(self) -> Int where 0..18_446_744_073_709_551_616
+        intent "The 64 bits of the IEEE 754 double, as an unsigned number."
+
+    pub extern fn from_bits(bits: Int where 0..18_446_744_073_709_551_616) -> Float
+        intent "The IEEE 754 double with these 64 bits."
+
+    pub extern fn to_bits32(self) -> Int where 0..4_294_967_296
+        intent "The 32 bits of the IEEE 754 single nearest to the number (ties to even), as an unsigned number."
+
+    pub extern fn from_bits32(bits: Int where 0..4_294_967_296) -> Float
+        intent "The IEEE 754 single with these 32 bits, as a Float (exactly)."
+
     pub fn is_nan(self) -> Bool
         intent "True for NaN, the only value not equal to itself."
     do

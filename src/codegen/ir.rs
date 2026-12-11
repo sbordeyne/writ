@@ -247,6 +247,8 @@ pub enum RtOp {
     /// and `count_ones`): 0 and, 1 or, 2 xor, 3 not, 4 shift left, 5 shift
     /// right, 6 rotate left, 7 rotate right, 8 count ones.
     Bits(i64),
+    /// Float bits: 0 `to_bits`, 1 `from_bits`, 2 `to_bits32`, 3 `from_bits32`.
+    FloatBits(i64),
     /// `Bytes.empty()`, `Bytes.of(items)` and `text.to_bytes()`.
     BytesEmpty,
     BytesOf,

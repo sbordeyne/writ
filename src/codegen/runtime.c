@@ -736,6 +736,37 @@ int64_t writ_bits(int64_t op, int64_t aw, int64_t bw) {
     return pack(0, d, 2);
 }
 
+/* `x.to_bits()` (op 0) and `x.to_bits32()` (op 2) as an Int word. */
+int64_t writ_float_to_bits(double x, int64_t op) {
+    uint64_t r;
+    if (op == 0) {
+        memcpy(&r, &x, sizeof r);
+    } else {
+        float f = (float)x;
+        uint32_t s;
+        memcpy(&s, &f, sizeof s);
+        r = s;
+    }
+    uint32_t d[2] = {(uint32_t)r, (uint32_t)(r >> 32)};
+    return pack(0, d, 2);
+}
+
+/* `Float.from_bits(w)` (op 1) and `Float.from_bits32(w)` (op 3). */
+double writ_float_from_bits(int64_t w, int64_t op) {
+    __int128 v = 0;
+    small_enough(w, &v);
+    uint64_t r = (uint64_t)v;
+    if (op == 1) {
+        double x;
+        memcpy(&x, &r, sizeof x);
+        return x;
+    }
+    uint32_t s = (uint32_t)r;
+    float f;
+    memcpy(&f, &s, sizeof f);
+    return (double)f;
+}
+
 /* `x.to_int()`: the whole part as an exact Int word, toward zero. */
 obj *writ_float_to_int(double x, const writ_desc *ok, const writ_desc *err) {
     if (!isfinite(x)) {

@@ -2498,6 +2498,19 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Some(List(xs)) => Bool(!xs.is_empty()),
                 _ => return missing(),
             },
+            (ty::FLOAT, "to_bits", Some(Float(x))) => Int(i128::from(x.to_bits())),
+            (ty::FLOAT, "to_bits32", Some(Float(x))) => Int(i128::from((x as f32).to_bits())),
+            (ty::FLOAT, "from_bits" | "from_bits32", None) => {
+                let n = match arg(0) {
+                    Some(Int(n)) => n as u64,
+                    _ => 0,
+                };
+                Float(if name == "from_bits" {
+                    f64::from_bits(n)
+                } else {
+                    f64::from(f32::from_bits(n as u32))
+                })
+            }
             (ty::FLOAT, "to_int", Some(Float(x))) => {
                 if x.is_finite() {
                     let digits = format!("{:.0}", x.trunc());

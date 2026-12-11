@@ -1,0 +1,280 @@
+pub extern type Binary
+    intent "Reading and writing binary formats: integers of each width in either byte order, LEB128 varints, IEEE floats and raw bytes."
+
+pub record Binary.Error
+    intent "Why bytes could not be read: where, and what was missing or wrong."
+    at: Int where >= 0
+    message: String
+end Error
+
+pub record Binary.Reader
+    intent "A position in some bytes, for parsing binary formats. Every read moves past what it read."
+    bytes: Bytes
+    at: Int where >= 0
+    invariant self.at <= self.bytes.len()
+end Reader
+
+pub record Binary.Writer
+    intent "Bytes being written, for producing binary formats."
+    out: List<Int where 0..256>
+end Writer
+
+impl Binary.Reader
+    pub fn of(bytes: Bytes) -> Binary.Reader
+        intent "A reader at the start of bytes."
+    do
+        Binary.Reader { bytes, at: 0 }
+    end of
+
+    pub fn remaining(self) -> Int where >= 0
+        intent "How many bytes are left to read."
+    do
+        self.bytes.len() - self.at
+    end remaining
+
+    pub fn take(var self, count: Int where >= 0) -> Result<Bytes, Binary.Error>
+        intent "The next count bytes."
+    do
+        if count > self.remaining() then
+            return Err(Binary.Error { at: self.at, message: f"needed {count} bytes, {self.remaining()} left" })
+        end if
+        let b = self.bytes.slice(from: self.at, to: self.at + count)
+        self.at = self.at + count
+        Ok(b)
+    end take
+
+    pub fn u8(var self) -> Result<Int where 0..256, Binary.Error>
+        intent "The next byte."
+    do
+        let b = self.take(1)?
+        Ok(b.at(0))
+    end u8
+
+    pub fn u16_le(var self) -> Result<Int where 0..65_536, Binary.Error>
+        intent "An unsigned 16-bit integer, least significant byte first."
+    do
+        Ok(Binary.number(bytes: self.take(2)?, little: true))
+    end u16_le
+
+    pub fn u16_be(var self) -> Result<Int where 0..65_536, Binary.Error>
+        intent "An unsigned 16-bit integer, most significant byte first."
+    do
+        Ok(Binary.number(bytes: self.take(2)?, little: false))
+    end u16_be
+
+    pub fn u32_le(var self) -> Result<Int where 0..4_294_967_296, Binary.Error>
+        intent "An unsigned 32-bit integer, least significant byte first."
+    do
+        Ok(Binary.number(bytes: self.take(4)?, little: true))
+    end u32_le
+
+    pub fn u32_be(var self) -> Result<Int where 0..4_294_967_296, Binary.Error>
+        intent "An unsigned 32-bit integer, most significant byte first."
+    do
+        Ok(Binary.number(bytes: self.take(4)?, little: false))
+    end u32_be
+
+    pub fn u64_le(var self) -> Result<Int where 0..18_446_744_073_709_551_616, Binary.Error>
+        intent "An unsigned 64-bit integer, least significant byte first."
+    do
+        Ok(Binary.number(bytes: self.take(8)?, little: true))
+    end u64_le
+
+    pub fn u64_be(var self) -> Result<Int where 0..18_446_744_073_709_551_616, Binary.Error>
+        intent "An unsigned 64-bit integer, most significant byte first."
+    do
+        Ok(Binary.number(bytes: self.take(8)?, little: false))
+    end u64_be
+
+    pub fn i32_le(var self) -> Result<Int where -2_147_483_648..2_147_483_648, Binary.Error>
+        intent "A signed (two's complement) 32-bit integer, least significant byte first."
+    do
+        Ok(Binary.signed(n: self.u32_le()?, bits: 32))
+    end i32_le
+
+    pub fn i64_le(var self) -> Result<Int where -9_223_372_036_854_775_808..9_223_372_036_854_775_808, Binary.Error>
+        intent "A signed (two's complement) 64-bit integer, least significant byte first."
+    do
+        Ok(Binary.signed(n: self.u64_le()?, bits: 64))
+    end i64_le
+
+    pub fn f32_le(var self) -> Result<Float, Binary.Error>
+        intent "An IEEE 754 single, least significant byte first."
+    do
+        Ok(Float.from_bits32(self.u32_le()?))
+    end f32_le
+
+    pub fn f64_le(var self) -> Result<Float, Binary.Error>
+        intent "An IEEE 754 double, least significant byte first."
+    do
+        Ok(Float.from_bits(self.u64_le()?))
+    end f64_le
+
+    pub fn varint(var self) -> Result<Int where >= 0, Binary.Error>
+        intent "An unsigned LEB128 integer (as Protocol Buffers and WebAssembly write them), of at most 10 bytes."
+    do
+        let start = self.at
+        var n = 0
+        var scale = 1
+        for _ in 0..10 do
+            let b = self.u8()?
+            n = n + b % 128 * scale
+            if b < 128 then
+                return Ok(n)
+            end if
+            scale = scale * 128
+        end for
+        Err(Binary.Error { at: start, message: "a varint longer than 10 bytes" })
+    end varint
+
+    pub fn zigzag(var self) -> Result<Int, Binary.Error>
+        intent "A signed integer written as a zigzag varint (0, -1, 1, -2, ... as 0, 1, 2, 3, ...)."
+    do
+        let n = self.varint()?
+        Ok(if n % 2 == 0 then n / 2 else -(n + 1) / 2 end if)
+    end zigzag
+end impl
+
+impl Binary.Writer
+    pub fn empty() -> Binary.Writer
+        intent "A writer with nothing written."
+    do
+        Binary.Writer { out: List.empty() }
+    end empty
+
+    pub fn to_bytes(self) -> Bytes
+        intent "What was written."
+    do
+        Bytes.of(self.out)
+    end to_bytes
+
+    pub fn bytes(var self, b: Bytes)
+        intent "Writes the bytes as they are."
+    do
+        for i in 0..b.len() do
+            self.out = self.out.push(b.at(i))
+        end for
+    end bytes
+
+    pub fn u8(var self, n: Int where 0..256)
+        intent "Writes one byte."
+    do
+        self.out = self.out.push(n)
+    end u8
+
+    pub fn u16_le(var self, n: Int where 0..65_536)
+        intent "Writes an unsigned 16-bit integer, least significant byte first."
+    do
+        self.number(n: n, size: 2, little: true)
+    end u16_le
+
+    pub fn u16_be(var self, n: Int where 0..65_536)
+        intent "Writes an unsigned 16-bit integer, most significant byte first."
+    do
+        self.number(n: n, size: 2, little: false)
+    end u16_be
+
+    pub fn u32_le(var self, n: Int where 0..4_294_967_296)
+        intent "Writes an unsigned 32-bit integer, least significant byte first."
+    do
+        self.number(n: n, size: 4, little: true)
+    end u32_le
+
+    pub fn u32_be(var self, n: Int where 0..4_294_967_296)
+        intent "Writes an unsigned 32-bit integer, most significant byte first."
+    do
+        self.number(n: n, size: 4, little: false)
+    end u32_be
+
+    pub fn u64_le(var self, n: Int where 0..18_446_744_073_709_551_616)
+        intent "Writes an unsigned 64-bit integer, least significant byte first."
+    do
+        self.number(n: n, size: 8, little: true)
+    end u64_le
+
+    pub fn u64_be(var self, n: Int where 0..18_446_744_073_709_551_616)
+        intent "Writes an unsigned 64-bit integer, most significant byte first."
+    do
+        self.number(n: n, size: 8, little: false)
+    end u64_be
+
+    pub fn i32_le(var self, n: Int where -2_147_483_648..2_147_483_648)
+        intent "Writes a signed (two's complement) 32-bit integer, least significant byte first."
+    do
+        self.number(n: if n < 0 then n + 4_294_967_296 else n end if, size: 4, little: true)
+    end i32_le
+
+    pub fn i64_le(var self, n: Int where -9_223_372_036_854_775_808..9_223_372_036_854_775_808)
+        intent "Writes a signed (two's complement) 64-bit integer, least significant byte first."
+    do
+        self.number(n: if n < 0 then n + 18_446_744_073_709_551_616 else n end if, size: 8, little: true)
+    end i64_le
+
+    pub fn f32_le(var self, x: Float)
+        intent "Writes the IEEE 754 single nearest to x, least significant byte first."
+    do
+        self.number(n: x.to_bits32(), size: 4, little: true)
+    end f32_le
+
+    pub fn f64_le(var self, x: Float)
+        intent "Writes x as an IEEE 754 double, least significant byte first."
+    do
+        self.number(n: x.to_bits(), size: 8, little: true)
+    end f64_le
+
+    pub fn varint(var self, n: Int where 0..18_446_744_073_709_551_616)
+        intent "Writes n as an unsigned LEB128 integer."
+    do
+        var rest = n
+        while rest >= 128
+            decreases rest
+        do
+            self.out = self.out.push(rest % 128 + 128)
+            rest = rest / 128
+        end while
+        self.out = self.out.push(rest)
+    end varint
+
+    pub fn zigzag(var self, n: Int where -9_223_372_036_854_775_808..9_223_372_036_854_775_808)
+        intent "Writes a signed integer as a zigzag varint."
+    do
+        self.varint(if n >= 0 then 2 * n else -2 * n - 1 end if)
+    end zigzag
+
+    fn number(var self, n: Int, size: Int, little: Bool)
+        intent "Writes the size low bytes of n in the given order."
+    do
+        var bytes: List<Int> = List.empty()
+        var rest = n
+        for _ in 0..size do
+            bytes = bytes.push(rest % 256)
+            rest = rest / 256
+        end for
+        for i in 0..size do
+            self.out = self.out.push(if little then
+                bytes.at(i)
+            else
+                bytes.at(size - 1 - i)
+            end if)
+        end for
+    end number
+end impl
+
+impl Binary
+    fn number(bytes: Bytes, little: Bool) -> Int
+        intent "The unsigned integer bytes hold in the given order."
+    do
+        var n = 0
+        for i in 0..bytes.len() do
+            n = n * 256 + bytes.at(if little then bytes.len() - 1 - i else i end if)
+        end for
+        n
+    end number
+
+    fn signed(n: Int, bits: Int) -> Int
+        intent "An unsigned number of bits as two's complement."
+    do
+        let half = 2.pow(bits - 1)
+        if n >= half then n - 2 * half else n end if
+    end signed
+end impl

@@ -1244,6 +1244,14 @@ impl Gen<'_, '_> {
             RtOp::DataDescribe => self.call1("writ_data_describe", &values)?,
             RtOp::IntToFloat => self.call1("writ_int_to_float", &values)?,
             RtOp::FloatMath(name) => self.call1(name, &values)?,
+            RtOp::FloatBits(code) => {
+                let name = if code % 2 == 0 {
+                    "writ_float_to_bits"
+                } else {
+                    "writ_float_from_bits"
+                };
+                self.call1(name, &[values[0].clone(), V::word(code)])?
+            }
             RtOp::Bits(code) => self.call1(
                 "writ_bits",
                 &[V::word(code), values[0].clone(), values[1].clone()],

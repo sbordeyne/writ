@@ -13,6 +13,7 @@ use std::path::Path;
 const STD: &[(&str, &str)] = &[
     ("std.prelude", include_str!("../std/prelude.writ")),
     ("std.bits", include_str!("../std/bits.writ")),
+    ("std.bytes", include_str!("../std/bytes.writ")),
     ("std.collections", include_str!("../std/collections.writ")),
     ("std.console", include_str!("../std/console.writ")),
     ("std.crypto", include_str!("../std/crypto.writ")),

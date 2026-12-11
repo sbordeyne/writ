@@ -1,0 +1,45 @@
+use std.bytes.Binary
+use std.encoding.Hex
+
+test "writing" do
+    var w = Binary.Writer.empty()
+    w.u8(1)
+    w.u16_le(513)
+    w.u16_be(513)
+    w.u32_be(3_735_928_559)
+    w.i32_le(-2)
+    w.varint(300)
+    w.zigzag(-3)
+    w.f32_le(1.5)
+    w.bytes("hi".to_bytes())
+    assert Hex.encode(w.to_bytes()) == "01010202 01deadbeeffeffffffac020500 00c03f6869".replace(old: " ", new: "")
+end test
+
+test "reading back" do
+    var w = Binary.Writer.empty()
+    w.u64_le(18_446_744_073_709_551_615)
+    w.u64_be(1)
+    w.i64_le(-9_223_372_036_854_775_808)
+    w.f64_le(-0.1)
+    w.varint(18_446_744_073_709_551_615)
+    w.zigzag(9_223_372_036_854_775_807)
+    w.u32_le(7)
+    var r = Binary.Reader.of(w.to_bytes())
+    assert r.u64_le() == Ok(18_446_744_073_709_551_615) and r.u64_be() == Ok(1)
+    assert r.i64_le() == Ok(-9_223_372_036_854_775_808) and r.f64_le() == Ok(-0.1)
+    assert r.varint() == Ok(18_446_744_073_709_551_615) and r.zigzag() == Ok(9_223_372_036_854_775_807)
+    assert r.u32_le() == Ok(7) and r.remaining() == 0
+    assert r.u8() == Err(Binary.Error { at: 56, message: "needed 1 bytes, 0 left" })
+end test
+
+test "float bits" do
+    assert 1.0.to_bits() == 4_607_182_418_800_017_408 and Float.from_bits(4_607_182_418_800_017_408) == 1.0
+    assert 0.1.to_bits32() == 1_036_831_949 and Float.from_bits32(1_036_831_949) == 0.10000000149011612
+    assert Float.from_bits(9_221_120_237_041_090_560).is_nan()
+end test
+
+test "a runaway varint" do
+    let r = Binary.Reader.of(Bytes.of([255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1]))
+    var reader = r
+    assert reader.varint() == Err(Binary.Error { at: 0, message: "a varint longer than 10 bytes" })
+end test

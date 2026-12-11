@@ -66,6 +66,8 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("round", &['f'], &['f']),
     ("writ_float_to_int", &['f', 'p', 'p'], &['p']),
     ("writ_bits", &['i', 'i', 'i'], &['i']),
+    ("writ_float_to_bits", &['f', 'i'], &['i']),
+    ("writ_float_from_bits", &['i', 'i'], &['f']),
     ("writ_alloc", &['p', 'i'], &['p']),
     ("writ_retain", &['p'], &[]),
     ("writ_release", &['p'], &[]),
@@ -1413,6 +1415,14 @@ impl Gen<'_, '_, '_> {
             RtOp::DataDescribe => self.call1("writ_data_describe", &values)?,
             RtOp::IntToFloat => self.call1("writ_int_to_float", &values)?,
             RtOp::FloatMath(name) => self.call1(name, &values)?,
+            RtOp::FloatBits(code) => {
+                let c = self.b.ins().iconst(types::I64, code);
+                if code % 2 == 0 {
+                    self.call1("writ_float_to_bits", &[values[0], c])?
+                } else {
+                    self.call1("writ_float_from_bits", &[values[0], c])?
+                }
+            }
             RtOp::Bits(code) => {
                 let c = self.b.ins().iconst(types::I64, code);
                 self.call1("writ_bits", &[c, values[0], values[1]])?
