@@ -982,15 +982,26 @@ impl<'a> Walker<'a> {
     /// variants of every enum in scope are candidates (Q10), so `case Frozen`
     /// works for an imported `WithdrawError` without qualification.
     fn lone_ctor(&mut self, name: &Ident) -> Option<&'a Item> {
-        if let Some(entry) = self
+        let direct = self
             .scope_value(&name.name)
-            .or_else(|| self.scope_type(&name.name))
+            .or_else(|| self.scope_type(&name.name));
+        // A type that builds nothing (`Bool`, `Int`) yields to a variant of the
+        // same name in a visible enum: `case Bool(b)` on a `Data`.
+        let constructs = |e: &Bound| matches!(e, Bound::Item(i) if matches!(i.kind, ItemKind::Variant | ItemKind::Record));
+        if let Some(entry) = direct
+            && (constructs(&entry.bound) || self.enum_variants_named(&name.name).is_empty())
         {
             return match self.bound(entry.bound, name.span, &name.name) {
                 Res::Item(item) => Some(item),
                 _ => None,
             };
         }
+        let found = self.enum_variants_named(&name.name);
+        self.pick_variant(name, found)
+    }
+
+    /// The variants named `name` of the enums in scope, with how each enum is in scope.
+    fn enum_variants_named(&self, name: &str) -> Vec<(&'a Item, Origin)> {
         let mut found: Vec<(&'a Item, Origin)> = Vec::new();
         for entry in self.scope.types.values() {
             let Bound::Item(e) = entry.bound else {
@@ -1003,10 +1014,14 @@ impl<'a> Walker<'a> {
                 .all
                 .get(&e.module)
                 .and_then(|m| m.variants.get(&e.name));
-            if let Some(v) = variants.and_then(|vs| vs.iter().find(|v| v.name == name.name)) {
+            if let Some(v) = variants.and_then(|vs| vs.iter().find(|v| v.name == name)) {
                 found.push((v, entry.origin));
             }
         }
+        found
+    }
+
+    fn pick_variant(&mut self, name: &Ident, found: Vec<(&'a Item, Origin)>) -> Option<&'a Item> {
         match found.as_slice() {
             [(v, origin)] => {
                 let (v, origin) = (*v, *origin);

@@ -641,3 +641,10 @@ fn the_standard_library_checks_cleanly() {
         assert!(codes.is_empty(), "{}: {codes:?}", report.path);
     }
 }
+
+#[test]
+fn a_variant_named_like_a_type_matches_unqualified() {
+    ok(
+        "use std.data.Data\n\nfn kind(d: Data) -> Int\ndo\n    match d\n    case Null then\n        0\n    case Bool(_) then\n        1\n    case Int(n) then\n        n\n    case Float(_) then\n        2\n    case Text(_) then\n        3\n    case Bytes(_) then\n        4\n    case List(_) then\n        5\n    case Table(_) then\n        6\n    end match\nend kind\n",
+    );
+}
