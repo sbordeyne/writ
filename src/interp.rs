@@ -495,7 +495,10 @@ impl<'e, 'a> Interp<'e, 'a> {
                 f.locals.insert(format!("local:{}", name.span.lo), v);
             }
             StmtKind::Assign { target, value } => {
-                let v = self.expr(f, value)?;
+                let v = match self.update_of(f, target, value)? {
+                    Some(v) => v,
+                    None => self.expr(f, value)?,
+                };
                 self.assign(f, target, v)?;
             }
             StmtKind::Return(v) => {
@@ -1088,6 +1091,119 @@ impl<'e, 'a> Interp<'e, 'a> {
         }
     }
 
+    /// `x = x.m(args)` (or `x.f = x.f.m(args)`) on a value method: the
+    /// arguments first, then the receiver taken from its place, so a list,
+    /// map or set nothing else holds is updated in place, as compiled code
+    /// does. `None` when `value` is not such a call.
+    fn update_of(
+        &mut self,
+        f: &mut Frame<'a>,
+        target: &'a Expr,
+        value: &'a Expr,
+    ) -> R<'a, Option<Value<'a>>> {
+        let m = f.module;
+        let ExprKind::Call { callee, args } = &value.kind else {
+            return Ok(None);
+        };
+        let ExprKind::Field { base, name } = &callee.kind else {
+            return Ok(None);
+        };
+        if self.def_at(m, name.span).is_some()
+            || self.type_owner(m, base).is_some()
+            || !self.same_place(m, target, base)
+        {
+            return Ok(None);
+        }
+        let values = self.eval_args(f, args)?;
+        let recv = self.take_place(f, base)?;
+        let Some(callable) = self.method_for(&recv, &name.name) else {
+            self.put_place(f, base, recv)?;
+            return Ok(None);
+        };
+        let (ret, new_self, var_out) = self.invoke(&callable, Some(recv), values, value.span, m)?;
+        if let Some(new_self) = new_self {
+            self.assign(f, base, new_self)?;
+        }
+        self.write_back(f, args, callable.sig, var_out)?;
+        Ok(Some(ret))
+    }
+
+    /// Whether two expressions name the same place: a variable, `self`, or
+    /// the same field of the same place.
+    fn same_place(&self, m: usize, a: &Expr, b: &Expr) -> bool {
+        match (&a.kind, &b.kind) {
+            (ExprKind::Name(_) | ExprKind::SelfRef, ExprKind::Name(_) | ExprKind::SelfRef) => {
+                let (x, y) = (self.def_at(m, a.span), self.def_at(m, b.span));
+                x.is_some() && x == y
+            }
+            (ExprKind::Field { base: p, name: n }, ExprKind::Field { base: q, name: o }) => {
+                n.name == o.name && self.same_place(m, p, q)
+            }
+            _ => false,
+        }
+    }
+
+    /// The value at a place, leaving `Unit` there until it is put back.
+    fn take_place(&mut self, f: &mut Frame<'a>, place: &'a Expr) -> R<'a, Value<'a>> {
+        let m = f.module;
+        match &place.kind {
+            ExprKind::Name(_) | ExprKind::SelfRef => {
+                let Some(id) = self.def_at(m, place.span) else {
+                    return fail("cannot assign here", m, place.span);
+                };
+                Ok(f.locals.insert(id.0, unit()).unwrap_or_else(unit))
+            }
+            ExprKind::Field { base, name } => {
+                let record = self.take_place(f, base)?;
+                let Value::Data {
+                    ctor,
+                    owner,
+                    mut fields,
+                } = record
+                else {
+                    self.put_place(f, base, record)?;
+                    return fail("cannot assign here", m, place.span);
+                };
+                let slot = Rc::make_mut(&mut fields)
+                    .iter_mut()
+                    .find(|(n, _)| *n == name.name)
+                    .map(|(_, v)| std::mem::replace(v, unit()));
+                self.put_place(
+                    f,
+                    base,
+                    Value::Data {
+                        ctor,
+                        owner,
+                        fields,
+                    },
+                )?;
+                slot.map_or_else(|| fail("cannot assign here", m, place.span), Ok)
+            }
+            _ => fail("cannot assign here", m, place.span),
+        }
+    }
+
+    /// Puts a value back at a place, without the checks of an assignment.
+    fn put_place(&mut self, f: &mut Frame<'a>, place: &'a Expr, v: Value<'a>) -> R<'a, ()> {
+        let m = f.module;
+        match &place.kind {
+            ExprKind::Name(_) | ExprKind::SelfRef => {
+                let Some(id) = self.def_at(m, place.span) else {
+                    return fail("cannot assign here", m, place.span);
+                };
+                f.locals.insert(id.0, v);
+                Ok(())
+            }
+            ExprKind::Field { base, name } => {
+                let record = self.take_place(f, base)?;
+                let updated = self.set_field(m, &record, &name.name, v, place.span)?;
+                drop(record);
+                self.put_place(f, base, updated)
+            }
+            _ => fail("cannot assign here", m, place.span),
+        }
+    }
+
     fn set_field(
         &self,
         m: usize,
@@ -1561,6 +1677,22 @@ impl<'e, 'a> Interp<'e, 'a> {
             let recv = self.expr(f, base)?;
             if let Some(callable) = self.method_for(&recv, &name.name) {
                 let values = self.eval_args(f, args)?;
+                let var_self = callable
+                    .sig
+                    .params
+                    .iter()
+                    .any(|p| matches!(p, Param::VarSelf(_)));
+                // The method gets the place's value to itself until it is written back.
+                let recv = if var_self
+                    && matches!(
+                        base.kind,
+                        ExprKind::Name(_) | ExprKind::SelfRef | ExprKind::Field { .. }
+                    ) {
+                    drop(recv);
+                    self.take_place(f, base)?
+                } else {
+                    recv
+                };
                 let (ret, new_self, var_out) =
                     self.invoke(&callable, Some(recv), values, e.span, m)?;
                 if let Some(new_self) = new_self {
@@ -1895,7 +2027,7 @@ impl<'e, 'a> Interp<'e, 'a> {
     fn invoke(
         &mut self,
         c: &Callable<'a>,
-        recv: Option<Value<'a>>,
+        mut recv: Option<Value<'a>>,
         args: Vec<(Option<&str>, Value<'a>)>,
         call_span: Span,
         caller: usize,
@@ -1917,8 +2049,8 @@ impl<'e, 'a> Interp<'e, 'a> {
         for p in &c.sig.params {
             if let Param::SelfParam(span) | Param::VarSelf(span) = p {
                 let id = format!("local:{}", span.lo);
-                if let Some(r) = &recv {
-                    frame.locals.insert(id.clone(), r.clone());
+                if let Some(r) = recv.take() {
+                    frame.locals.insert(id.clone(), r);
                 }
                 if matches!(p, Param::VarSelf(_)) {
                     self_id = Some(id);
@@ -1970,7 +2102,7 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Ok(v) | Err(Flow::Return(v)) => Ok(v),
                 Err(other) => Err(other),
             },
-            None => self.builtin(&c.owner, &c.sig.name.name, &frame, c, call_span, caller),
+            None => self.builtin(&c.owner, &c.sig.name.name, &mut frame, c, call_span, caller),
         };
         self.substs.pop();
         self.measures.pop();
@@ -2074,13 +2206,38 @@ impl<'e, 'a> Interp<'e, 'a> {
                     f.module = saved;
                     return r;
                 }
-                for (arg, x) in self.argument_values(args, v) {
-                    self.refinement_of(f, arg, &x, what)?;
+                if args.iter().any(|a| self.refines(f.module, a, 0)) {
+                    for (arg, x) in self.argument_values(args, v) {
+                        self.refinement_of(f, arg, &x, what)?;
+                    }
                 }
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// Whether a type has a refinement anywhere, aliases included: only then
+    /// must its contents be walked (a `List<Int>` needs no look at its items).
+    fn refines(&self, module: usize, t: &Type, depth: usize) -> bool {
+        match &t.kind {
+            TypeKind::Refined { .. } => true,
+            _ if depth > 32 => true,
+            TypeKind::Named { path, args } => {
+                let def = path
+                    .iter()
+                    .rev()
+                    .find_map(|i| self.env.def_at(module, i.span));
+                if let Some(Item::Alias { module: m, decl }) =
+                    def.and_then(|d| self.env.items.get(d))
+                    && self.refines(*m, &decl.ty, depth + 1)
+                {
+                    return true;
+                }
+                args.iter().any(|a| self.refines(module, a, depth + 1))
+            }
+            _ => false,
+        }
     }
 
     /// The parts of `v` typed by the type arguments `args`: the items of a
@@ -2262,11 +2419,29 @@ impl<'e, 'a> Interp<'e, 'a> {
         &mut self,
         owner: &str,
         name: &str,
-        f: &Frame<'a>,
+        f: &mut Frame<'a>,
         c: &Callable<'a>,
         span: Span,
         caller: usize,
     ) -> R<'a, Value<'a>> {
+        // Updates take the receiver from the frame, so a unique value changes in place.
+        let consumes = matches!(
+            (owner, name),
+            (ty::LIST, "push" | "set" | "remove_last")
+                | (ty::SET, "insert")
+                | ("std.collections::Map", "insert")
+        );
+        let taken = if consumes {
+            c.sig.params.iter().find_map(|p| match p {
+                Param::SelfParam(s) | Param::VarSelf(s) => {
+                    f.locals.remove(&format!("local:{}", s.lo))
+                }
+                _ => None,
+            })
+        } else {
+            None
+        };
+        let f: &Frame<'a> = f;
         let arg = |i: usize| -> Option<Value<'a>> {
             let p = c.sig.params.iter().filter(|p| !p.is_self()).nth(i)?;
             let Param::Named { name, .. } = p else {
@@ -2274,11 +2449,13 @@ impl<'e, 'a> Interp<'e, 'a> {
             };
             f.locals.get(&format!("local:{}", name.span.lo)).cloned()
         };
-        let recv = c.sig.params.iter().find_map(|p| match p {
-            Param::SelfParam(s) | Param::VarSelf(s) => {
-                f.locals.get(&format!("local:{}", s.lo)).cloned()
-            }
-            _ => None,
+        let recv = taken.or_else(|| {
+            c.sig.params.iter().find_map(|p| match p {
+                Param::SelfParam(s) | Param::VarSelf(s) => {
+                    f.locals.get(&format!("local:{}", s.lo)).cloned()
+                }
+                _ => None,
+            })
         });
         let missing = || {
             fail::<Value>(
@@ -2401,18 +2578,16 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Some(Int(i)) if i >= 0 && (i as usize) < xs.len() => xs[i as usize].clone(),
                 _ => return fail("index out of range", caller, span),
             },
-            (ty::LIST, "set", Some(List(xs))) => match arg(0) {
+            (ty::LIST, "set", Some(List(mut xs))) => match arg(0) {
                 Some(Int(i)) if i >= 0 && (i as usize) < xs.len() => {
-                    let mut ys = (*xs).clone();
-                    ys[i as usize] = arg(1).unwrap_or_else(unit);
-                    List(Rc::new(ys))
+                    Rc::make_mut(&mut xs)[i as usize] = arg(1).unwrap_or_else(unit);
+                    List(xs)
                 }
                 _ => return fail("index out of range", caller, span),
             },
-            (ty::LIST, "remove_last", Some(List(xs))) => {
-                let mut ys = (*xs).clone();
-                ys.pop();
-                List(Rc::new(ys))
+            (ty::LIST, "remove_last", Some(List(mut xs))) => {
+                Rc::make_mut(&mut xs).pop();
+                List(xs)
             }
             (ty::LIST, "last", Some(List(xs))) => match xs.last() {
                 Some(x) => wrap(opt, "Some", Some(x.clone())),
@@ -2422,10 +2597,9 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Some(x) => wrap(opt, "Some", Some(x.clone())),
                 None => wrap(opt, "None", None),
             },
-            (ty::LIST, "push", Some(List(xs))) => {
-                let mut ys = (*xs).clone();
-                ys.push(arg(0).unwrap_or_else(unit));
-                List(Rc::new(ys))
+            (ty::LIST, "push", Some(List(mut xs))) => {
+                Rc::make_mut(&mut xs).push(arg(0).unwrap_or_else(unit));
+                List(xs)
             }
             (ty::LIST, "map", Some(List(xs))) => {
                 let g = arg(0).unwrap_or_else(unit);
@@ -2528,13 +2702,11 @@ impl<'e, 'a> Interp<'e, 'a> {
             }
             (ty::SET, "insert", Some(Set(items))) => {
                 let x = arg(0).unwrap_or_else(unit);
-                if items.contains(&x) {
-                    Set(items)
-                } else {
-                    let mut out = (*items).clone();
-                    out.push(x);
-                    Set(Rc::new(out))
+                let mut items = items;
+                if !items.contains(&x) {
+                    Rc::make_mut(&mut items).push(x);
                 }
+                Set(items)
             }
             (ty::SET, "remove", Some(Set(items))) => {
                 let x = arg(0).unwrap_or_else(unit);
@@ -2615,11 +2787,12 @@ impl<'e, 'a> Interp<'e, 'a> {
                     None => wrap(opt, "None", None),
                 }
             }
-            ("std.collections::Map", "insert", Some(Map(entries))) => {
+            ("std.collections::Map", "insert", Some(Map(mut entries))) => {
                 let (key, value) = (arg(0).unwrap_or_else(unit), arg(1).unwrap_or_else(unit));
-                let mut out: Vec<_> = entries.iter().filter(|(k, _)| *k != key).cloned().collect();
+                let out = Rc::make_mut(&mut entries);
+                out.retain(|(k, _)| *k != key);
                 out.push((key, value));
-                Map(Rc::new(out))
+                Map(entries)
             }
             _ => return missing(),
         };

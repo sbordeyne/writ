@@ -360,15 +360,20 @@ fn analyze(files: Vec<SourceFile>, jobs: Jobs) -> (Vec<FileReport>, Done) {
         })
         .collect();
     let outputs = resolve(&inputs);
+    // A plain check needs std's signatures only; running code needs its bodies typed.
+    let std_bodies =
+        user_count == 0 || tests.is_some() || verify || build.is_some() || run.is_some();
     let type_inputs: Vec<TypeInput> = inputs
         .iter()
         .zip(&outputs)
-        .map(|(m, out)| TypeInput {
+        .enumerate()
+        .map(|(i, (m, out))| TypeInput {
             name: m.name,
             ast: m.ast,
             src: m.src,
             resolution: out.resolution.as_ref(),
-            check: !crate::diagnostic::fails(&out.diagnostics, false),
+            check: !crate::diagnostic::fails(&out.diagnostics, false)
+                && (i < user_count || std_bodies),
         })
         .collect();
     let mut typed = typecheck(&type_inputs);
