@@ -77,7 +77,7 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
     if !have_cc() {
         return;
     }
-    for fixture in [
+    let fixtures = [
         "tests/fixtures/compiled.writ",
         "tests/fixtures/compiled_heap.writ",
         "tests/fixtures/compiled_int.writ",
@@ -101,16 +101,35 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
         "tests/fixtures/compiled_time.writ",
         "tests/fixtures/compiled_random.writ",
         "tests/fixtures/compiled_text.writ",
-    ] {
-        let src = std::fs::read_to_string(fixture).expect("the fixture");
-        let interpreted = outcomes(&src, None);
-        for backend in backends() {
-            let compiled = outcomes(&src, Some(backend));
-            let skipped = compiled.iter().any(|(_, o)| o.starts_with("skipped"));
-            assert!(!skipped, "{compiled:#?}");
-            assert!(compiled.iter().filter(|(_, o)| o == "passed").count() >= 2);
-            assert_eq!(interpreted, compiled, "{fixture} with {backend:?}");
+    ];
+    // Fixtures are independent: check them on a few threads at a time.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(fixture) = fixtures.get(i) else {
+                        break;
+                    };
+                    check_fixture(fixture);
+                }
+            });
         }
+    });
+}
+
+/// Runs one fixture interpreted and compiled by each backend: same outcomes.
+fn check_fixture(fixture: &str) {
+    let src = std::fs::read_to_string(fixture).expect("the fixture");
+    let interpreted = outcomes(&src, None);
+    for backend in backends() {
+        let compiled = outcomes(&src, Some(backend));
+        let skipped = compiled.iter().any(|(_, o)| o.starts_with("skipped"));
+        assert!(!skipped, "{compiled:#?}");
+        assert!(compiled.iter().filter(|(_, o)| o == "passed").count() >= 2);
+        assert_eq!(interpreted, compiled, "{fixture} with {backend:?}");
     }
 }
 

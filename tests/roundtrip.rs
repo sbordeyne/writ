@@ -270,11 +270,15 @@ fn parser_terminates_on_every_prefix() {
 fn parser_terminates_when_any_token_is_deleted() {
     for path in EXAMPLES {
         let src = std::fs::read_to_string(path).unwrap();
-        for token in lex(&src).tokens {
-            let mutated = format!("{}{}", &src[..token.span.lo], &src[token.span.hi..]);
-            let _ = parse(&mutated);
-            let _ = writ::check_source("main", &mutated);
-        }
+        let mutants: Vec<String> = lex(&src)
+            .tokens
+            .iter()
+            .map(|t| format!("{}{}", &src[..t.span.lo], &src[t.span.hi..]))
+            .collect();
+        in_parallel(&mutants, |mutated| {
+            let _ = parse(mutated);
+            let _ = writ::check_source("main", mutated);
+        });
     }
 }
 
@@ -362,6 +366,7 @@ fn parser_survives_random_mutations() {
     for path in EXAMPLES {
         let src = std::fs::read_to_string(path).unwrap();
         let boundaries: Vec<usize> = src.char_indices().map(|(i, _)| i).collect();
+        let mut mutants = Vec::new();
         for _ in 0..1500 {
             let mut mutated = src.clone();
             for _ in 0..(1 + next() % 4) {
@@ -381,14 +386,29 @@ fn parser_survives_random_mutations() {
                     mutated.insert_str(at, fragment);
                 }
             }
-            let parsed = parse(&mutated);
-            let checked = writ::check_source("main", &mutated);
+            mutants.push(mutated);
+        }
+        in_parallel(&mutants, |mutated| {
+            let parsed = parse(mutated);
+            let checked = writ::check_source("main", mutated);
             // Any diagnostics must point inside the file.
             for d in parsed.diagnostics.iter().chain(&checked.diagnostics) {
                 assert!(d.span.lo <= d.span.hi && d.span.hi <= mutated.len());
             }
-        }
+        });
     }
+}
+
+/// Runs `check` on every input, spread over a few threads.
+fn in_parallel(inputs: &[String], check: impl Fn(&str) + Sync) {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let chunk = inputs.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        for part in inputs.chunks(chunk) {
+            let check = &check;
+            scope.spawn(move || part.iter().for_each(|s| check(s)));
+        }
+    });
 }
 
 #[test]
