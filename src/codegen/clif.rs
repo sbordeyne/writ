@@ -138,6 +138,12 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_net_request", &['p', 'p', 'i', 'p'], &['p']),
     ("writ_net_stub", &['p', 'p'], &[]),
     (
+        "writ_process_spawn",
+        &['p', 'p', 'p', 'p', 'p', 'i', 'p'],
+        &['p'],
+    ),
+    ("writ_process_stub", &['p', 'p'], &[]),
+    (
         "writ_listen_accept",
         &['i', 'p', 'p', 'p', 'p', 'p'],
         &['p'],
@@ -1547,6 +1553,17 @@ impl Gen<'_, '_, '_> {
                         self.call1("writ_db_scan", &[values[0], map_desc, ok, list_desc])?
                     }
                 }
+            }
+            RtOp::ProcessSpawn(raw) => {
+                let desc_id = self.backend.desc(raw, 0)?;
+                let desc = self.data_addr(desc_id);
+                let mut all = rest.clone();
+                all.push(desc);
+                self.call1("writ_process_spawn", &all)?
+            }
+            RtOp::ProcessStub => {
+                self.call("writ_process_stub", &rest);
+                unit(self)
             }
             RtOp::ListenAccept(res) => {
                 let (opt, incoming) = listen_types(&self.backend.program.types, res)?;

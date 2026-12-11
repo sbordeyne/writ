@@ -1,0 +1,110 @@
+use std.collections.Map
+use std.time.Time
+
+pub extern type Process
+    intent "Capability to run other programs. Tests answer from process.stub; unstubbed programs are not found."
+
+impl Capability for Process
+end impl
+
+pub record Process.Command
+    intent "A program to run, as a whole value: its arguments, extra environment variables, working directory, standard input and time limit."
+    program: String
+    args: List<String>
+    env: Map<String, String>
+    dir: Option<String>
+    stdin: Bytes
+    timeout: Time.Duration
+end Command
+
+pub record Process.Output
+    intent "How a program ended: its exit status (128 + n when killed by signal n) and everything it wrote."
+    status: Int
+    stdout: Bytes
+    stderr: Bytes
+end Output
+
+pub enum Process.Error
+    intent "Why a program could not run to its end."
+    NotFound { program: String }
+    TimedOut { program: String }
+    Failed { message: String }
+end Error
+
+record Raw
+    intent "What the runtime reports: kind 0 ran, 1 not found, 2 timed out, 3 failed with message."
+    kind: Int
+    status: Int
+    stdout: Bytes
+    stderr: Bytes
+    message: String
+end Raw
+
+impl Process.Command
+    pub fn of(program: String, args: List<String>) -> Process.Command
+        intent "A command with no extra environment, the current directory, empty standard input and a 60 second limit."
+    do
+        Process.Command { program, args, env: Map.empty(), dir: None, stdin: Bytes.empty(), timeout: Time.seconds(60) }
+    end of
+end impl
+
+impl Process.Output
+    pub fn ok(self) -> Bool
+        intent "True when the program exited with status 0."
+    do
+        self.status == 0
+    end ok
+
+    pub fn text(self) -> String
+        intent "Standard output as text; empty if it is not UTF-8."
+    do
+        match self.stdout.to_text()
+        case Ok(t) then
+            t
+        case Err(_) then
+            ""
+        end match
+    end text
+end impl
+
+impl Process
+    pub fn run(self, command: Process.Command) -> Result<Process.Output, Process.Error>
+        intent "Runs the program (found on PATH unless the name has a /) and waits for it, killing it past its time limit."
+    do
+        var env: List<String> = List.empty()
+        for k in command.env.keys() do
+            env = env.push(k + "=" + command.env.get(k).unwrap())
+        end for
+        let dir = match command.dir
+        case Some(d) then
+            d
+        case None then
+            ""
+        end match
+        let ms = (command.timeout.nanos / 1_000_000).max(1)
+        let raw = self.spawn(program: command.program, args: command.args, env: env, dir: dir, stdin: command.stdin, timeout_ms: ms)
+        if raw.kind == 0 then
+            Ok(Process.Output { status: raw.status, stdout: raw.stdout, stderr: raw.stderr })
+        else if raw.kind == 1 then
+            Err(Process.Error.NotFound { program: command.program })
+        else if raw.kind == 2 then
+            Err(Process.Error.TimedOut { program: command.program })
+        else
+            Err(Process.Error.Failed { message: raw.message })
+        end if
+    end run
+
+    pub extern fn stub(self, program: String, output: Process.Output)
+        intent "Tests only: running program answers output, whatever its arguments."
+
+    extern fn spawn(
+        self,
+        program: String,
+        args: List<String>,
+        env: List<String>,
+        dir: String,
+        stdin: Bytes,
+        timeout_ms: Int where >= 1
+    ) -> Raw
+        intent "Runs a program and reports how it went."
+end impl

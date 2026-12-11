@@ -1,0 +1,32 @@
+use std.process.Process
+
+fn version(process: Process) -> String
+    intent "The git version, or why not."
+do
+    match process.run(Process.Command.of(program: "git", args: ["--version"]))
+    case Ok(out) then
+        if out.ok() then
+            out.text().trim()
+        else
+            f"failed with {out.status}"
+        end if
+    case Err(e) then
+        f"{e}"
+    end match
+end version
+
+test "stubbed programs"(process: Process) do
+    process.stub(
+        program: "git",
+        output: Process.Output { status: 0, stdout: "git version 2.47.0\n".to_bytes(), stderr: Bytes.empty() }
+    )
+    assert version(process) == "git version 2.47.0"
+    process.stub(program: "git", output: Process.Output { status: 128, stdout: Bytes.empty(), stderr: "fatal".to_bytes() })
+    assert version(process) == "failed with 128"
+end test
+
+test "unknown programs"(process: Process) do
+    assert version(process) == "NotFound { program: git }"
+    let cmd = Process.Command.of(program: "make", args: ["all"])
+    assert cmd.timeout.whole_seconds() == 60 and cmd.dir == None
+end test

@@ -20,6 +20,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <signal.h>
 #include <unistd.h>
 
 enum { KIND_DATA = 0, KIND_LIST = 1, KIND_STRING = 2, KIND_BIG = 3, KIND_FN = 4, KIND_MAP = 5, KIND_SET = 6, KIND_BYTES = 7 };
@@ -2583,6 +2585,166 @@ obj *writ_net_request(const obj *url_obj, const obj *body, int64_t timeout, cons
 }
 #endif
 
+/* ------------------------------------------------------------ processes */
+
+/* `std.process`: programs run with fork and exec, or under tests the
+ * outputs stubbed per program name. The result is a `Raw` record: kind
+ * (0 ran, 1 not found, 2 timed out, 3 failed), status, stdout, stderr,
+ * message. */
+#ifdef WRIT_TESTS
+static obj **process_names, **process_outputs;
+static size_t process_stubs;
+#endif
+
+void writ_process_stub(obj *program, obj *output) {
+#ifdef WRIT_TESTS
+    for (size_t i = 0; i < process_stubs; i++) {
+        if (writ_str_cmp(process_names[i], program)) continue;
+        writ_retain(output);
+        writ_release(process_outputs[i]);
+        process_outputs[i] = output;
+        return;
+    }
+    grow(&process_names, process_stubs, sizeof(obj *));
+    grow(&process_outputs, process_stubs, sizeof(obj *));
+    writ_retain(program);
+    writ_retain(output);
+    process_names[process_stubs] = program;
+    process_outputs[process_stubs++] = output;
+#else
+    (void)program, (void)output;
+#endif
+}
+
+static obj *process_raw(const writ_desc *raw, int64_t kind, int64_t status, obj *out, obj *err, obj *message) {
+    obj *r = writ_alloc(raw, 5);
+    r->slots[0] = kind << 1;
+    r->slots[1] = status << 1;
+    r->slots[2] = (int64_t)out;
+    r->slots[3] = (int64_t)err;
+    r->slots[4] = (int64_t)message;
+    return r;
+}
+
+#ifndef WRIT_TESTS
+static char *c_string(const obj *s) {
+    char *c = malloc((size_t)blen(s) + 1);
+    if (!c) out_of_memory();
+    memcpy(c, bytes(s), (size_t)blen(s));
+    c[blen(s)] = 0;
+    return c;
+}
+
+static obj *process_failed(const writ_desc *raw, int code) {
+    const char *why = strerror(code);
+    return process_raw(raw, 3, 0, new_bytes("", 0), new_bytes("", 0), new_string(why, strlen(why)));
+}
+#endif
+
+obj *writ_process_spawn(const obj *program, const obj *args, const obj *env, const obj *dir,
+                        const obj *in, int64_t timeout_word, const writ_desc *raw) {
+#ifdef WRIT_TESTS
+    (void)args, (void)env, (void)dir, (void)in, (void)timeout_word;
+    for (size_t i = 0; i < process_stubs; i++) {
+        if (writ_str_cmp(process_names[i], program)) continue;
+        obj *o = process_outputs[i];
+        writ_retain((obj *)o->slots[1]);
+        writ_retain((obj *)o->slots[2]);
+        return process_raw(raw, 0, o->slots[0] >> 1, (obj *)o->slots[1], (obj *)o->slots[2], new_string("", 0));
+    }
+    return process_raw(raw, 1, 0, new_bytes("", 0), new_bytes("", 0), new_string("", 0));
+#else
+    int64_t n = args->slots[0];
+    char **argv = calloc((size_t)n + 2, sizeof(char *));
+    if (!argv) out_of_memory();
+    argv[0] = c_string(program);
+    for (int64_t i = 0; i < n; i++) argv[i + 1] = c_string((const obj *)args->slots[2 + i]);
+    int to_child[2], from_out[2], from_err[2], failed[2];
+    if (pipe(to_child) || pipe(from_out) || pipe(from_err) || pipe(failed)) {
+        int code = errno;
+        for (int64_t i = 0; i <= n; i++) free(argv[i]);
+        free(argv);
+        return process_failed(raw, code);
+    }
+    fcntl(failed[1], F_SETFD, FD_CLOEXEC);
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(to_child[0], 0);
+        dup2(from_out[1], 1);
+        dup2(from_err[1], 2);
+        close(to_child[1]), close(from_out[0]), close(from_err[0]), close(failed[0]);
+        for (int64_t i = 0; i < env->slots[0]; i++) putenv(c_string((const obj *)env->slots[2 + i]));
+        if (blen(dir) > 0 && chdir(c_string(dir)) != 0) {
+            int code = errno;
+            (void)!write(failed[1], &code, sizeof code);
+            _exit(127);
+        }
+        execvp(argv[0], argv);
+        int code = errno;
+        (void)!write(failed[1], &code, sizeof code);
+        _exit(127);
+    }
+    int fork_error = errno;
+    close(to_child[0]), close(from_out[1]), close(from_err[1]), close(failed[1]);
+    for (int64_t i = 0; i <= n; i++) free(argv[i]);
+    free(argv);
+    if (pid < 0) {
+        close(to_child[1]), close(from_out[0]), close(from_err[0]), close(failed[0]);
+        return process_failed(raw, fork_error);
+    }
+    int code = 0;
+    ssize_t got = read(failed[0], &code, sizeof code);
+    close(failed[0]);
+    if (got == (ssize_t)sizeof code) {
+        close(to_child[1]), close(from_out[0]), close(from_err[0]);
+        waitpid(pid, NULL, 0);
+        if (code == ENOENT) return process_raw(raw, 1, 0, new_bytes("", 0), new_bytes("", 0), new_string("", 0));
+        return process_failed(raw, code);
+    }
+    fcntl(to_child[1], F_SETFL, O_NONBLOCK);
+    buf out = {0}, err = {0};
+    size_t written = 0, total = (size_t)blen(in);
+    if (total == 0) close(to_child[1]), to_child[1] = -1;
+    int64_t deadline = now_ms() + (timeout_word >> 1);
+    int open_out = 1, open_err = 1, timed_out = 0;
+    char chunk[65536];
+    while (open_out || open_err) {
+        struct pollfd fds[3] = {{open_out ? from_out[0] : -1, POLLIN, 0},
+                                {open_err ? from_err[0] : -1, POLLIN, 0},
+                                {to_child[1], POLLOUT, 0}};
+        int64_t left = deadline - now_ms();
+        if (left <= 0) {
+            timed_out = 1;
+            break;
+        }
+        if (poll(fds, 3, (int)(left > 1000 ? 1000 : left)) < 0 && errno != EINTR) break;
+        if (fds[2].fd >= 0 && (fds[2].revents & (POLLOUT | POLLERR | POLLHUP))) {
+            ssize_t k = write(to_child[1], bytes(in) + written, total - written);
+            if (k > 0) written += (size_t)k;
+            if (k < 0 || written == total) close(to_child[1]), to_child[1] = -1;
+        }
+        for (int s = 0; s < 2; s++) {
+            if (fds[s].fd < 0 || !(fds[s].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            ssize_t k = read(fds[s].fd, chunk, sizeof chunk);
+            if (k > 0) put(s == 0 ? &out : &err, chunk, (size_t)k);
+            else if (s == 0) open_out = 0;
+            else open_err = 0;
+        }
+    }
+    if (to_child[1] >= 0) close(to_child[1]);
+    close(from_out[0]), close(from_err[0]);
+    int status = 0;
+    if (timed_out) kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+    obj *o = new_bytes(out.data ? out.data : "", out.len), *e = new_bytes(err.data ? err.data : "", err.len);
+    free(out.data), free(err.data);
+    if (timed_out) return process_raw(raw, 2, 0, o, e, new_string("", 0));
+    int64_t exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    return process_raw(raw, 0, exit_code, o, e, new_string("", 0));
+#endif
+}
+
 /* ------------------------------------------------------------ listening */
 
 /* `Net.Listen`: under tests, injected requests and recorded replies;
@@ -2758,6 +2920,7 @@ static void free_fakes(void) {
     }
     writ_release(fake_args);
     for (size_t i = 0; i < fake_log_len; i++) writ_release(fake_log[i]);
+    for (size_t i = 0; i < process_stubs; i++) writ_release(process_names[i]), writ_release(process_outputs[i]);
     for (size_t i = listen_taken; i < listen_queued; i++) writ_release(listen_queue[i]);
     for (size_t i = 0; i < listen_replied; i++) writ_release(listen_replies[i]);
     for (size_t i = 0; i < net_stubs_len; i++) writ_release(net_stubs[i]);

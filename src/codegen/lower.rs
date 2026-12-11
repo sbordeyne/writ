@@ -47,6 +47,7 @@ const RANDOM: &str = "std.random::Random";
 const FS: &str = "std.fs::Fs";
 const NET: &str = "std.net::Net";
 const LISTEN: &str = "std.net::Net::Listen";
+const PROCESS: &str = "std.process::Process";
 const DB_READ: &str = "std.db::Db::Read";
 const DB_WRITE: &str = "std.db::Db::Write";
 const DB_TABLE: &str = "std.db::Db::Table";
@@ -505,6 +506,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         if self.env.implements(def, &capability) {
             if ![
                 CONSOLE, ENV, CLOCK, RANDOM, FS, FS_READ, NET, DB_READ, DB_WRITE, LOG, LISTEN,
+                PROCESS,
             ]
             .contains(&def.0.as_str())
             {
@@ -3620,6 +3622,8 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 args,
             ),
             (NET, "stub") => rt(RtOp::NetStub, args),
+            (PROCESS, "spawn") => rt(RtOp::ProcessSpawn(obj(ret)), args),
+            (PROCESS, "stub") => rt(RtOp::ProcessStub, args),
             (LISTEN, "accept") => rt(RtOp::ListenAccept(obj(ret)), args),
             (LISTEN, "reply") => rt(RtOp::ListenReply, args),
             (LISTEN, "inject") => rt(RtOp::ListenInject, args),

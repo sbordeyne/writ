@@ -16,6 +16,7 @@ use std::rc::Rc;
 
 const NET: &str = "std.net::Net";
 const LISTEN: &str = "std.net::Net::Listen";
+const PROCESS: &str = "std.process::Process";
 const CLOCK: &str = "std.time::Clock";
 const RANDOM: &str = "std.random::Random";
 const BITS: &str = "std.bits::Bits";
@@ -254,6 +255,8 @@ pub(crate) struct Interp<'e, 'a> {
     stubs: Vec<(String, Value<'a>)>,
     /// The listening side: real sockets under `writ run`, injected requests in tests.
     listen: Listening,
+    /// The fake programs: the output stubbed for each name.
+    programs: Vec<(String, Value<'a>)>,
     /// Whether capabilities are fakes (`writ test`) or act on the machine (`writ run`).
     host: Host,
     console: FakeConsole,
@@ -300,6 +303,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             tables: HashMap::new(),
             stubs: Vec::new(),
             listen: Listening::default(),
+            programs: Vec::new(),
             host: Host::Fake,
             console: FakeConsole::default(),
             log: Vec::new(),
@@ -333,6 +337,7 @@ impl<'e, 'a> Interp<'e, 'a> {
         self.tables.clear();
         self.stubs.clear();
         self.listen = Listening::default();
+        self.programs.clear();
         self.console = FakeConsole::default();
         self.log.clear();
         self.vars.clear();
@@ -2875,6 +2880,84 @@ impl<'e, 'a> Interp<'e, 'a> {
             (FS | FS_READ, _, Some(Cap(kind, scope))) => {
                 return self.fs(name, (&kind, &scope), &arg, caller, span);
             }
+            (PROCESS, "stub", Some(Cap(..))) => {
+                if let (Some(Str(program)), Some(output)) = (arg(0), arg(1)) {
+                    self.programs.retain(|(p, _)| **p != *program);
+                    self.programs.push((program.to_string(), output));
+                }
+                unit()
+            }
+            (PROCESS, "spawn", Some(Cap(..))) => {
+                let program = match arg(0) {
+                    Some(Str(p)) => p.to_string(),
+                    _ => String::new(),
+                };
+                let strings = |v: Option<Value<'a>>| -> Vec<String> {
+                    match v {
+                        Some(List(items)) => items.iter().map(|i| i.to_string()).collect(),
+                        _ => Vec::new(),
+                    }
+                };
+                let raw =
+                    |kind: i128, status: i128, out: &[u8], err: &[u8], message: &str| Value::Data {
+                        ctor: Rc::from("std.process::Raw"),
+                        owner: Rc::from("std.process::Raw"),
+                        fields: Rc::new(vec![
+                            ("kind".to_string(), Int(kind)),
+                            ("status".to_string(), Int(status)),
+                            ("stdout".to_string(), Value::Bytes(Rc::from(out))),
+                            ("stderr".to_string(), Value::Bytes(Rc::from(err))),
+                            ("message".to_string(), text(message)),
+                        ]),
+                    };
+                if self.host == Host::Real {
+                    let stdin = match arg(4) {
+                        Some(Value::Bytes(b)) => b.to_vec(),
+                        _ => Vec::new(),
+                    };
+                    let dir = match arg(3) {
+                        Some(Str(d)) => d.to_string(),
+                        _ => String::new(),
+                    };
+                    let ms = match arg(5) {
+                        Some(Int(n)) => n.max(1) as u64,
+                        _ => 60_000,
+                    };
+                    let (kind, status, out, err, message) = run_program(
+                        &program,
+                        &strings(arg(1)),
+                        &strings(arg(2)),
+                        &dir,
+                        &stdin,
+                        ms,
+                    );
+                    raw(kind, status, &out, &err, &message)
+                } else {
+                    match self.programs.iter().find(|(p, _)| *p == program) {
+                        Some((_, Value::Data { fields, .. })) => {
+                            let field = |n: &str| {
+                                fields.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone())
+                            };
+                            let bytes = |v: Option<Value<'a>>| match v {
+                                Some(Value::Bytes(b)) => b.to_vec(),
+                                _ => Vec::new(),
+                            };
+                            let status = match field("status") {
+                                Some(Int(n)) => n,
+                                _ => 0,
+                            };
+                            raw(
+                                0,
+                                status,
+                                &bytes(field("stdout")),
+                                &bytes(field("stderr")),
+                                "",
+                            )
+                        }
+                        _ => raw(1, 0, &[], &[], ""),
+                    }
+                }
+            }
             (LISTEN, _, Some(Cap(..))) => {
                 let real = self.host == Host::Real;
                 return Ok(self.listen.call(name, &arg, real));
@@ -4333,4 +4416,86 @@ fn content_length(head: &[u8]) -> usize {
                 .then(|| value.trim().parse().ok())?
         })
         .unwrap_or(0)
+}
+
+/// Runs a program for `Process.run` under `writ run`: kind 0 when it ran
+/// (with its status and output), 1 when it was not found, 2 when it took
+/// longer than `ms` and was killed, 3 when it could not start.
+fn run_program(
+    program: &str,
+    args: &[String],
+    env: &[String],
+    dir: &str,
+    stdin: &[u8],
+    ms: u64,
+) -> (i128, i128, Vec<u8>, Vec<u8>, String) {
+    use std::io::{Read, Write};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for pair in env {
+        if let Some((k, v)) = pair.split_once('=') {
+            cmd.env(k, v);
+        }
+    }
+    if !dir.is_empty() {
+        cmd.current_dir(dir);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return (1, 0, Vec::new(), Vec::new(), String::new());
+        }
+        Err(e) => return (3, 0, Vec::new(), Vec::new(), e.to_string()),
+    };
+    let mut input = child.stdin.take();
+    let given = stdin.to_vec();
+    let writer = std::thread::spawn(move || {
+        if let Some(i) = input.as_mut() {
+            let _ = i.write_all(&given);
+        }
+    });
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        if let Some(p) = out_pipe.as_mut() {
+            let _ = p.read_to_end(&mut out);
+        }
+        out
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut err = Vec::new();
+        if let Some(p) = err_pipe.as_mut() {
+            let _ = p.read_to_end(&mut err);
+        }
+        err
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(2)),
+            Err(_) => break None,
+        }
+    };
+    let _ = writer.join();
+    let out = reader.join().unwrap_or_default();
+    let err = err_reader.join().unwrap_or_default();
+    match status {
+        Some(s) => {
+            let code = s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0));
+            (0, i128::from(code), out, err, String::new())
+        }
+        None => (2, 0, out, err, String::new()),
+    }
 }

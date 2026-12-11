@@ -1349,6 +1349,15 @@ impl Gen<'_, '_> {
                     }
                 }
             }
+            RtOp::ProcessSpawn(raw) => {
+                let mut all = rest.clone();
+                all.push(self.desc_value(raw, 0));
+                self.call1("writ_process_spawn", &all)?
+            }
+            RtOp::ProcessStub => {
+                self.call("writ_process_stub", &rest)?;
+                unit
+            }
             RtOp::ListenAccept(res) => {
                 let (opt, incoming) = listen_types(&self.m.program.types, res)?;
                 let (ok, err) = (self.desc_value(res, 0), self.desc_value(res, 1));

@@ -305,6 +305,11 @@ pub enum RtOp {
     },
     /// Tests only: `net, url, response`.
     NetStub,
+    /// `process, program, args, env, dir, stdin, timeout_ms`: a
+    /// `std.process::Raw` of type `n`.
+    ProcessSpawn(usize),
+    /// Tests only: `process, program, output`.
+    ProcessStub,
     /// `listen, port`: the next request, a `Result<Option<Net.Incoming>,
     /// String>` of type `res`.
     ListenAccept(usize),
