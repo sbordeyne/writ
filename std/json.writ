@@ -1,4 +1,6 @@
 use std.data.Data
+use std.data.FromData
+use std.data.ToData
 
 pub extern type Json
     intent "JSON text (RFC 8259): read into Data, and Data written as text."
@@ -12,6 +14,7 @@ end Style
 pub enum Json.Error
     intent "Why text is not JSON, and where: line and column count from 1, in Unicode scalars."
     Syntax { line: Int where >= 1, column: Int where >= 1, message: String }
+    Shape(Data.Error)
 end Error
 
 impl Json
@@ -27,6 +30,30 @@ impl Json
         end if
         Ok(value)
     end parse
+
+    pub fn decode<T: FromData>(text: String) -> Result<T, Json.Error>
+        intent "The value of type T that text holds, checked as Data.decode checks it."
+    do
+        let data = Json.parse(text)?
+        match data.decode()
+        case Ok(value) then
+            Ok(value)
+        case Err(e) then
+            Err(Json.Error.Shape(e))
+        end match
+    end decode
+
+    pub fn encode<T: ToData>(value: T) -> String
+        intent "The value as compact JSON."
+    do
+        Json.write(data: value.to_data(), style: Json.Style.Compact)
+    end encode
+
+    pub fn pretty<T: ToData>(value: T) -> String
+        intent "The value as indented JSON."
+    do
+        Json.write(data: value.to_data(), style: Json.Style.Pretty)
+    end pretty
 
     pub fn write(data: Data, style: Json.Style) -> String
         intent "The document as JSON text. A NaN or infinite Float, which JSON cannot hold, is written as null; bytes as base64 text."

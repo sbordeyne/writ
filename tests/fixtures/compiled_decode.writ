@@ -1,0 +1,107 @@
+use std.collections.Map
+use std.data.Data
+use std.json.Json
+
+pub record Address
+    intent "Where someone lives."
+    city: String
+    zip: Option<String>
+end Address
+
+pub record User
+    intent "A user as the accounts API sends it."
+    @data(name: "userId")
+    user_id: Int where > 0
+    name: String
+    score: Float
+    tags: List<String>
+    address: Address
+    nickname: Option<String>
+end User
+
+pub enum Shape
+    intent "A shape."
+    Dot
+    Circle(Float)
+    Rect { width: Int where >= 0, height: Int where >= 0 }
+end Shape
+
+pub record Range
+    intent "An ordered pair."
+    lo: Int
+    hi: Int
+    invariant self.lo <= self.hi
+end Range
+
+pub fn user(text: String) -> String
+    intent "Decodes a user, or shows why not."
+do
+    let decoded: Result<User, Json.Error> = Json.decode(text)
+    match decoded
+    case Ok(u) then
+        f"{u}"
+    case Err(e) then
+        f"{e}"
+    end match
+end user
+
+pub fn shapes(text: String) -> String
+    intent "Decodes shapes, or shows why not."
+do
+    let decoded: Result<List<Shape>, Json.Error> = Json.decode(text)
+    match decoded
+    case Ok(s) then
+        f"{s}"
+    case Err(e) then
+        f"{e}"
+    end match
+end shapes
+
+pub fn range(text: String) -> String
+    intent "Decodes a range, or shows why not."
+do
+    let decoded: Result<Range, Json.Error> = Json.decode(text)
+    match decoded
+    case Ok(r) then
+        f"{r}"
+    case Err(e) then
+        f"{e}"
+    end match
+end range
+
+test "decoding records" do
+    let text = "{\"userId\": 7, \"name\": \"ada\", \"score\": 3, \"tags\": [\"a\"], \"address\": {\"city\": \"Paris\"}, \"extra\": true}"
+    assert user(text) == "User { user_id: 7, name: ada, score: 3, tags: [a], address: Address { city: Paris, zip: None }, nickname: None }"
+end test
+
+test "decoding enums and collections" do
+    assert shapes("[\"Dot\", {\"Circle\": 1.5}, {\"Rect\": {\"width\": 2, \"height\": 3}}]") == "[Dot, Circle(1.5), Rect { width: 2, height: 3 }]"
+    let m: Result<Map<String, List<Int>>, Json.Error> = Json.decode("{\"a\": [1, 2], \"b\": []}")
+    assert m.unwrap().get("a") == Some([1, 2])
+end test
+
+test "encoding" do
+    let u = User { user_id: 1, name: "bo", score: 0.5, tags: [], address: Address { city: "Oslo", zip: Some("0150") }, nickname: None }
+    assert Json.encode(u) == "{\"userId\":1,\"name\":\"bo\",\"score\":0.5,\"tags\":[],\"address\":{\"city\":\"Oslo\",\"zip\":\"0150\"}}"
+    assert Json.encode([Dot, Circle(2.0), Rect { width: 1, height: 2 }]) == "[\"Dot\",{\"Circle\":2.0},{\"Rect\":{\"width\":1,\"height\":2}}]"
+    let m = Map.empty().insert(key: 1, value: "x")
+    assert Json.encode(m) == "[[1,\"x\"]]"
+    assert Json.encode(Map.empty().insert(key: "k", value: true)) == "{\"k\":true}"
+    assert user(Json.encode(u)) == f"{u}"
+end test
+
+test "decoding errors" do
+    assert user("{\"userId\": 0, \"name\": \"x\", \"score\": 1, \"tags\": [], \"address\": {\"city\": \"c\"}}") == "Shape(Error { path: userId, expected: Int where > 0, found: 0 })"
+    assert user("{\"userId\": 1, \"score\": 1, \"tags\": [], \"address\": {\"city\": \"c\"}}") == "Shape(Error { path: name, expected: String, found: nothing })"
+    assert user("{\"userId\": 1, \"name\": \"x\", \"score\": 1, \"tags\": [2], \"address\": {\"city\": \"c\"}}") == "Shape(Error { path: tags[0], expected: String, found: 2 })"
+    assert user("{\"userId\": 1, \"name\": \"x\", \"score\": 1, \"tags\": [], \"address\": {\"city\": null}}") == "Shape(Error { path: address.city, expected: String, found: null })"
+    assert shapes("[{\"Rect\": {\"width\": -1, \"height\": 3}}]") == "Shape(Error { path: [0].Rect.width, expected: Int where >= 0, found: -1 })"
+    assert shapes("[\"Square\"]") == "Shape(Error { path: [0], expected: Shape, found: \"Square\" })"
+    assert range("{\"lo\": 5, \"hi\": 1}") == "Shape(Error { path: , expected: invariant `self.lo <= self.hi`, found: Range { lo: 5, hi: 1 } })"
+    assert user("[") == "Syntax { line: 1, column: 2, message: unexpected end of text }"
+end test
+
+test "data stays data" do
+    let d: Result<Data, Json.Error> = Json.decode("[1, {\"a\": null}]")
+    assert d.unwrap() == Data.List([Data.Int(1), Data.Table([Data.Entry { key: "a", value: Data.Null }])])
+end test

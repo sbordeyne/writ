@@ -80,6 +80,8 @@ const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_set_combine", &['p', 'p', 'i'], &['p']),
     ("writ_set_is_subset", &['p', 'p'], &['i']),
     ("writ_hash", &['i', 'i'], &['i']),
+    ("writ_data_describe", &['p'], &['p']),
+    ("writ_int_to_float", &['i'], &['f']),
     ("writ_bytes_empty", &[], &['p']),
     ("writ_bytes_of", &['p'], &['p']),
     ("writ_str_to_bytes", &['p'], &['p']),
@@ -1432,6 +1434,8 @@ impl Gen<'_, '_, '_> {
                 let r = self.call1("writ_set_is_subset", &values)?;
                 self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0)
             }
+            RtOp::DataDescribe => self.call1("writ_data_describe", &values)?,
+            RtOp::IntToFloat => self.call1("writ_int_to_float", &values)?,
             RtOp::BytesEmpty => self.call1("writ_bytes_empty", &[])?,
             RtOp::BytesOf => self.call1("writ_bytes_of", &values)?,
             RtOp::StrToBytes => self.call1("writ_str_to_bytes", &values)?,

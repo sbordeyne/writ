@@ -210,6 +210,10 @@ pub enum RtOp {
     SetIsSubset,
     /// `value.hash()` for a value of the type.
     Hash(Ty),
+    /// A `Data` document, briefly, as `Data.Error.found` shows it.
+    DataDescribe,
+    /// An `Int` as the nearest `Float`.
+    IntToFloat,
     /// `Bytes.empty()`, `Bytes.of(items)` and `text.to_bytes()`.
     BytesEmpty,
     BytesOf,

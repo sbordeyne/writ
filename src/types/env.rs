@@ -80,7 +80,7 @@ pub(crate) struct MethodRef<'a> {
 }
 
 /// Interfaces records and enums implement when all their fields do (D113).
-pub(crate) const DERIVED: [&str; 3] = [ty::ORD, ty::EQ, ty::HASH];
+pub(crate) const DERIVED: [&str; 5] = [ty::ORD, ty::EQ, ty::HASH, ty::TO_DATA, ty::FROM_DATA];
 
 pub(crate) struct Env<'a> {
     pub modules: Vec<ModuleEnv<'a>>,
@@ -284,7 +284,8 @@ impl<'a> Env<'a> {
             return false;
         }
         let unordered = def.0 == ty::MAP || def.0 == ty::SET;
-        if def.0 == ty::LIST || (unordered && iface.0 == ty::EQ) {
+        let data = iface.0 == ty::TO_DATA || iface.0 == ty::FROM_DATA;
+        if def.0 == ty::LIST || (unordered && (iface.0 == ty::EQ || data)) {
             return args.iter().all(|a| self.satisfies_seen(a, iface, seen));
         }
         if seen.contains(def) {

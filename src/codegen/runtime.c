@@ -1359,6 +1359,35 @@ static obj *list_remove_last(obj *l, int owned) {
 obj *writ_list_remove_last(obj *l) { return list_remove_last(l, 0); }
 obj *writ_list_remove_last_owned(obj *l) { return list_remove_last(l, 1); }
 
+/* A `Data` document, briefly, for `Data.Error.found` (variants in the order
+ * std.data declares them). */
+obj *writ_data_describe(const obj *d) {
+    buf b = {0};
+    int64_t v = d->slots[0];
+    switch (d->desc->tag) {
+    case 0: put(&b, "null", 4); break;
+    case 1: v ? put(&b, "true", 4) : put(&b, "false", 5); break;
+    case 2: put_int(&b, v); break;
+    case 3: { double x; memcpy(&x, &v, sizeof x); put_float(&b, x); break; }
+    case 4: put(&b, "\"", 1); put(&b, bytes((const obj *)v), (size_t)blen((const obj *)v)); put(&b, "\"", 1); break;
+    case 5: put(&b, "bytes", 5); break;
+    case 6: put(&b, "a list", 6); break;
+    default: put(&b, "an object", 9);
+    }
+    return finish(&b);
+}
+
+/* An Int word as the nearest Float. */
+double writ_int_to_float(int64_t w) {
+    if (!IS_BIG(w)) return (double)(w >> 1);
+    buf b = {0};
+    put_int(&b, w);
+    put(&b, "", 1);
+    double x = strtod(b.data, NULL);
+    free(b.data);
+    return x;
+}
+
 /* ------------------------------------------------------------ failures */
 
 static buf msg;

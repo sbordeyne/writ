@@ -583,6 +583,16 @@ impl<'e, 'a> Lowering<'e, 'a> {
     }
 
     fn intern(&mut self, key: String, t: ObjType) -> usize {
+        // One id per collection type, however it was reached: equality
+        // compares descriptors.
+        let structural = matches!(
+            t,
+            ObjType::List { .. } | ObjType::Set { .. } | ObjType::Map { .. } | ObjType::Bytes
+        );
+        if structural && let Some(id) = self.types.iter().position(|x| *x == t) {
+            self.type_ids.insert(key, id);
+            return id;
+        }
         self.types.push(t);
         let id = self.types.len() - 1;
         self.type_ids.insert(key, id);
@@ -3366,6 +3376,31 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (SET, "difference") => rt(RtOp::SetCombine(2), args),
             (SET, "is_subset") => rt(RtOp::SetIsSubset, args),
             (_, "hash") => rt(RtOp::Hash(recv_ty), args),
+            (_, "to_data") => {
+                let at = At {
+                    module: m,
+                    span: e.span,
+                };
+                let f = self.data_encoder(at, recv_ty)?;
+                return Ok(self.call_derived(cx, f, vec![recv], ret, at));
+            }
+            (DATA_DEF, "decode") => {
+                let at = At {
+                    module: m,
+                    span: e.span,
+                };
+                let target = match self.checked_of(cx, e) {
+                    Some(CheckedTy::Named(_, targs)) => targs.first().cloned(),
+                    _ => None,
+                };
+                let Some(target) = target else {
+                    return Err(self.unsupported(m, e.span, "`decode` into an unknown type"));
+                };
+                let t = self.ir_ty(m, e.span, &target)?;
+                let f = self.data_decoder(at, t, &target)?;
+                let path = Operand::Str(String::new());
+                return Ok(self.call_derived(cx, f, vec![recv, path], ret, at));
+            }
             (checked::INT, "zero") => return Ok(Operand::Int(0)),
             (checked::FLOAT, "zero") => return Ok(Operand::Float(0.0)),
             (_, "compare") => {
@@ -3882,5 +3917,1477 @@ fn renumber(stmts: &mut [Stmt], index: &HashMap<usize, usize>) {
             }
             _ => {}
         }
+    }
+}
+
+// ------------------------------------------------------------ documents (D126)
+
+const DATA_DEF: &str = "std.data::Data";
+const ENTRY_DEF: &str = "std.data::Data::Entry";
+const DATA_ERROR_DEF: &str = "std.data::Data::Error";
+const D_NULL: usize = 0;
+const D_BOOL: usize = 1;
+const D_INT: usize = 2;
+const D_FLOAT: usize = 3;
+const D_TEXT: usize = 4;
+const D_BYTES: usize = 5;
+const D_LIST: usize = 6;
+const D_TABLE: usize = 7;
+
+/// The heap types of documents: `Data`, `Data.Entry`, their lists, `Data.Error`.
+#[derive(Clone, Copy)]
+struct DocTypes {
+    data: usize,
+    entry: usize,
+    items: usize,
+    entries: usize,
+    error: usize,
+}
+
+/// Where conversion code is generated from: the module and span to blame.
+#[derive(Clone, Copy)]
+struct At {
+    module: usize,
+    span: Span,
+}
+
+/// Replaces every `Fail` in `stmts`, nested ones included, with `with`.
+fn rewrite_fails(stmts: Vec<Stmt>, with: &[Stmt]) -> Vec<Stmt> {
+    let mut out = Vec::new();
+    for s in stmts {
+        match s {
+            Stmt::Fail { .. } => out.extend(with.iter().cloned()),
+            Stmt::If { cond, then, els } => out.push(Stmt::If {
+                cond,
+                then: rewrite_fails(then, with),
+                els: rewrite_fails(els, with),
+            }),
+            Stmt::Loop { body, step } => out.push(Stmt::Loop {
+                body: rewrite_fails(body, with),
+                step: rewrite_fails(step, with),
+            }),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+impl<'e, 'a> Lowering<'e, 'a> {
+    fn doc_types(&mut self, at: At) -> R<DocTypes> {
+        let obj = |this: &mut Self, id: &str| -> R<usize> {
+            match this.ir_ty(
+                at.module,
+                at.span,
+                &CheckedTy::Named(DefId(id.to_string()), Vec::new()),
+            )? {
+                Ty::Obj(t) => Ok(t),
+                _ => Err(this.unsupported(at.module, at.span, "documents")),
+            }
+        };
+        let data = obj(self, DATA_DEF)?;
+        let entry = obj(self, ENTRY_DEF)?;
+        let error = obj(self, DATA_ERROR_DEF)?;
+        let (Ty::Obj(items), Ty::Obj(entries)) = (
+            self.field_ty(data, D_LIST, 0),
+            self.field_ty(data, D_TABLE, 0),
+        ) else {
+            return Err(self.unsupported(at.module, at.span, "documents"));
+        };
+        Ok(DocTypes {
+            data,
+            entry,
+            items,
+            entries,
+            error,
+        })
+    }
+
+    /// A generated function, lowered once per key; `build` must end every
+    /// path with a `Return`.
+    fn derived_fn(
+        &mut self,
+        key: String,
+        module: usize,
+        params: &[Ty],
+        ret: Ty,
+        build: impl FnOnce(&mut Self, &mut Cx, &[Local]) -> R<()>,
+    ) -> usize {
+        if let Some(&i) = self.by_key.get(&key) {
+            return i;
+        }
+        let index = self.funcs.len();
+        self.funcs.push(None);
+        self.calls.push(HashSet::new());
+        self.by_key.insert(key.clone(), index);
+        let mut cx = Cx::new(module);
+        cx.ret = ret;
+        let ps: Vec<Local> = params.iter().map(|t| cx.local(*t)).collect();
+        let result = cx.local(ret);
+        match build(self, &mut cx, &ps) {
+            Ok(()) => {
+                let body = cx.take();
+                self.funcs[index] = Some(Func {
+                    name: key.split('#').next().unwrap_or("derived").to_string(),
+                    params: ps,
+                    locals: cx.locals,
+                    ret,
+                    body,
+                    result,
+                    post: Vec::new(),
+                    outs: Vec::new(),
+                });
+                self.calls[index] = cx.callees;
+            }
+            Err(u) => {
+                self.failed.insert(index, u);
+            }
+        }
+        index
+    }
+
+    fn call_derived(
+        &mut self,
+        cx: &mut Cx,
+        func: usize,
+        args: Vec<Operand>,
+        ret: Ty,
+        at: At,
+    ) -> Operand {
+        cx.callees.insert(func);
+        let site = self.site(at.module, at.span);
+        cx.set(
+            ret,
+            Rvalue::Call {
+                func,
+                args,
+                site,
+                back: Vec::new(),
+            },
+        )
+    }
+
+    fn is_option(&self, t: Ty) -> bool {
+        matches!(t, Ty::Obj(o) if matches!(&self.types[o], ObjType::Data { def, .. } if def == checked::OPTION))
+    }
+
+    fn int_eq(&mut self, cx: &mut Cx, a: Operand, b: Operand, at: At) -> Operand {
+        let site = self.site(at.module, at.span);
+        cx.set(
+            Ty::Bool,
+            Rvalue::Binary {
+                op: Op::Eq,
+                ty: Ty::Int,
+                lhs: a,
+                rhs: b,
+                site,
+            },
+        )
+    }
+
+    fn concat(&mut self, cx: &mut Cx, parts: Vec<Operand>, at: At) -> Operand {
+        let site = self.site(at.module, at.span);
+        let mut out = Operand::Str(String::new());
+        for p in parts {
+            out = cx.set(
+                Ty::Str,
+                Rvalue::Binary {
+                    op: Op::Add,
+                    ty: Ty::Str,
+                    lhs: out,
+                    rhs: p,
+                    site: site.clone(),
+                },
+            );
+        }
+        out
+    }
+
+    /// `path.key`, or `key` at the root, as the interpreter joins them.
+    fn join_path(&mut self, cx: &mut Cx, path: Operand, key: Operand, at: At) -> R<Operand> {
+        let res = cx.local(Ty::Str);
+        let site = self.site(at.module, at.span);
+        let root = cx.set(
+            Ty::Bool,
+            Rvalue::Binary {
+                op: Op::Eq,
+                ty: Ty::Str,
+                lhs: path.clone(),
+                rhs: Operand::Str(String::new()),
+                site,
+            },
+        );
+        let (els, ()) = cx.nested(|cx| {
+            let joined = self.concat(
+                cx,
+                vec![path, Operand::Str(".".to_string()), key.clone()],
+                at,
+            );
+            cx.emit(Stmt::Set(res, Rvalue::Use(joined)));
+            Ok(())
+        })?;
+        cx.emit(Stmt::If {
+            cond: root,
+            then: vec![Stmt::Set(res, Rvalue::Use(key))],
+            els,
+        });
+        Ok(Operand::Local(res))
+    }
+
+    /// `x.to_data()` for a value of IR type `t` (D126).
+    fn data_encoder(&mut self, at: At, t: Ty) -> R<usize> {
+        let doc = self.doc_types(at)?;
+        let key = format!("to_data#{t:?}");
+        Ok(
+            self.derived_fn(key, at.module, &[t], Ty::Obj(doc.data), |this, cx, ps| {
+                let out = this.encode_body(cx, doc, t, Operand::Local(ps[0]), at)?;
+                cx.emit(Stmt::Return(out));
+                Ok(())
+            }),
+        )
+    }
+
+    fn new_doc(cx: &mut Cx, doc: DocTypes, variant: usize, fields: Vec<Operand>) -> Operand {
+        cx.set(
+            Ty::Obj(doc.data),
+            Rvalue::New {
+                ty: doc.data,
+                variant,
+                fields,
+            },
+        )
+    }
+
+    fn new_entry(cx: &mut Cx, doc: DocTypes, key: Operand, value: Operand) -> Operand {
+        cx.set(
+            Ty::Obj(doc.entry),
+            Rvalue::New {
+                ty: doc.entry,
+                variant: 0,
+                fields: vec![key, value],
+            },
+        )
+    }
+
+    fn push_onto(cx: &mut Cx, list: Local, item: Operand) {
+        cx.emit(Stmt::Set(
+            list,
+            Rvalue::Runtime {
+                op: RtOp::ListPush,
+                args: vec![Operand::Local(list), item],
+            },
+        ));
+    }
+
+    fn encode_body(&mut self, cx: &mut Cx, doc: DocTypes, t: Ty, v: Operand, at: At) -> R<Operand> {
+        let dty = Ty::Obj(doc.data);
+        let site = self.site(at.module, at.span);
+        let scalar = match t {
+            Ty::Int => Some(D_INT),
+            Ty::Float => Some(D_FLOAT),
+            Ty::Bool => Some(D_BOOL),
+            Ty::Str => Some(D_TEXT),
+            Ty::Unit => return Ok(Self::new_doc(cx, doc, D_NULL, Vec::new())),
+            Ty::Obj(o) if self.types[o] == ObjType::Bytes => Some(D_BYTES),
+            Ty::Obj(_) => None,
+        };
+        if let Some(variant) = scalar {
+            return Ok(Self::new_doc(cx, doc, variant, vec![v]));
+        }
+        let Ty::Obj(o) = t else {
+            return Err(self.unsupported(at.module, at.span, "this value as a document"));
+        };
+        match self.types[o].clone() {
+            ObjType::List { item } | ObjType::Set { item } => {
+                let list = if matches!(self.types[o], ObjType::Set { .. }) {
+                    let lt = self.list_of(item);
+                    cx.set(
+                        Ty::Obj(lt),
+                        Rvalue::Runtime {
+                            op: RtOp::MapColumn(0, lt),
+                            args: vec![v],
+                        },
+                    )
+                } else {
+                    v
+                };
+                let out = cx.local(Ty::Obj(doc.items));
+                cx.emit(Stmt::Set(
+                    out,
+                    Rvalue::Runtime {
+                        op: RtOp::ListNew(doc.items),
+                        args: Vec::new(),
+                    },
+                ));
+                let f = self.data_encoder(at, item)?;
+                self.each(cx, list, item, &site, |this, cx, x| {
+                    let y = this.call_derived(cx, f, vec![x], dty, at);
+                    Self::push_onto(cx, out, y);
+                    Ok(())
+                })?;
+                Ok(Self::new_doc(cx, doc, D_LIST, vec![Operand::Local(out)]))
+            }
+            ObjType::Map { key, value } => {
+                let (kl, vl) = (self.list_of(key), self.list_of(value));
+                let column = |which: i64, l: usize| Rvalue::Runtime {
+                    op: RtOp::MapColumn(which, l),
+                    args: vec![v.clone()],
+                };
+                let keys = cx.set(Ty::Obj(kl), column(0, kl));
+                let values = cx.set(Ty::Obj(vl), column(1, vl));
+                let (fk, fv) = (self.data_encoder(at, key)?, self.data_encoder(at, value)?);
+                let res = cx.local(dty);
+                let i = cx.hold(Ty::Int, Operand::Int(0));
+                let value_at = |cx: &mut Cx| {
+                    cx.set(
+                        value,
+                        Rvalue::Runtime {
+                            op: RtOp::ListAt,
+                            args: vec![values.clone(), Operand::Local(i)],
+                        },
+                    )
+                };
+                let step = |this: &mut Self, cx: &mut Cx| {
+                    let site = this.site(at.module, at.span);
+                    cx.emit(Stmt::Set(
+                        i,
+                        Rvalue::Binary {
+                            op: Op::Add,
+                            ty: Ty::Int,
+                            lhs: Operand::Local(i),
+                            rhs: Operand::Int(1),
+                            site,
+                        },
+                    ));
+                };
+                let table = |this: &mut Self, cx: &mut Cx| -> R<()> {
+                    let out = cx.local(Ty::Obj(doc.entries));
+                    cx.emit(Stmt::Set(
+                        out,
+                        Rvalue::Runtime {
+                            op: RtOp::ListNew(doc.entries),
+                            args: Vec::new(),
+                        },
+                    ));
+                    if key == Ty::Str {
+                        this.each(cx, keys.clone(), key, &site, |this, cx, k| {
+                            let x = value_at(cx);
+                            let y = this.call_derived(cx, fv, vec![x], dty, at);
+                            let e = Self::new_entry(cx, doc, k, y);
+                            Self::push_onto(cx, out, e);
+                            step(this, cx);
+                            Ok(())
+                        })?;
+                    }
+                    let t = Self::new_doc(cx, doc, D_TABLE, vec![Operand::Local(out)]);
+                    cx.emit(Stmt::Set(res, Rvalue::Use(t)));
+                    Ok(())
+                };
+                if key == Ty::Str {
+                    table(self, cx)?;
+                    return Ok(Operand::Local(res));
+                }
+                // Other keys: pairs, but an empty map is an empty table, as
+                // when the interpreter finds no key that is not text.
+                let n = cx.set(
+                    Ty::Int,
+                    Rvalue::Runtime {
+                        op: RtOp::MapLen,
+                        args: vec![v.clone()],
+                    },
+                );
+                let empty = self.int_eq(cx, n, Operand::Int(0), at);
+                let (then, ()) = cx.nested(|cx| table(self, cx))?;
+                let (els, ()) = cx.nested(|cx| {
+                    let out = cx.local(Ty::Obj(doc.items));
+                    cx.emit(Stmt::Set(
+                        out,
+                        Rvalue::Runtime {
+                            op: RtOp::ListNew(doc.items),
+                            args: Vec::new(),
+                        },
+                    ));
+                    self.each(cx, keys.clone(), key, &site, |this, cx, k| {
+                        let x = value_at(cx);
+                        let kd = this.call_derived(cx, fk, vec![k], dty, at);
+                        let vd = this.call_derived(cx, fv, vec![x], dty, at);
+                        let pair = cx.local(Ty::Obj(doc.items));
+                        cx.emit(Stmt::Set(
+                            pair,
+                            Rvalue::Runtime {
+                                op: RtOp::ListNew(doc.items),
+                                args: Vec::new(),
+                            },
+                        ));
+                        Self::push_onto(cx, pair, kd);
+                        Self::push_onto(cx, pair, vd);
+                        let p = Self::new_doc(cx, doc, D_LIST, vec![Operand::Local(pair)]);
+                        Self::push_onto(cx, out, p);
+                        step(this, cx);
+                        Ok(())
+                    })?;
+                    let l = Self::new_doc(cx, doc, D_LIST, vec![Operand::Local(out)]);
+                    cx.emit(Stmt::Set(res, Rvalue::Use(l)));
+                    Ok(())
+                })?;
+                cx.emit(Stmt::If {
+                    cond: empty,
+                    then,
+                    els,
+                });
+                Ok(Operand::Local(res))
+            }
+            ObjType::Data { def, .. } if def == DATA_DEF => Ok(v),
+            ObjType::Data { def, .. } if def == checked::OPTION => {
+                let res = cx.local(dty);
+                let tag = cx.set(Ty::Int, Rvalue::Tag(v.clone()));
+                let some = self.int_eq(cx, tag, Operand::Int(0), at);
+                let pt = self.field_ty(o, 0, 0);
+                let f = self.data_encoder(at, pt)?;
+                let (then, ()) = cx.nested(|cx| {
+                    let x = cx.set(
+                        pt,
+                        Rvalue::Field {
+                            obj: v.clone(),
+                            ty: o,
+                            variant: 0,
+                            index: 0,
+                        },
+                    );
+                    let y = self.call_derived(cx, f, vec![x], dty, at);
+                    cx.emit(Stmt::Set(res, Rvalue::Use(y)));
+                    Ok(())
+                })?;
+                let (els, ()) = cx.nested(|cx| {
+                    let n = Self::new_doc(cx, doc, D_NULL, Vec::new());
+                    cx.emit(Stmt::Set(res, Rvalue::Use(n)));
+                    Ok(())
+                })?;
+                cx.emit(Stmt::If {
+                    cond: some,
+                    then,
+                    els,
+                });
+                Ok(Operand::Local(res))
+            }
+            ObjType::Data {
+                def,
+                record,
+                variants,
+                ..
+            } => {
+                let names = self.field_names(&DefId(def.clone()));
+                if record {
+                    let table =
+                        self.fields_table(cx, doc, o, 0, &variants[0].fields, &names[0], v, at)?;
+                    return Ok(Self::new_doc(cx, doc, D_TABLE, vec![table]));
+                }
+                let res = cx.local(dty);
+                let tag = cx.set(Ty::Int, Rvalue::Tag(v.clone()));
+                for (vi, variant) in variants.iter().enumerate() {
+                    let is = self.int_eq(cx, tag.clone(), Operand::Int(vi as i128), at);
+                    let positional = variant.fields.len() == 1 && variant.fields[0].0 == "0";
+                    let (then, ()) = cx.nested(|cx| {
+                        let name = Operand::Str(variant.name.clone());
+                        let out = if variant.fields.is_empty() {
+                            Self::new_doc(cx, doc, D_TEXT, vec![name])
+                        } else {
+                            let inner = if positional {
+                                let pt = variant.fields[0].1;
+                                let x = cx.set(
+                                    pt,
+                                    Rvalue::Field {
+                                        obj: v.clone(),
+                                        ty: o,
+                                        variant: vi,
+                                        index: 0,
+                                    },
+                                );
+                                let f = self.data_encoder(at, pt)?;
+                                self.call_derived(cx, f, vec![x], dty, at)
+                            } else {
+                                let table = self.fields_table(
+                                    cx,
+                                    doc,
+                                    o,
+                                    vi,
+                                    &variant.fields,
+                                    &names[vi],
+                                    v.clone(),
+                                    at,
+                                )?;
+                                Self::new_doc(cx, doc, D_TABLE, vec![table])
+                            };
+                            let e = Self::new_entry(cx, doc, name, inner);
+                            let list = cx.local(Ty::Obj(doc.entries));
+                            cx.emit(Stmt::Set(
+                                list,
+                                Rvalue::Runtime {
+                                    op: RtOp::ListNew(doc.entries),
+                                    args: Vec::new(),
+                                },
+                            ));
+                            Self::push_onto(cx, list, e);
+                            Self::new_doc(cx, doc, D_TABLE, vec![Operand::Local(list)])
+                        };
+                        cx.emit(Stmt::Set(res, Rvalue::Use(out)));
+                        Ok(())
+                    })?;
+                    cx.emit(Stmt::If {
+                        cond: is,
+                        then,
+                        els: Vec::new(),
+                    });
+                }
+                Ok(Operand::Local(res))
+            }
+            _ => Err(self.unsupported(at.module, at.span, "this value as a document")),
+        }
+    }
+
+    /// The document names of each variant's fields (a record has one variant).
+    fn field_names(&self, def: &DefId) -> Vec<Vec<String>> {
+        let names = |fields: &[FieldDecl]| -> Vec<String> {
+            fields.iter().map(crate::interp::document_name).collect()
+        };
+        match self.env.items.get(def) {
+            Some(Item::Record { decl, .. }) => vec![names(&decl.fields)],
+            Some(Item::Enum { decl, .. }) => decl
+                .variants
+                .iter()
+                .map(|v| match &v.payload {
+                    VariantPayload::Fields(fs) => names(fs),
+                    _ => Vec::new(),
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The entries of a record's or variant's fields, `None` fields left out.
+    #[allow(clippy::too_many_arguments)]
+    fn fields_table(
+        &mut self,
+        cx: &mut Cx,
+        doc: DocTypes,
+        o: usize,
+        variant: usize,
+        fields: &[(String, Ty)],
+        names: &[String],
+        v: Operand,
+        at: At,
+    ) -> R<Operand> {
+        let dty = Ty::Obj(doc.data);
+        let out = cx.local(Ty::Obj(doc.entries));
+        cx.emit(Stmt::Set(
+            out,
+            Rvalue::Runtime {
+                op: RtOp::ListNew(doc.entries),
+                args: Vec::new(),
+            },
+        ));
+        for (i, (fname, fty)) in fields.iter().enumerate() {
+            let key = Operand::Str(names.get(i).cloned().unwrap_or_else(|| fname.clone()));
+            let x = cx.set(
+                *fty,
+                Rvalue::Field {
+                    obj: v.clone(),
+                    ty: o,
+                    variant,
+                    index: i,
+                },
+            );
+            let f = self.data_encoder(at, *fty)?;
+            if self.is_option(*fty) {
+                let tag = cx.set(Ty::Int, Rvalue::Tag(x.clone()));
+                let some = self.int_eq(cx, tag, Operand::Int(0), at);
+                let (then, ()) = cx.nested(|cx| {
+                    let y = self.call_derived(cx, f, vec![x], dty, at);
+                    let e = Self::new_entry(cx, doc, key, y);
+                    Self::push_onto(cx, out, e);
+                    Ok(())
+                })?;
+                cx.emit(Stmt::If {
+                    cond: some,
+                    then,
+                    els: Vec::new(),
+                });
+            } else {
+                let y = self.call_derived(cx, f, vec![x], dty, at);
+                let e = Self::new_entry(cx, doc, key, y);
+                Self::push_onto(cx, out, e);
+            }
+        }
+        Ok(Operand::Local(out))
+    }
+}
+
+/// The function being generated for `from_data`: its result type and the
+/// document and path it was given.
+#[derive(Clone)]
+struct Decoding {
+    doc: DocTypes,
+    res: usize,
+    d: Operand,
+    path: Operand,
+    at: At,
+}
+
+impl<'e, 'a> Lowering<'e, 'a> {
+    /// `data.decode()` into the type `checked` (IR type `t`): a function
+    /// `(Data, path) -> Result<T, Data.Error>` (D126).
+    fn data_decoder(&mut self, at: At, t: Ty, checked: &CheckedTy) -> R<usize> {
+        let doc = self.doc_types(at)?;
+        let error_ty = CheckedTy::Named(DefId(DATA_ERROR_DEF.to_string()), Vec::new());
+        let res_checked = CheckedTy::Named(
+            DefId(checked::RESULT.to_string()),
+            vec![checked.clone(), error_ty],
+        );
+        let Ty::Obj(res) = self.ir_ty(at.module, at.span, &res_checked)? else {
+            return Err(self.unsupported(at.module, at.span, "decoding here"));
+        };
+        let key = format!("from_data#{checked:?}");
+        let checked = checked.clone();
+        let params = [Ty::Obj(doc.data), Ty::Str];
+        Ok(
+            self.derived_fn(key, at.module, &params, Ty::Obj(res), |this, cx, ps| {
+                let dec = Decoding {
+                    doc,
+                    res,
+                    d: Operand::Local(ps[0]),
+                    path: Operand::Local(ps[1]),
+                    at,
+                };
+                let v = this.decode_body(cx, &dec, t, &checked)?;
+                let ok = cx.set(
+                    Ty::Obj(res),
+                    Rvalue::New {
+                        ty: res,
+                        variant: 0,
+                        fields: vec![v],
+                    },
+                );
+                cx.emit(Stmt::Return(ok));
+                Ok(())
+            }),
+        )
+    }
+
+    /// Returns `Err(Data.Error { path, expected, found })`.
+    fn doc_fail(cx: &mut Cx, dec: &Decoding, path: Operand, expected: Operand, found: Operand) {
+        let e = cx.set(
+            Ty::Obj(dec.doc.error),
+            Rvalue::New {
+                ty: dec.doc.error,
+                variant: 0,
+                fields: vec![path, expected, found],
+            },
+        );
+        let r = cx.set(
+            Ty::Obj(dec.res),
+            Rvalue::New {
+                ty: dec.res,
+                variant: 1,
+                fields: vec![e],
+            },
+        );
+        cx.emit(Stmt::Return(r));
+    }
+
+    fn describe_doc(cx: &mut Cx, d: Operand) -> Operand {
+        cx.set(
+            Ty::Str,
+            Rvalue::Runtime {
+                op: RtOp::DataDescribe,
+                args: vec![d],
+            },
+        )
+    }
+
+    /// Unless `cond`, fails with `expected` and the document as found.
+    fn doc_require(&mut self, cx: &mut Cx, dec: &Decoding, cond: Operand, expected: &str) -> R<()> {
+        let (els, ()) = cx.nested(|cx| {
+            let found = Self::describe_doc(cx, dec.d.clone());
+            let expected = Operand::Str(expected.to_string());
+            Self::doc_fail(cx, dec, dec.path.clone(), expected, found);
+            Ok(())
+        })?;
+        cx.emit(Stmt::If {
+            cond,
+            then: Vec::new(),
+            els,
+        });
+        Ok(())
+    }
+
+    fn doc_payload(cx: &mut Cx, dec: &Decoding, variant: usize, ty: Ty) -> Operand {
+        cx.set(
+            ty,
+            Rvalue::Field {
+                obj: dec.d.clone(),
+                ty: dec.doc.data,
+                variant,
+                index: 0,
+            },
+        )
+    }
+
+    /// Decodes `x` into `checked` at `path`, returning its error at once.
+    fn doc_try(
+        &mut self,
+        cx: &mut Cx,
+        dec: &Decoding,
+        t: Ty,
+        checked: &CheckedTy,
+        x: Operand,
+        path: Operand,
+    ) -> R<Operand> {
+        let f = self.data_decoder(dec.at, t, checked)?;
+        let Ty::Obj(rt) = self.ir_ty(
+            dec.at.module,
+            dec.at.span,
+            &CheckedTy::Named(
+                DefId(checked::RESULT.to_string()),
+                vec![
+                    checked.clone(),
+                    CheckedTy::Named(DefId(DATA_ERROR_DEF.to_string()), Vec::new()),
+                ],
+            ),
+        )?
+        else {
+            return Err(self.unsupported(dec.at.module, dec.at.span, "decoding here"));
+        };
+        let r = self.call_derived(cx, f, vec![x, path], Ty::Obj(rt), dec.at);
+        let tag = cx.set(Ty::Int, Rvalue::Tag(r.clone()));
+        let failed = self.int_eq(cx, tag, Operand::Int(1), dec.at);
+        let then = vec![Stmt::Set(
+            cx.local(Ty::Obj(dec.doc.error)),
+            Rvalue::Field {
+                obj: r.clone(),
+                ty: rt,
+                variant: 1,
+                index: 0,
+            },
+        )];
+        let Stmt::Set(e, _) = then[0] else {
+            unreachable!("a Set was just built")
+        };
+        let mut then = then;
+        let back = cx.local(Ty::Obj(dec.res));
+        then.push(Stmt::Set(
+            back,
+            Rvalue::New {
+                ty: dec.res,
+                variant: 1,
+                fields: vec![Operand::Local(e)],
+            },
+        ));
+        then.push(Stmt::Return(Operand::Local(back)));
+        cx.emit(Stmt::If {
+            cond: failed,
+            then,
+            els: Vec::new(),
+        });
+        Ok(cx.set(
+            t,
+            Rvalue::Field {
+                obj: r,
+                ty: rt,
+                variant: 0,
+                index: 0,
+            },
+        ))
+    }
+
+    fn decode_body(
+        &mut self,
+        cx: &mut Cx,
+        dec: &Decoding,
+        t: Ty,
+        checked: &CheckedTy,
+    ) -> R<Operand> {
+        let at = dec.at;
+        let shape = checked.to_string();
+        let tag = cx.set(Ty::Int, Rvalue::Tag(dec.d.clone()));
+        let is = |this: &mut Self, cx: &mut Cx, k: usize| {
+            this.int_eq(cx, tag.clone(), Operand::Int(k as i128), at)
+        };
+        let CheckedTy::Named(def, args) = checked else {
+            return Err(self.unsupported(at.module, at.span, "decoding into this type"));
+        };
+        let arg = |i: usize| args.get(i).cloned().unwrap_or(CheckedTy::Error);
+        let scalar = match def.0.as_str() {
+            checked::INT => Some(D_INT),
+            checked::BOOL => Some(D_BOOL),
+            checked::STRING => Some(D_TEXT),
+            BYTES => Some(D_BYTES),
+            _ => None,
+        };
+        if let Some(k) = scalar {
+            let ok = is(self, cx, k);
+            self.doc_require(cx, dec, ok, &shape)?;
+            return Ok(Self::doc_payload(cx, dec, k, t));
+        }
+        match def.0.as_str() {
+            checked::FLOAT => {
+                let res = cx.local(Ty::Float);
+                let float = is(self, cx, D_FLOAT);
+                let (els, ()) = cx.nested(|cx| {
+                    let int = is(self, cx, D_INT);
+                    self.doc_require(cx, dec, int, &shape)?;
+                    let n = Self::doc_payload(cx, dec, D_INT, Ty::Int);
+                    cx.emit(Stmt::Set(
+                        res,
+                        Rvalue::Runtime {
+                            op: RtOp::IntToFloat,
+                            args: vec![n],
+                        },
+                    ));
+                    Ok(())
+                })?;
+                let (then, ()) = cx.nested(|cx| {
+                    let x = Self::doc_payload(cx, dec, D_FLOAT, Ty::Float);
+                    cx.emit(Stmt::Set(res, Rvalue::Use(x)));
+                    Ok(())
+                })?;
+                cx.emit(Stmt::If {
+                    cond: float,
+                    then,
+                    els,
+                });
+                Ok(Operand::Local(res))
+            }
+            checked::UNIT => {
+                let null = is(self, cx, D_NULL);
+                self.doc_require(cx, dec, null, &shape)?;
+                Ok(Operand::Unit)
+            }
+            DATA_DEF => Ok(dec.d.clone()),
+            checked::OPTION => {
+                let Ty::Obj(o) = t else {
+                    return Err(self.unsupported(at.module, at.span, "decoding into this type"));
+                };
+                let res = cx.local(t);
+                let null = is(self, cx, D_NULL);
+                let (els, ()) = cx.nested(|cx| {
+                    let pt = self.field_ty(o, 0, 0);
+                    let x = self.doc_try(cx, dec, pt, &arg(0), dec.d.clone(), dec.path.clone())?;
+                    cx.emit(Stmt::Set(
+                        res,
+                        Rvalue::New {
+                            ty: o,
+                            variant: 0,
+                            fields: vec![x],
+                        },
+                    ));
+                    Ok(())
+                })?;
+                let then = vec![Stmt::Set(
+                    res,
+                    Rvalue::New {
+                        ty: o,
+                        variant: 1,
+                        fields: Vec::new(),
+                    },
+                )];
+                cx.emit(Stmt::If {
+                    cond: null,
+                    then,
+                    els,
+                });
+                Ok(Operand::Local(res))
+            }
+            checked::LIST | SET => {
+                let ok = is(self, cx, D_LIST);
+                self.doc_require(cx, dec, ok, &shape)?;
+                let Ty::Obj(o) = t else {
+                    return Err(self.unsupported(at.module, at.span, "decoding into this type"));
+                };
+                let item = match &self.types[o] {
+                    ObjType::List { item } | ObjType::Set { item } => *item,
+                    _ => Ty::Unit,
+                };
+                let lt = self.list_of(item);
+                let items = Self::doc_payload(cx, dec, D_LIST, Ty::Obj(dec.doc.items));
+                let out = cx.local(Ty::Obj(lt));
+                cx.emit(Stmt::Set(
+                    out,
+                    Rvalue::Runtime {
+                        op: RtOp::ListNew(lt),
+                        args: Vec::new(),
+                    },
+                ));
+                let i = cx.hold(Ty::Int, Operand::Int(0));
+                let site = self.site(at.module, at.span);
+                let ia = arg(0);
+                self.each(cx, items, Ty::Obj(dec.doc.data), &site, |this, cx, x| {
+                    let shown = this.display(cx, Operand::Local(i), Ty::Int);
+                    let sub = this.concat(
+                        cx,
+                        vec![
+                            dec.path.clone(),
+                            Operand::Str("[".to_string()),
+                            shown,
+                            Operand::Str("]".to_string()),
+                        ],
+                        at,
+                    );
+                    let y = this.doc_try(cx, dec, item, &ia, x, sub)?;
+                    Self::push_onto(cx, out, y);
+                    let site = this.site(at.module, at.span);
+                    cx.emit(Stmt::Set(
+                        i,
+                        Rvalue::Binary {
+                            op: Op::Add,
+                            ty: Ty::Int,
+                            lhs: Operand::Local(i),
+                            rhs: Operand::Int(1),
+                            site,
+                        },
+                    ));
+                    Ok(())
+                })?;
+                if def.0 == SET {
+                    return Ok(cx.set(
+                        t,
+                        Rvalue::Runtime {
+                            op: RtOp::SetOf(o),
+                            args: vec![Operand::Local(out)],
+                        },
+                    ));
+                }
+                Ok(Operand::Local(out))
+            }
+            MAP => self.decode_map(cx, dec, t, &arg(0), &arg(1), &shape),
+            _ => self.decode_data(cx, dec, t, def, args, &shape, tag),
+        }
+    }
+
+    fn decode_map(
+        &mut self,
+        cx: &mut Cx,
+        dec: &Decoding,
+        t: Ty,
+        kc: &CheckedTy,
+        vc: &CheckedTy,
+        shape: &str,
+    ) -> R<Operand> {
+        let at = dec.at;
+        let Ty::Obj(o) = t else {
+            return Err(self.unsupported(at.module, at.span, "decoding into this type"));
+        };
+        let ObjType::Map { key, value } = self.types[o] else {
+            return Err(self.unsupported(at.module, at.span, "decoding into this type"));
+        };
+        let tag = cx.set(Ty::Int, Rvalue::Tag(dec.d.clone()));
+        let out = cx.local(t);
+        cx.emit(Stmt::Set(
+            out,
+            Rvalue::Runtime {
+                op: RtOp::MapNew(o),
+                args: Vec::new(),
+            },
+        ));
+        let site = self.site(at.module, at.span);
+        if key == Ty::Str {
+            let ok = self.int_eq(cx, tag, Operand::Int(D_TABLE as i128), at);
+            self.doc_require(cx, dec, ok, shape)?;
+            let entries = Self::doc_payload(cx, dec, D_TABLE, Ty::Obj(dec.doc.entries));
+            self.each(cx, entries, Ty::Obj(dec.doc.entry), &site, |this, cx, e| {
+                let field = |cx: &mut Cx, i: usize, ty: Ty| {
+                    cx.set(
+                        ty,
+                        Rvalue::Field {
+                            obj: e.clone(),
+                            ty: dec.doc.entry,
+                            variant: 0,
+                            index: i,
+                        },
+                    )
+                };
+                let k = field(cx, 0, Ty::Str);
+                let x = field(cx, 1, Ty::Obj(dec.doc.data));
+                let sub = this.join_path(cx, dec.path.clone(), k.clone(), at)?;
+                let y = this.doc_try(cx, dec, value, vc, x, sub)?;
+                cx.emit(Stmt::Set(
+                    out,
+                    Rvalue::Runtime {
+                        op: RtOp::MapInsert,
+                        args: vec![Operand::Local(out), k, y],
+                    },
+                ));
+                Ok(())
+            })?;
+            return Ok(Operand::Local(out));
+        }
+        let ok = self.int_eq(cx, tag, Operand::Int(D_LIST as i128), at);
+        self.doc_require(cx, dec, ok, shape)?;
+        let items = Self::doc_payload(cx, dec, D_LIST, Ty::Obj(dec.doc.items));
+        let i = cx.hold(Ty::Int, Operand::Int(0));
+        self.each(cx, items, Ty::Obj(dec.doc.data), &site, |this, cx, pair| {
+            let shown = this.display(cx, Operand::Local(i), Ty::Int);
+            let here = this.concat(
+                cx,
+                vec![
+                    dec.path.clone(),
+                    Operand::Str("[".to_string()),
+                    shown,
+                    Operand::Str("]".to_string()),
+                ],
+                at,
+            );
+            // A pair is a list of two documents.
+            let ptag = cx.set(Ty::Int, Rvalue::Tag(pair.clone()));
+            let listed = this.int_eq(cx, ptag, Operand::Int(D_LIST as i128), at);
+            let parts = cx.local(Ty::Obj(dec.doc.items));
+            let two = cx.hold(Ty::Bool, Operand::Bool(false));
+            let (then, ()) = cx.nested(|cx| {
+                cx.emit(Stmt::Set(
+                    parts,
+                    Rvalue::Field {
+                        obj: pair.clone(),
+                        ty: dec.doc.data,
+                        variant: D_LIST,
+                        index: 0,
+                    },
+                ));
+                let n = cx.set(
+                    Ty::Int,
+                    Rvalue::Runtime {
+                        op: RtOp::ListLen,
+                        args: vec![Operand::Local(parts)],
+                    },
+                );
+                let is_two = this.int_eq(cx, n, Operand::Int(2), at);
+                cx.emit(Stmt::Set(two, Rvalue::Use(is_two)));
+                Ok(())
+            })?;
+            cx.emit(Stmt::If {
+                cond: listed,
+                then,
+                els: Vec::new(),
+            });
+            let (els, ()) = cx.nested(|cx| {
+                let found = Self::describe_doc(cx, pair.clone());
+                let expected = Operand::Str("a [key, value] pair".to_string());
+                Self::doc_fail(cx, dec, here.clone(), expected, found);
+                Ok(())
+            })?;
+            cx.emit(Stmt::If {
+                cond: Operand::Local(two),
+                then: Vec::new(),
+                els,
+            });
+            let part = |cx: &mut Cx, i: i128| {
+                cx.set(
+                    Ty::Obj(dec.doc.data),
+                    Rvalue::Runtime {
+                        op: RtOp::ListAt,
+                        args: vec![Operand::Local(parts), Operand::Int(i)],
+                    },
+                )
+            };
+            let (kx, vx) = (part(cx, 0), part(cx, 1));
+            let kp = this.concat(cx, vec![here.clone(), Operand::Str("[0]".to_string())], at);
+            let k = this.doc_try(cx, dec, key, kc, kx, kp)?;
+            let vp = this.concat(cx, vec![here, Operand::Str("[1]".to_string())], at);
+            let v = this.doc_try(cx, dec, value, vc, vx, vp)?;
+            cx.emit(Stmt::Set(
+                out,
+                Rvalue::Runtime {
+                    op: RtOp::MapInsert,
+                    args: vec![Operand::Local(out), k, v],
+                },
+            ));
+            let site = this.site(at.module, at.span);
+            cx.emit(Stmt::Set(
+                i,
+                Rvalue::Binary {
+                    op: Op::Add,
+                    ty: Ty::Int,
+                    lhs: Operand::Local(i),
+                    rhs: Operand::Int(1),
+                    site,
+                },
+            ));
+            Ok(())
+        })?;
+        Ok(Operand::Local(out))
+    }
+
+    /// A record or enum from its document: a table of fields for a record;
+    /// text for a unit variant; a one-entry table naming any other variant.
+    #[allow(clippy::too_many_arguments)]
+    fn decode_data(
+        &mut self,
+        cx: &mut Cx,
+        dec: &Decoding,
+        t: Ty,
+        def: &DefId,
+        args: &[CheckedTy],
+        shape: &str,
+        tag: Operand,
+    ) -> R<Operand> {
+        let at = dec.at;
+        let Ty::Obj(o) = t else {
+            return Err(self.unsupported(at.module, at.span, "decoding into this type"));
+        };
+        let map = self.env.subst_for(def, args);
+        match self.env.items.get(def) {
+            Some(Item::Record { module, decl }) => {
+                let (module, decl) = (*module, *decl);
+                let ok = self.int_eq(cx, tag, Operand::Int(D_TABLE as i128), at);
+                self.doc_require(cx, dec, ok, shape)?;
+                let entries = Self::doc_payload(cx, dec, D_TABLE, Ty::Obj(dec.doc.entries));
+                let v = self.record_from_entries(
+                    cx,
+                    dec,
+                    o,
+                    0,
+                    module,
+                    &decl.fields,
+                    &map,
+                    entries,
+                    dec.path.clone(),
+                )?;
+                self.doc_invariants(cx, dec, module, &decl.invariants, v.clone(), t, def)?;
+                Ok(v)
+            }
+            Some(Item::Enum { module, decl }) => {
+                let (module, decl) = (*module, *decl);
+                let res = cx.local(t);
+                let done = cx.hold(Ty::Bool, Operand::Bool(false));
+                // Unit variants come as text.
+                let text = self.int_eq(cx, tag.clone(), Operand::Int(D_TEXT as i128), at);
+                let (then, ()) = cx.nested(|cx| {
+                    let s = Self::doc_payload(cx, dec, D_TEXT, Ty::Str);
+                    for (vi, v) in decl.variants.iter().enumerate() {
+                        if !matches!(v.payload, VariantPayload::Unit) {
+                            continue;
+                        }
+                        let site = self.site(at.module, at.span);
+                        let same = cx.set(
+                            Ty::Bool,
+                            Rvalue::Binary {
+                                op: Op::Eq,
+                                ty: Ty::Str,
+                                lhs: s.clone(),
+                                rhs: Operand::Str(v.name.name.clone()),
+                                site,
+                            },
+                        );
+                        cx.emit(Stmt::If {
+                            cond: same,
+                            then: vec![
+                                Stmt::Set(
+                                    res,
+                                    Rvalue::New {
+                                        ty: o,
+                                        variant: vi,
+                                        fields: Vec::new(),
+                                    },
+                                ),
+                                Stmt::Set(done, Rvalue::Use(Operand::Bool(true))),
+                            ],
+                            els: Vec::new(),
+                        });
+                    }
+                    Ok(())
+                })?;
+                cx.emit(Stmt::If {
+                    cond: text,
+                    then,
+                    els: Vec::new(),
+                });
+                // Other variants come as a table of one entry.
+                let table = self.int_eq(cx, tag, Operand::Int(D_TABLE as i128), at);
+                let (then, ()) = cx.nested(|cx| {
+                    let entries = Self::doc_payload(cx, dec, D_TABLE, Ty::Obj(dec.doc.entries));
+                    let n = cx.set(
+                        Ty::Int,
+                        Rvalue::Runtime {
+                            op: RtOp::ListLen,
+                            args: vec![entries.clone()],
+                        },
+                    );
+                    let one = self.int_eq(cx, n, Operand::Int(1), at);
+                    let (inner, ()) = cx.nested(|cx| {
+                        let e = cx.set(
+                            Ty::Obj(dec.doc.entry),
+                            Rvalue::Runtime {
+                                op: RtOp::ListAt,
+                                args: vec![entries, Operand::Int(0)],
+                            },
+                        );
+                        let field = |cx: &mut Cx, i: usize, ty: Ty| {
+                            cx.set(
+                                ty,
+                                Rvalue::Field {
+                                    obj: e.clone(),
+                                    ty: dec.doc.entry,
+                                    variant: 0,
+                                    index: i,
+                                },
+                            )
+                        };
+                        let k = field(cx, 0, Ty::Str);
+                        let x = field(cx, 1, Ty::Obj(dec.doc.data));
+                        for (vi, v) in decl.variants.iter().enumerate() {
+                            if matches!(v.payload, VariantPayload::Unit) {
+                                continue;
+                            }
+                            let site = self.site(at.module, at.span);
+                            let same = cx.set(
+                                Ty::Bool,
+                                Rvalue::Binary {
+                                    op: Op::Eq,
+                                    ty: Ty::Str,
+                                    lhs: k.clone(),
+                                    rhs: Operand::Str(v.name.name.clone()),
+                                    site,
+                                },
+                            );
+                            let (then, ()) = cx.nested(|cx| {
+                                let name = Operand::Str(v.name.name.clone());
+                                let here = self.join_path(cx, dec.path.clone(), name, at)?;
+                                let value = match &v.payload {
+                                    VariantPayload::Positional(pt) => {
+                                        let pc = self.env.lower(module, pt).subst(&map);
+                                        let pty = self.field_ty(o, vi, 0);
+                                        let y = self.doc_try(cx, dec, pty, &pc, x.clone(), here)?;
+                                        cx.set(
+                                            t,
+                                            Rvalue::New {
+                                                ty: o,
+                                                variant: vi,
+                                                fields: vec![y],
+                                            },
+                                        )
+                                    }
+                                    VariantPayload::Fields(fs) => {
+                                        let inner = Decoding {
+                                            d: x.clone(),
+                                            path: here.clone(),
+                                            ..dec.clone()
+                                        };
+                                        let xtag = cx.set(Ty::Int, Rvalue::Tag(x.clone()));
+                                        let is_table = self.int_eq(
+                                            cx,
+                                            xtag,
+                                            Operand::Int(D_TABLE as i128),
+                                            at,
+                                        );
+                                        self.doc_require(cx, &inner, is_table, "an object")?;
+                                        let fe = Self::doc_payload(
+                                            cx,
+                                            &inner,
+                                            D_TABLE,
+                                            Ty::Obj(dec.doc.entries),
+                                        );
+                                        self.record_from_entries(
+                                            cx, dec, o, vi, module, fs, &map, fe, here,
+                                        )?
+                                    }
+                                    VariantPayload::Unit => Operand::Unit,
+                                };
+                                cx.emit(Stmt::Set(res, Rvalue::Use(value)));
+                                cx.emit(Stmt::Set(done, Rvalue::Use(Operand::Bool(true))));
+                                Ok(())
+                            })?;
+                            cx.emit(Stmt::If {
+                                cond: same,
+                                then,
+                                els: Vec::new(),
+                            });
+                        }
+                        Ok(())
+                    })?;
+                    cx.emit(Stmt::If {
+                        cond: one,
+                        then: inner,
+                        els: Vec::new(),
+                    });
+                    Ok(())
+                })?;
+                cx.emit(Stmt::If {
+                    cond: table,
+                    then,
+                    els: Vec::new(),
+                });
+                self.doc_require(cx, dec, Operand::Local(done), shape)?;
+                Ok(Operand::Local(res))
+            }
+            _ => Err(self.unsupported(at.module, at.span, "decoding into this type")),
+        }
+    }
+
+    /// A record (or a variant with fields) from table entries: each field by
+    /// its document name, then the field refinements, as `writ test` decodes.
+    #[allow(clippy::too_many_arguments)]
+    fn record_from_entries(
+        &mut self,
+        cx: &mut Cx,
+        dec: &Decoding,
+        o: usize,
+        variant: usize,
+        module: usize,
+        fields: &'a [FieldDecl],
+        map: &Subst,
+        entries: Operand,
+        path: Operand,
+    ) -> R<Operand> {
+        let at = dec.at;
+        let site = self.site(at.module, at.span);
+        let mut values = Vec::new();
+        let mut paths = Vec::new();
+        for (i, f) in fields.iter().enumerate() {
+            let key = crate::interp::document_name(f);
+            let fc = self.env.lower(module, &f.ty).subst(map);
+            let ft = self.field_ty(o, variant, i);
+            let here = self.join_path(cx, path.clone(), Operand::Str(key.clone()), at)?;
+            let found = cx.local(Ty::Obj(dec.doc.data));
+            let has = cx.hold(Ty::Bool, Operand::Bool(false));
+            self.each(
+                cx,
+                entries.clone(),
+                Ty::Obj(dec.doc.entry),
+                &site,
+                |this, cx, e| {
+                    let k = cx.set(
+                        Ty::Str,
+                        Rvalue::Field {
+                            obj: e.clone(),
+                            ty: dec.doc.entry,
+                            variant: 0,
+                            index: 0,
+                        },
+                    );
+                    let site = this.site(at.module, at.span);
+                    let same = cx.set(
+                        Ty::Bool,
+                        Rvalue::Binary {
+                            op: Op::Eq,
+                            ty: Ty::Str,
+                            lhs: k,
+                            rhs: Operand::Str(key.clone()),
+                            site,
+                        },
+                    );
+                    let first = cx.set(Ty::Bool, Rvalue::Not(Operand::Local(has)));
+                    let both = this.both(cx, same, first);
+                    cx.emit(Stmt::If {
+                        cond: both,
+                        then: vec![
+                            Stmt::Set(
+                                found,
+                                Rvalue::Field {
+                                    obj: e,
+                                    ty: dec.doc.entry,
+                                    variant: 0,
+                                    index: 1,
+                                },
+                            ),
+                            Stmt::Set(has, Rvalue::Use(Operand::Bool(true))),
+                        ],
+                        els: Vec::new(),
+                    });
+                    Ok(())
+                },
+            )?;
+            let value = cx.local(ft);
+            let (then, ()) = cx.nested(|cx| {
+                let y = self.doc_try(cx, dec, ft, &fc, Operand::Local(found), here.clone())?;
+                cx.emit(Stmt::Set(value, Rvalue::Use(y)));
+                Ok(())
+            })?;
+            let (els, ()) = cx.nested(|cx| {
+                if fc.is(checked::OPTION) {
+                    let Ty::Obj(opt) = ft else {
+                        return Ok(());
+                    };
+                    cx.emit(Stmt::Set(
+                        value,
+                        Rvalue::New {
+                            ty: opt,
+                            variant: 1,
+                            fields: Vec::new(),
+                        },
+                    ));
+                } else {
+                    let expected = Operand::Str(self.src(module, f.ty.span).to_string());
+                    let nothing = Operand::Str("nothing".to_string());
+                    Self::doc_fail(cx, dec, here.clone(), expected, nothing);
+                }
+                Ok(())
+            })?;
+            cx.emit(Stmt::If {
+                cond: Operand::Local(has),
+                then,
+                els,
+            });
+            values.push(Operand::Local(value));
+            paths.push(here);
+        }
+        let v = cx.set(
+            Ty::Obj(o),
+            Rvalue::New {
+                ty: o,
+                variant,
+                fields: values.clone(),
+            },
+        );
+        // Field refinements: each failure the checks would report becomes
+        // this field's `Data.Error`.
+        for (i, f) in fields.iter().enumerate() {
+            if !self.deep_refined(module, &f.ty) {
+                continue;
+            }
+            let ft = self.field_ty(o, variant, i);
+            let (stmts, ()) = cx
+                .nested(|cx| self.refinement(cx, module, &f.ty, values[i].clone(), ft, "", None))?;
+            let (with, ()) = cx.nested(|cx| {
+                let found = self.display(cx, values[i].clone(), ft);
+                let expected = Operand::Str(self.src(module, f.ty.span).to_string());
+                Self::doc_fail(cx, dec, paths[i].clone(), expected, found);
+                Ok(())
+            })?;
+            for s in rewrite_fails(stmts, &with) {
+                cx.emit(s);
+            }
+        }
+        Ok(v)
+    }
+
+    /// A decoded record's invariants: a failure becomes a `Data.Error` at the record.
+    #[allow(clippy::too_many_arguments)]
+    fn doc_invariants(
+        &mut self,
+        cx: &mut Cx,
+        dec: &Decoding,
+        module: usize,
+        invariants: &'a [Expr],
+        v: Operand,
+        t: Ty,
+        _def: &DefId,
+    ) -> R<()> {
+        for inv in invariants {
+            let saved_module = std::mem::replace(&mut cx.module, module);
+            let saved_self = cx.self_value.replace(v.clone());
+            let ok = self.expr(cx, inv);
+            cx.module = saved_module;
+            cx.self_value = saved_self;
+            let ok = ok?;
+            let (els, ()) = cx.nested(|cx| {
+                let found = self.display(cx, v.clone(), t);
+                let expected = Operand::Str(format!("invariant `{}`", self.src(module, inv.span)));
+                Self::doc_fail(cx, dec, dec.path.clone(), expected, found);
+                Ok(())
+            })?;
+            cx.emit(Stmt::If {
+                cond: ok,
+                then: Vec::new(),
+                els,
+            });
+        }
+        Ok(())
     }
 }

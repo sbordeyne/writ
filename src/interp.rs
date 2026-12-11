@@ -224,6 +224,9 @@ pub(crate) struct Interp<'e, 'a> {
     depth: usize,
     /// For each call being run: its signature and its `decreases` measure.
     measures: Vec<(*const FnSig, Option<Value<'a>>)>,
+    /// For each call being run: its generic parameters' types, bound from the
+    /// call's type (what `Data.decode` decodes into).
+    substs: Vec<HashMap<String, Ty>>,
     methods: HashMap<(String, String), Callable<'a>>,
     consts: HashMap<DefId, Value<'a>>,
     /// Obligations proved statically (module, span of the clause, result type
@@ -273,6 +276,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             fuel: FUEL,
             depth: 0,
             measures: Vec::new(),
+            substs: Vec::new(),
             methods: HashMap::new(),
             consts: HashMap::new(),
             proven,
@@ -579,6 +583,348 @@ impl<'e, 'a> Interp<'e, 'a> {
             }
         }
         Ok(())
+    }
+
+    /// What the callee's generic parameters stand for, from the call's type
+    /// as the type checker recorded it (with the caller's own parameters
+    /// replaced): `T` in `Data.decode<T>` from `let c: Config = d.decode()?`.
+    fn call_subst(&self, c: &Callable<'a>, caller: usize, call_span: Span) -> HashMap<String, Ty> {
+        let mut out = HashMap::new();
+        let (Some(ret), Some(found)) = (
+            &c.sig.ret,
+            self.env
+                .modules
+                .get(caller)
+                .and_then(|m| m.types.get(&call_span)),
+        ) else {
+            return out;
+        };
+        let found = match self.substs.last() {
+            Some(s) if !s.is_empty() => found.subst(s),
+            _ => found.clone(),
+        };
+        crate::verify::bind_params(&self.env.lower(c.module, ret), &found, &mut out);
+        out
+    }
+
+    // ------------------------------------------------------------ documents
+
+    /// A value as a `Data` document (`to_data`), as `ToData` describes it.
+    fn encode_value(&self, v: &Value<'a>) -> Value<'a> {
+        let d = |variant: &str, payload: Option<Value<'a>>| wrap(ty::DATA, variant, payload);
+        match v {
+            Value::Int(_) | Value::Big(_) => d("Int", Some(v.clone())),
+            Value::Float(_) => d("Float", Some(v.clone())),
+            Value::Bool(_) => d("Bool", Some(v.clone())),
+            Value::Str(_) => d("Text", Some(v.clone())),
+            Value::Bytes(_) => d("Bytes", Some(v.clone())),
+            Value::List(items) => d(
+                "List",
+                Some(Value::List(Rc::new(
+                    items.iter().map(|x| self.encode_value(x)).collect(),
+                ))),
+            ),
+            Value::Set(items) => d(
+                "List",
+                Some(Value::List(Rc::new(
+                    items.iter().map(|x| self.encode_value(x)).collect(),
+                ))),
+            ),
+            Value::Map(entries) => {
+                if entries.iter().all(|(k, _)| matches!(k, Value::Str(_))) {
+                    let table = entries
+                        .iter()
+                        .map(|(k, x)| entry(&k.to_string(), self.encode_value(x)))
+                        .collect();
+                    d("Table", Some(Value::List(Rc::new(table))))
+                } else {
+                    let pairs = entries
+                        .iter()
+                        .map(|(k, x)| {
+                            let pair = vec![self.encode_value(k), self.encode_value(x)];
+                            d("List", Some(Value::List(Rc::new(pair))))
+                        })
+                        .collect();
+                    d("List", Some(Value::List(Rc::new(pairs))))
+                }
+            }
+            Value::Data { owner, .. } if &**owner == ty::DATA => v.clone(),
+            Value::Data { owner, .. } if &**owner == ty::UNIT => d("Null", None),
+            Value::Data {
+                owner,
+                ctor,
+                fields,
+            } if &**owner == ty::OPTION => match fields.first() {
+                Some((_, x)) if ctor.ends_with("::Some") => self.encode_value(x),
+                _ => d("Null", None),
+            },
+            Value::Data { ctor, fields, .. } => {
+                let mut table = Vec::new();
+                let names = self.document_names(ctor);
+                for (i, (name, x)) in fields.iter().enumerate() {
+                    if matches!(x, Value::Data { owner, ctor, .. } if &**owner == ty::OPTION && ctor.ends_with("::None"))
+                    {
+                        continue;
+                    }
+                    let key = names.get(i).cloned().unwrap_or_else(|| name.clone());
+                    table.push(entry(&key, self.encode_value(x)));
+                }
+                match self.env.items.get(&DefId(ctor.to_string())) {
+                    Some(Item::Variant { decl, index, .. }) => {
+                        let variant = decl.variants[*index].name.name.clone();
+                        match &decl.variants[*index].payload {
+                            VariantPayload::Unit => d("Text", Some(text(&variant))),
+                            VariantPayload::Positional(_) => {
+                                let payload = fields
+                                    .first()
+                                    .map_or(d("Null", None), |(_, x)| self.encode_value(x));
+                                d(
+                                    "Table",
+                                    Some(Value::List(Rc::new(vec![entry(&variant, payload)]))),
+                                )
+                            }
+                            VariantPayload::Fields(_) => {
+                                let inner = d("Table", Some(Value::List(Rc::new(table))));
+                                d(
+                                    "Table",
+                                    Some(Value::List(Rc::new(vec![entry(&variant, inner)]))),
+                                )
+                            }
+                        }
+                    }
+                    _ => d("Table", Some(Value::List(Rc::new(table)))),
+                }
+            }
+            _ => d("Null", None),
+        }
+    }
+
+    /// The document name of each field of a record or variant: its `@data`
+    /// name, or its own.
+    fn document_names(&self, ctor: &str) -> Vec<String> {
+        let fields: &[FieldDecl] = match self.env.items.get(&DefId(ctor.to_string())) {
+            Some(Item::Record { decl, .. }) => &decl.fields,
+            Some(Item::Variant { decl, index, .. }) => match &decl.variants[*index].payload {
+                VariantPayload::Fields(fs) => fs,
+                _ => &[],
+            },
+            _ => &[],
+        };
+        fields.iter().map(document_name).collect()
+    }
+
+    /// `data.decode()` into `t`: the value, or a `Data.Error` at `path`.
+    fn decode_value(&mut self, d: &Value<'a>, t: &Ty, path: &str) -> Result<Value<'a>, Value<'a>> {
+        let shape = |expected: &str| Err(data_error(path, expected, &describe(d)));
+        let (variant, payload) = match d {
+            Value::Data { ctor, fields, .. } => (
+                ctor.rsplit("::").next().unwrap_or("").to_string(),
+                fields.first().map(|(_, x)| x.clone()),
+            ),
+            _ => return shape(&t.to_string()),
+        };
+        let Ty::Named(def, args) = t else {
+            return shape(&t.to_string());
+        };
+        let arg = |i: usize| args.get(i).cloned().unwrap_or(Ty::Error);
+        let items = |p: &Option<Value<'a>>| match p {
+            Some(Value::List(xs)) => xs.iter().cloned().collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        match (def.0.as_str(), variant.as_str()) {
+            (ty::INT, "Int")
+            | (ty::BOOL, "Bool")
+            | (ty::STRING, "Text")
+            | (ty::BYTES, "Bytes")
+            | (ty::FLOAT, "Float") => Ok(payload.unwrap_or_else(unit)),
+            (ty::FLOAT, "Int") => Ok(Value::Float(match payload {
+                Some(Value::Int(n)) => n as f64,
+                Some(Value::Big(n)) => n.to_string().parse().unwrap_or(f64::INFINITY),
+                _ => 0.0,
+            })),
+            (ty::UNIT, "Null") => Ok(unit()),
+            (ty::DATA, _) => Ok(d.clone()),
+            (ty::OPTION, "Null") => Ok(wrap(ty::OPTION, "None", None)),
+            (ty::OPTION, _) => Ok(wrap(
+                ty::OPTION,
+                "Some",
+                Some(self.decode_value(d, &arg(0), path)?),
+            )),
+            (ty::LIST | ty::SET, "List") => {
+                let mut out = Vec::new();
+                for (i, x) in items(&payload).iter().enumerate() {
+                    let v = self.decode_value(x, &arg(0), &format!("{path}[{i}]"))?;
+                    if def.0 == ty::LIST || !out.contains(&v) {
+                        out.push(v);
+                    }
+                }
+                Ok(if def.0 == ty::LIST {
+                    Value::List(Rc::new(out))
+                } else {
+                    Value::Set(Rc::new(out))
+                })
+            }
+            (ty::MAP, "Table") if arg(0).is(ty::STRING) => {
+                let mut out: Vec<(Value, Value)> = Vec::new();
+                for e in items(&payload) {
+                    let (key, value) = entry_parts(&e);
+                    let v = self.decode_value(&value, &arg(1), &join(path, &key))?;
+                    out.retain(|(k, _)| *k != text(&key));
+                    out.push((text(&key), v));
+                }
+                Ok(Value::Map(Rc::new(out)))
+            }
+            (ty::MAP, "List") if !arg(0).is(ty::STRING) => {
+                let mut out: Vec<(Value, Value)> = Vec::new();
+                for (i, pair) in items(&payload).iter().enumerate() {
+                    let at = format!("{path}[{i}]");
+                    let kv = match pair {
+                        Value::Data { ctor, fields, .. } if ctor.ends_with("::List") => {
+                            items(&fields.first().map(|(_, x)| x.clone()))
+                        }
+                        _ => Vec::new(),
+                    };
+                    let [k, x] = kv.as_slice() else {
+                        return Err(data_error(&at, "a [key, value] pair", &describe(pair)));
+                    };
+                    let k = self.decode_value(k, &arg(0), &format!("{at}[0]"))?;
+                    let x = self.decode_value(x, &arg(1), &format!("{at}[1]"))?;
+                    out.retain(|(k2, _)| *k2 != k);
+                    out.push((k, x));
+                }
+                Ok(Value::Map(Rc::new(out)))
+            }
+            _ => match self.env.items.get(def) {
+                Some(Item::Record { module, decl }) if variant == "Table" => {
+                    let (module, decl) = (*module, *decl);
+                    let map = self.env.subst_for(def, args);
+                    let entries = items(&payload);
+                    let fields = self.decode_fields(&entries, module, &decl.fields, &map, path)?;
+                    let v = data(&def.0, &def.0, fields);
+                    self.validate(v, module, &decl.fields, &decl.invariants, path)
+                }
+                Some(Item::Enum { module, decl }) => {
+                    let (module, decl) = (*module, *decl);
+                    let map = self.env.subst_for(def, args);
+                    let owner = &def.0;
+                    let name_of = |i: usize| decl.variants[i].name.name.clone();
+                    let found = match (variant.as_str(), &payload) {
+                        ("Text", Some(Value::Str(s))) => decl
+                            .variants
+                            .iter()
+                            .position(|v| {
+                                v.name.name == **s && matches!(v.payload, VariantPayload::Unit)
+                            })
+                            .map(|i| (i, None)),
+                        ("Table", _) => match items(&payload).as_slice() {
+                            [e] => {
+                                let (key, value) = entry_parts(e);
+                                decl.variants
+                                    .iter()
+                                    .position(|v| {
+                                        v.name.name == key
+                                            && !matches!(v.payload, VariantPayload::Unit)
+                                    })
+                                    .map(|i| (i, Some(value)))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let Some((i, inner)) = found else {
+                        return shape(&t.to_string());
+                    };
+                    let ctor = format!("{owner}::{}", name_of(i));
+                    let at = join(path, &name_of(i));
+                    match (&decl.variants[i].payload, inner) {
+                        (VariantPayload::Unit, _) => Ok(data(&ctor, owner, Vec::new())),
+                        (VariantPayload::Positional(pt), Some(inner)) => {
+                            let pt = self.env.lower(module, pt).subst(&map);
+                            let x = self.decode_value(&inner, &pt, &at)?;
+                            Ok(data(&ctor, owner, vec![("0".to_string(), x)]))
+                        }
+                        (VariantPayload::Fields(fs), Some(inner)) => {
+                            let entries = match &inner {
+                                Value::Data {
+                                    ctor: c, fields, ..
+                                } if c.ends_with("::Table") => {
+                                    items(&fields.first().map(|(_, x)| x.clone()))
+                                }
+                                other => {
+                                    return Err(data_error(&at, "an object", &describe(other)));
+                                }
+                            };
+                            let fields = self.decode_fields(&entries, module, fs, &map, &at)?;
+                            let v = data(&ctor, owner, fields);
+                            self.validate(v, module, fs, &[], &at)
+                        }
+                        _ => shape(&t.to_string()),
+                    }
+                }
+                _ => shape(&t.to_string()),
+            },
+        }
+    }
+
+    /// The fields of a record or variant from a table's entries.
+    fn decode_fields(
+        &mut self,
+        entries: &[Value<'a>],
+        module: usize,
+        fields: &'a [FieldDecl],
+        map: &HashMap<String, Ty>,
+        path: &str,
+    ) -> Result<Vec<(String, Value<'a>)>, Value<'a>> {
+        let mut out = Vec::new();
+        for f in fields {
+            let key = document_name(f);
+            let at = join(path, &key);
+            let ft = self.env.lower(module, &f.ty).subst(map);
+            let found = entries.iter().map(entry_parts).find(|(k, _)| *k == key);
+            let v = match found {
+                Some((_, x)) => self.decode_value(&x, &ft, &at)?,
+                None if ft.is(ty::OPTION) => wrap(ty::OPTION, "None", None),
+                None => return Err(data_error(&at, self.src(module, f.ty.span), "nothing")),
+            };
+            out.push((f.name.name.clone(), v));
+        }
+        Ok(out)
+    }
+
+    /// A decoded record or variant, if its field refinements and invariants hold.
+    fn validate(
+        &mut self,
+        v: Value<'a>,
+        module: usize,
+        fields: &'a [FieldDecl],
+        invariants: &'a [Expr],
+        path: &str,
+    ) -> Result<Value<'a>, Value<'a>> {
+        let Value::Data { fields: values, .. } = &v else {
+            return Ok(v);
+        };
+        let mut frame = Frame {
+            module,
+            ..Frame::default()
+        };
+        for (f, (_, x)) in fields.iter().zip(values.iter()) {
+            if self.refinement_of(&mut frame, &f.ty, x, "").is_err() {
+                let expected = self.src(module, f.ty.span);
+                return Err(data_error(
+                    &join(path, &document_name(f)),
+                    expected,
+                    &x.to_string(),
+                ));
+            }
+        }
+        frame.self_value = Some(v.clone());
+        for inv in invariants {
+            if !matches!(self.truth(&mut frame, inv), Ok(true)) {
+                let expected = format!("invariant `{}`", self.src(module, inv.span));
+                return Err(data_error(path, &expected, &v.to_string()));
+            }
+        }
+        Ok(v)
     }
 
     /// A function's `decreases` measure on entry: below its caller's when the
@@ -1263,7 +1609,10 @@ impl<'e, 'a> Interp<'e, 'a> {
     /// `compare` on a record, enum or list, which get `Ord` from their fields
     /// (D113): the interface's method, run by the structural builtin.
     fn derived_method(&self, v: &Value<'a>, name: &str) -> Option<Callable<'a>> {
-        if !matches!(v, Value::Data { .. } | Value::List(_)) {
+        if !matches!(
+            v,
+            Value::Data { .. } | Value::List(_) | Value::Map(_) | Value::Set(_)
+        ) {
             return None;
         }
         for iface in crate::types::env::DERIVED {
@@ -1449,10 +1798,13 @@ impl<'e, 'a> Interp<'e, 'a> {
                 self.enter(m, span)?;
                 // A lambda's calls are not its enclosing function's own.
                 self.measures.push((std::ptr::null(), None));
+                let inherited = self.substs.last().cloned().unwrap_or_default();
+                self.substs.push(inherited);
                 let r = match self.block(&mut frame, c.body) {
                     Ok(v) | Err(Flow::Return(v)) => Ok(v),
                     Err(other) => Err(other),
                 };
+                self.substs.pop();
                 self.measures.pop();
                 self.depth -= 1;
                 r
@@ -1569,6 +1921,8 @@ impl<'e, 'a> Interp<'e, 'a> {
         }
         self.enter(caller, call_span)?;
         self.measures.push((c.sig as *const FnSig, measure));
+        let subst = self.call_subst(c, caller, call_span);
+        self.substs.push(subst);
         let ret = match c.body {
             Some(body) => match self.block(&mut frame, body) {
                 Ok(v) | Err(Flow::Return(v)) => Ok(v),
@@ -1576,6 +1930,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             },
             None => self.builtin(&c.owner, &c.sig.name.name, &frame, c, call_span, caller),
         };
+        self.substs.pop();
         self.measures.pop();
         self.depth -= 1;
         let ret = ret?;
@@ -2055,6 +2410,28 @@ impl<'e, 'a> Interp<'e, 'a> {
             },
             ("std.collections::Map", "empty", None) => Map(Rc::new(Vec::new())),
             (_, "hash", Some(v)) => Int(self.hash(&v)),
+            (_, "to_data", Some(v)) => self.encode_value(&v),
+            (ty::DATA, "decode", Some(d)) => {
+                let id = self
+                    .env
+                    .generic_ids(c.module, &c.sig.generics)
+                    .pop()
+                    .unwrap_or_default();
+                let target = self.substs.last().and_then(|s| s.get(&id)).cloned();
+                match target {
+                    Some(t) if t.is_known() => match self.decode_value(&d, &t, "") {
+                        Ok(v) => wrap(res, "Ok", Some(v)),
+                        Err(e) => wrap(res, "Err", Some(e)),
+                    },
+                    _ => {
+                        return fail(
+                            "`decode` needs to know the type it decodes into",
+                            caller,
+                            span,
+                        );
+                    }
+                }
+            }
             (ty::INT, "zero", Some(_)) => Int(0),
             (ty::FLOAT, "zero", Some(_)) => Float(0.0),
             (ty::MAP, "remove", Some(Map(entries))) => {
@@ -2378,6 +2755,83 @@ pub(crate) fn float_text(s: &str) -> Option<f64> {
         return None;
     }
     s.parse().ok()
+}
+
+/// A `Data.Entry`.
+fn entry<'a>(key: &str, value: Value<'a>) -> Value<'a> {
+    let id = "std.data::Data::Entry";
+    data(
+        id,
+        id,
+        vec![("key".to_string(), text(key)), ("value".to_string(), value)],
+    )
+}
+
+/// A `Data.Entry`'s key and value.
+fn entry_parts<'a>(e: &Value<'a>) -> (String, Value<'a>) {
+    match e {
+        Value::Data { fields, .. } => {
+            let get = |n: &str| fields.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
+            let key = match get("key") {
+                Some(Value::Str(s)) => s.to_string(),
+                _ => String::new(),
+            };
+            (key, get("value").unwrap_or_else(unit))
+        }
+        _ => (String::new(), unit()),
+    }
+}
+
+fn data_error<'a>(path: &str, expected: &str, found: &str) -> Value<'a> {
+    let id = "std.data::Data::Error";
+    data(
+        id,
+        id,
+        vec![
+            ("path".to_string(), text(path)),
+            ("expected".to_string(), text(expected)),
+            ("found".to_string(), text(found)),
+        ],
+    )
+}
+
+/// `path.key`, or `key` at the root.
+fn join(path: &str, key: &str) -> String {
+    if path.is_empty() {
+        key.to_string()
+    } else {
+        format!("{path}.{key}")
+    }
+}
+
+/// A field's name in documents: its `@data(name: ...)`, or its own.
+pub(crate) fn document_name(f: &FieldDecl) -> String {
+    f.attributes
+        .iter()
+        .filter(|a| a.name.name == "data")
+        .flat_map(|a| &a.args)
+        .find_map(|arg| match &arg.value {
+            Lit::Str(s) if arg.label.name == "name" => Some(s.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| f.name.name.clone())
+}
+
+/// A document, briefly, for `Data.Error.found`.
+fn describe(d: &Value) -> String {
+    let Value::Data { ctor, fields, .. } = d else {
+        return d.to_string();
+    };
+    let payload = fields.first().map(|(_, x)| x);
+    match (ctor.rsplit("::").next().unwrap_or(""), payload) {
+        ("Null", _) => "null".to_string(),
+        ("Text", Some(Value::Str(s))) => format!("\"{s}\""),
+        ("Bytes", _) => "bytes".to_string(),
+        ("List", _) => "a list".to_string(),
+        ("Table", _) => "an object".to_string(),
+        (_, Some(x)) => x.to_string(),
+        _ => d.to_string(),
+    }
 }
 
 fn text<'a>(s: &str) -> Value<'a> {
