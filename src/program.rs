@@ -30,6 +30,7 @@ const STD: &[(&str, &str)] = &[
     ("std.random", include_str!("../std/random.writ")),
     ("std.time", include_str!("../std/time.writ")),
     ("std.toml", include_str!("../std/toml.writ")),
+    ("std.uuid", include_str!("../std/uuid.writ")),
     // Empty since its capabilities moved; `use std.sys.X` gets a fix (Q31).
     ("std.sys", include_str!("../std/sys.writ")),
 ];

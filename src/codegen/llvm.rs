@@ -92,6 +92,10 @@ impl V {
 /// Compiles `program` for the host machine with clang (`$CLANG`, or `clang`).
 pub fn object(program: &Program) -> Result<Vec<u8>, String> {
     let text = ir_text(program)?;
+    // For debugging the backend: keep a copy of the IR clang compiles.
+    if let Some(keep) = std::env::var_os("WRIT_LLVM_IR") {
+        let _ = std::fs::write(keep, &text);
+    }
     let scratch =
         super::Scratch::new().map_err(|e| format!("cannot create a build directory: {e}"))?;
     let (ll, obj) = (scratch.0.join("program.ll"), scratch.0.join("program.o"));

@@ -3393,6 +3393,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (BYTES, "to_list") => rt(RtOp::BytesToList(obj(ret)), args),
             (BYTES, "to_text") => rt(RtOp::BytesToText(obj(ret)), args),
             (checked::INT, "to_string") => rt(RtOp::Display(Ty::Int), args),
+            (checked::INT, "to_float") => rt(RtOp::IntToFloat, args),
             (checked::LIST, "len") => rt(RtOp::ListLen, args),
             (checked::LIST, "at") => rt(RtOp::ListAt, args),
             (checked::LIST, "push") => rt(RtOp::ListPush, args),

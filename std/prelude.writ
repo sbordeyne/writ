@@ -50,6 +50,9 @@ pub extern type Range<T>
 impl Int
     pub extern fn to_string(self) -> String
         intent "Decimal representation."
+
+    pub extern fn to_float(self) -> Float
+        intent "The nearest Float (ties to even); infinite beyond the largest finite one."
 end impl
 
 impl String

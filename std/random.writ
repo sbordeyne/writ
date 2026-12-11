@@ -10,3 +10,89 @@ impl Random
         ensures result >= low and result < high
         intent "A random integer in low..high. Test fakes are seeded, so a test run is reproducible."
 end impl
+
+impl Random
+    pub fn rng(self) -> Rng
+        intent "A seeded generator whose seed is drawn from this capability."
+    do
+        Rng.seeded(self.int(low: 0, high: 18_446_744_073_709_551_616))
+    end rng
+end impl
+
+pub record Rng
+    intent "A pure, seeded generator for simulations and tests: one seed gives the same numbers everywhere. A 64-bit linear congruential generator (Knuth's MMIX constants) whose top 32 bits are used; not for secrets, which need Random."
+    state: Int where 0..18_446_744_073_709_551_616
+end Rng
+
+impl Rng
+    pub fn seeded(seed: Int) -> Rng
+        intent "A generator starting from seed, taken modulo 2^64."
+    do
+        let s = seed % 18_446_744_073_709_551_616
+        Rng { state: if s < 0 then s + 18_446_744_073_709_551_616 else s end if }
+    end seeded
+
+    pub fn bits(var self) -> Int where 0..4_294_967_296
+        intent "The next 32 random bits."
+    do
+        self.state = (self.state * 6_364_136_223_846_793_005 + 1_442_695_040_888_963_407) % 18_446_744_073_709_551_616
+        self.state / 4_294_967_296
+    end bits
+
+    pub fn int(var self, low: Int, high: Int) -> Int
+        requires low < high
+        ensures result >= low and result < high
+        intent "A number in low..high, each equally likely: enough 32-bit draws to cover the range, redrawn when they fall in the uneven tail."
+    do
+        let range = high - low
+        var span = 4_294_967_296
+        var words = 1
+        while span < range do
+            span = span * 4_294_967_296
+            words = words + 1
+        end while
+        let limit = span - span % range
+        while true do
+            var x = 0
+            for _ in 0..words do
+                x = x * 4_294_967_296 + self.bits()
+            end for
+            if x < limit then
+                return low + x % range
+            end if
+        end while
+        low
+    end int
+
+    pub fn float(var self) -> Float
+        ensures result >= 0.0 and result < 1.0
+        intent "A number in 0.0..1.0 with 53 random bits, so every value is a multiple of 2^-53."
+    do
+        let x = self.bits() * 2_097_152 + self.bits() / 2_048
+        x.to_float() / 9_007_199_254_740_992.0
+    end float
+
+    pub fn pick<T>(var self, items: List<T>) -> T
+        requires items.len() > 0
+        intent "One of the items, each equally likely."
+    do
+        items.at(self.int(low: 0, high: items.len()))
+    end pick
+
+    pub fn shuffle<T>(var self, items: List<T>) -> List<T>
+        intent "The items in a random order, each order equally likely (Fisher-Yates)."
+    do
+        var out = items
+        var i = out.len() - 1
+        while i > 0
+            decreases i
+        do
+            let j = self.int(low: 0, high: i + 1)
+            let x = out.at(i)
+            out = out.set(index: i, item: out.at(j))
+            out = out.set(index: j, item: x)
+            i = i - 1
+        end while
+        out
+    end shuffle
+end impl

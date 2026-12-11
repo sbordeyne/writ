@@ -1,0 +1,121 @@
+use std.encoding.Hex
+use std.random.Random
+use std.time.Clock
+
+pub record Uuid
+    intent "A 128-bit universally unique identifier (RFC 9562), as its 16 bytes."
+    bytes: Bytes
+    invariant self.bytes.len() == 16
+end Uuid
+
+pub record Uuid.Error
+    intent "Why text is not a UUID: the position of the first character that does not fit."
+    at: Int where >= 0
+    message: String
+end Error
+
+impl Uuid
+    pub fn nil() -> Uuid
+        intent "The nil UUID, all zeros."
+    do
+        Uuid { bytes: Bytes.of([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) }
+    end nil
+
+    pub fn v4(random: Random) -> Uuid
+        ensures result.version() == 4
+        intent "A random UUID (version 4): 122 random bits."
+    do
+        var b: List<Int> = List.empty()
+        for _ in 0..16 do
+            b = b.push(random.int(low: 0, high: 256))
+        end for
+        Uuid.marked(bytes: b, version: 4)
+    end v4
+
+    pub fn v7(clock: Clock, random: Random) -> Uuid
+        ensures result.version() == 7
+        intent "A time-ordered UUID (version 7): the Unix time in milliseconds, then 74 random bits, so later ones sort after earlier ones."
+    do
+        let ms = clock.now()
+        var b: List<Int> = List.empty()
+        var scale = 1_099_511_627_776
+        for _ in 0..6 do
+            b = b.push(ms / scale % 256)
+            scale = scale / 256
+        end for
+        for _ in 6..16 do
+            b = b.push(random.int(low: 0, high: 256))
+        end for
+        Uuid.marked(bytes: b, version: 7)
+    end v7
+
+    pub fn parse(text: String) -> Result<Uuid, Uuid.Error>
+        intent "A UUID written as 8-4-4-4-12 hexadecimal digits, in either case."
+    do
+        let cs = text.codes()
+        if cs.len() != 36 then
+            return Err(Uuid.Error { at: if cs.len() < 36 then cs.len() else 36 end if, message: "a UUID has 36 characters" })
+        end if
+        var digits: List<Int> = List.empty()
+        for i in 0..36 do
+            let dash = i == 8 or i == 13 or i == 18 or i == 23
+            if dash != (cs.at(i) == 45) then
+                return Err(Uuid.Error { at: i, message: if dash then
+                    "expected -"
+                else
+                    "expected a hexadecimal digit"
+                end if })
+            end if
+            if not dash then
+                digits = digits.push(cs.at(i))
+            end if
+        end for
+        match Hex.decode(String.from_codes(digits).unwrap())
+        case Ok(b) then
+            Ok(Uuid { bytes: b })
+        case Err(e) then
+            let at = e.at + if e.at >= 20 then
+                4
+            else if e.at >= 16 then
+                3
+            else if e.at >= 12 then
+                2
+            else if e.at >= 8 then
+                1
+            else
+                0
+            end if
+            Err(Uuid.Error { at, message: "expected a hexadecimal digit" })
+        end match
+    end parse
+
+    pub fn version(self) -> Int where 0..16
+        intent "The version number, in the high half of the seventh byte."
+    do
+        self.bytes.at(6) / 16
+    end version
+
+    pub fn to_string(self) -> String
+        intent "The UUID as 8-4-4-4-12 lower-case hexadecimal digits."
+    do
+        let cs = Hex.encode(self.bytes).codes()
+        var out: List<Int> = List.empty()
+        for i in 0..32 do
+            if i == 8 or i == 12 or i == 16 or i == 20 then
+                out = out.push(45)
+            end if
+            out = out.push(cs.at(i))
+        end for
+        String.from_codes(out).unwrap()
+    end to_string
+
+    fn marked(bytes: List<Int>, version: Int where 0..16) -> Uuid
+        requires bytes.len() == 16
+        intent "16 bytes with the version and the RFC 9562 variant set."
+    do
+        var b = bytes
+        b = b.set(index: 6, item: b.at(6) % 16 + version * 16)
+        b = b.set(index: 8, item: b.at(8) % 64 + 128)
+        Uuid { bytes: Bytes.of(b) }
+    end marked
+end impl

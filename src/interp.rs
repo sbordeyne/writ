@@ -2497,6 +2497,10 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Some(List(xs)) => Bool(!xs.is_empty()),
                 _ => return missing(),
             },
+            (ty::INT, "to_float", Some(Int(n))) => Float(n as f64),
+            (ty::INT, "to_float", Some(Value::Big(n))) => {
+                Float(n.to_string().parse().unwrap_or(f64::INFINITY))
+            }
             (ty::INT, "to_string", Some(n @ (Int(_) | Value::Big(_)))) => {
                 Str(Rc::from(n.to_string().as_str()))
             }
@@ -2783,11 +2787,20 @@ impl<'e, 'a> Interp<'e, 'a> {
                 return self.environment(name, &scope, &arg, caller, span);
             }
             (RANDOM, "int", Some(Cap(..))) => match (arg(0), arg(1)) {
-                (Some(Int(lo)), Some(Int(hi))) if lo < hi => {
-                    self.random.0 ^= self.random.0 << 13;
-                    self.random.0 ^= self.random.0 >> 7;
-                    self.random.0 ^= self.random.0 << 17;
-                    Int(lo + (self.random.0 % (hi - lo) as u64) as i128)
+                (Some(Int(lo)), Some(Int(hi))) if lo < hi && hi.checked_sub(lo).is_some() => {
+                    let mut draw = || {
+                        self.random.0 ^= self.random.0 << 13;
+                        self.random.0 ^= self.random.0 >> 7;
+                        self.random.0 ^= self.random.0 << 17;
+                        self.random.0
+                    };
+                    let range = (hi - lo) as u128;
+                    // Ranges past 64 bits take two draws, as the compiled runtime does.
+                    let n = match u64::try_from(range) {
+                        Ok(r) => u128::from(draw() % r),
+                        Err(_) => ((u128::from(draw()) << 64) | u128::from(draw())) % range,
+                    };
+                    Int(lo + n as i128)
                 }
                 _ => return fail("`int` needs `low < high`, within 128 bits", caller, span),
             },

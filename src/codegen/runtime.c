@@ -497,12 +497,13 @@ void writ_int_release(int64_t w) {
     if (IS_BIG(w)) writ_release(BIG(w));
 }
 
-/* The value as an i128 when it fits in 64 bits of magnitude plus sign. */
+/* The value as an i128 when its magnitude fits in 127 bits. */
 static int small_enough(int64_t w, __int128 *out) {
     num x;
     unpack(w, &x);
-    if (x.n > 2) return 0;
-    uint64_t m = x.n == 0 ? 0 : x.d[0] | (x.n == 2 ? (uint64_t)x.d[1] << 32 : 0);
+    if (x.n > 4 || (x.n == 4 && x.d[3] >> 31)) return 0;
+    unsigned __int128 m = 0;
+    for (int i = (int)x.n - 1; i >= 0; i--) m = (m << 32) | x.d[i];
     *out = x.neg ? -(__int128)m : (__int128)m;
     return 1;
 }
@@ -1710,11 +1711,19 @@ static uint64_t rng_state;
 #endif
 
 /* `low` and `high` are Int words, with low < high. */
+static uint64_t rng_next(void) {
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 7;
+    rng_state ^= rng_state << 17;
+    return rng_state;
+}
+
 int64_t writ_random_int(int64_t low_word, int64_t high_word) {
     __int128 low, high;
-    if (!small_enough(low_word, &low) || !small_enough(high_word, &high) || high - low > (__int128)UINT64_MAX) {
+    if (!small_enough(low_word, &low) || !small_enough(high_word, &high) || high <= low ||
+        (low < 0 && high > (__int128)(((unsigned __int128)1 << 127) - 1) + low)) {
         fflush(stdout);
-        fputs("error: `int` needs `low < high`, within 64 bits in compiled code\n", stderr);
+        fputs("error: `int` needs `low < high`, within 128 bits\n", stderr);
         exit(101);
     }
     if (!rng_state) {
@@ -1724,14 +1733,19 @@ int64_t writ_random_int(int64_t low_word, int64_t high_word) {
         if (f) fclose(f);
         rng_state |= 1;
     }
-    rng_state ^= rng_state << 13;
-    rng_state ^= rng_state >> 7;
-    rng_state ^= rng_state << 17;
-    __int128 n = low + (__int128)(rng_state % (uint64_t)(high - low));
+    unsigned __int128 range = (unsigned __int128)(high - low), drawn;
+    if (range <= UINT64_MAX) {
+        drawn = rng_next() % (uint64_t)range;
+    } else {
+        /* Two draws past 64 bits, as the interpreter's fake does. */
+        unsigned __int128 hi_bits = rng_next();
+        drawn = ((hi_bits << 64) | rng_next()) % range;
+    }
+    __int128 n = low + (__int128)drawn;
     uint32_t d[4];
-    uint64_t m = n < 0 ? (uint64_t)-n : (uint64_t)n;
-    d[0] = (uint32_t)m, d[1] = (uint32_t)(m >> 32), d[2] = d[3] = 0;
-    return pack(n < 0, d, 2);
+    unsigned __int128 m = n < 0 ? (unsigned __int128)-n : (unsigned __int128)n;
+    d[0] = (uint32_t)m, d[1] = (uint32_t)(m >> 32), d[2] = (uint32_t)(m >> 64), d[3] = (uint32_t)(m >> 96);
+    return pack(n < 0, d, 4);
 }
 
 /* `code` is a small Int word (refined to 0..256). */
