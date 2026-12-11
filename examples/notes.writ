@@ -1,0 +1,119 @@
+use std.db.Db
+use std.http.Http
+use std.log.Log
+use std.net.Net
+
+pub fn filled(text: String) -> Bool
+    intent "True for text that is not empty or only spaces."
+do
+    not text.trim().is_empty()
+end filled
+
+pub record Note
+    intent "A short note, as the API stores and returns it."
+    id: Int where >= 1
+    title: String where filled
+    body: String
+end Note
+
+pub record NewNote
+    intent "What a client sends to create a note: the server picks the id."
+    title: String where filled
+    body: String
+end NewNote
+
+pub record NotePath
+    intent "The path of one note."
+    id: Int where >= 1
+end NotePath
+
+fn notes() -> Db.Table<Int, Note>
+    intent "The table notes live in."
+do
+    Db.Table { name: "notes" }
+end notes
+
+fn list_notes(db: Db.Read) -> Result<Http.Response, Http.Problem>
+    intent "Every note, oldest first."
+do
+    match notes().scan(db)
+    case Ok(all) then
+        Ok(Http.Response.json(status: 200, value: all))
+    case Err(_) then
+        Err(Http.Problem.unavailable("the database is unavailable"))
+    end match
+end list_notes
+
+fn show_note(req: Http.Request, db: Db.Read) -> Result<Http.Response, Http.Problem>
+    intent "One note by id, or 404."
+do
+    let path: NotePath = req.params_as()?
+    match notes().get(db: db, key: path.id)
+    case Ok(Some(entry)) then
+        Ok(Http.Response.json(status: 200, value: entry))
+    case Ok(None) then
+        Err(Http.Problem.not_found(f"no note {path.id}"))
+    case Err(_) then
+        Err(Http.Problem.unavailable("the database is unavailable"))
+    end match
+end show_note
+
+fn create_note(req: Http.Request, db: Db.Write, log: Log) -> Result<Http.Response, Http.Problem>
+    intent "Stores a new note under the next free id and returns it with 201."
+do
+    let new: NewNote = req.json()?
+    let existing = match notes().scan(db.read_only())
+    case Ok(all) then
+        all
+    case Err(_) then
+        return Err(Http.Problem.unavailable("the database is unavailable"))
+    end match
+    let entry = Note { id: existing.len() + 1, title: new.title, body: new.body }
+    match notes().put(db: db, key: entry.id, value: entry)
+    case Ok(_) then
+        log.info(message: "note created", fields: [Log.field(name: "id", value: entry.id)])
+        Ok(Http.Response.json(status: 201, value: entry))
+    case Err(_) then
+        Err(Http.Problem.unavailable("the database is unavailable"))
+    end match
+end create_note
+
+pub fn api(db: Db.Write, log: Log) -> Http.Router
+    intent "The notes API: list, show and create."
+do
+    Http.Router.new().route(pattern: "GET /notes", handler: fn(r) do Http.respond(list_notes(db.read_only())) end fn).route(
+        pattern: "GET /notes/{id}",
+        handler: fn(r) do Http.respond(show_note(req: r, db: db.read_only())) end fn
+    ).route(pattern: "POST /notes", handler: fn(r) do Http.respond(create_note(req: r, db: db, log: log)) end fn)
+end api
+
+pub fn main(listen: Net.Listen, db: Db.Write, log: Log) -> Result<Unit, String>
+    intent "Serves the notes API on port 8080 until stopped."
+do
+    log.info(message: "listening", fields: [Log.field(name: "port", value: 8_080)])
+    Http.serve(listen: listen, port: 8_080, router: api(db: db, log: log))
+end main
+
+fn call(app: Http.Router, method: String, target: String, body: String) -> Http.Response
+    intent "The app's answer to a request, as a client would send it."
+do
+    let text = f"{method} {target} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {body.to_bytes().len()}\r\n\r\n{body}"
+    app.handle(Http.parse_request(text.to_bytes()).unwrap())
+end call
+
+test "notes are created, listed and shown"(db: Db.Write, log: Log) do
+    let app = api(db: db, log: log)
+    let created = call(app: app, method: "POST", target: "/notes", body: "{\"title\": \"milk\", \"body\": \"2 litres\"}")
+    assert created.status == 201 and created.text_body() == "{\"id\":1,\"title\":\"milk\",\"body\":\"2 litres\"}"
+    assert call(app: app, method: "GET", target: "/notes/1", body: "").text_body() == created.text_body()
+    assert call(app: app, method: "GET", target: "/notes", body: "").text_body() == "[" + created.text_body() + "]"
+    assert log.entries() == ["{\"level\":\"INFO\",\"msg\":\"note created\",\"id\":1}"]
+end test
+
+test "bad requests are problems"(db: Db.Write, log: Log) do
+    let app = api(db: db, log: log)
+    assert call(app: app, method: "GET", target: "/notes/7", body: "").status == 404
+    assert call(app: app, method: "GET", target: "/notes/zero", body: "").status == 400
+    assert call(app: app, method: "POST", target: "/notes", body: "{\"title\": \"\", \"body\": \"x\"}").status == 422
+    assert call(app: app, method: "DELETE", target: "/notes/1", body: "").headers.get("Allow") == Some("GET, HEAD")
+end test

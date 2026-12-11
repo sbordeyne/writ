@@ -7,7 +7,7 @@ type checking with typed holes.
 
 * **Grammar:** [`GRAMMAR.md`](GRAMMAR.md) is the normative EBNF, plus the design rules behind it.
 * **Semantic diagnostics:** [`docs/DIAGNOSTICS.md`](docs/DIAGNOSTICS.md) (name resolution and type checking).
-* **Examples:** [`examples/bank.writ`](examples/bank.writ) and [`examples/algorithms.writ`](examples/algorithms.writ).
+* **Examples:** [`examples/bank.writ`](examples/bank.writ), [`examples/algorithms.writ`](examples/algorithms.writ), and [`examples/notes.writ`](examples/notes.writ), a JSON API served over HTTP (`writ build examples/notes.writ`, then `curl localhost:8080/notes`).
 * **Contributing / roadmap:** [`HANDOFF.md`](HANDOFF.md), [`CLAUDE.md`](CLAUDE.md), [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 ```writ

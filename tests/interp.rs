@@ -40,7 +40,11 @@ fn test(body: &str) -> String {
 
 #[test]
 fn the_examples_pass() {
-    for path in ["examples/bank.writ", "examples/algorithms.writ"] {
+    for path in [
+        "examples/bank.writ",
+        "examples/algorithms.writ",
+        "examples/notes.writ",
+    ] {
         let src = std::fs::read_to_string(path).unwrap();
         for (name, result) in run(&src) {
             assert_eq!(result, "ok", "{path}: test {name}");
