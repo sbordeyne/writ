@@ -14,7 +14,7 @@
   * a CLI.
 
   It is about 21,000 lines of Rust. The dependencies are `serde`, `serde_json` and Cranelift (D095).
-* **State:** after Iteration 19, 205 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 20, 207 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and both examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
@@ -37,8 +37,10 @@
   both examples run compiled, and so do tests taking capabilities (the runtime has the interpreter's fakes).
   Lists, maps, sets and records are updated in place when unique (`docs/design/codegen.md`). The standard
   library is designed (`docs/design/standard-library.md`, accepted); written in Writ so far: `Ord`, `Eq`,
-  `Hash`, `Num`, sorting and searching, `Set`, a hashed `Map`, `Heap`, `Deque`, `std.text` distances,
-  `std.math`, and `std.data` with `std.json`. `Bytes` is in the prelude, and HTTP bodies are bytes. Functions and
+  `Hash`, `Num`, sorting and searching, `Set`, a hashed `Map`, `Heap`, `Deque`, `SortedMap`, `std.text`
+  distances, `std.math`, `std.graph` (traversals, Dijkstra, A*), and `std.data` with `std.json`, whose
+  `Json.decode<T>` checks refinements and invariants through derived `ToData`/`FromData` (fields renamed
+  with `@data`). `Bytes` is in the prelude, and HTTP bodies are bytes. Functions and
   `while` loops can state a `decreases` measure, checked at runtime and proved by `writ verify`.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
@@ -210,9 +212,9 @@ Ranked by how much they will hurt the next milestones.
 12. **Integer literals are not range-checked.** The width of `Int` is undecided (Q2).
 13. ~~**`writ verify` proves partial correctness.**~~ *Resolved in Iteration 18: optional `decreases`
     clauses on functions and `while` loops are checked and proved (D117). Mutual recursion is not covered.*
-14. **Compiled code does not cover everything yet:** the `Db` capability, interfaces implemented by
-    primitives or generic types, and named functions with preconditions used as values are E0600 for
-    `writ build`; tests taking `Db` are skipped by `writ test --compiled`. `writ run` runs any program meanwhile. Linking needs a C compiler. `Net` under `writ
+14. **Compiled code does not cover everything yet:** interfaces implemented by primitives or generic
+    types, and named functions with preconditions used as values, are E0600 for `writ build`. Every
+    capability compiles; `Db` tables live in memory, as under `writ run`. `writ run` runs any program meanwhile. Linking needs a C compiler. `Net` under `writ
     run` speaks plain HTTP only: `https://` waits for TLS (D101, D112).
 
 ---
@@ -311,7 +313,7 @@ Each step ends green on the quality gate, with tests and docs updated.
   counting and capabilities for `main` (D108), exact `Int` (D110), lambdas, generics, interfaces, `var`
   parameters and `Map` (D111), `Fs` (D112), capability fakes in tests (D114), hashed maps and sets
   (D115), in-place records (D118), functions as values (D119), `Net` (D121), earlier releases
-  (D122). Next: `Db`, then LLVM. See `docs/design/codegen.md`.
+  (D122), typed documents (D126), `Db` (D127). Next: LLVM. See `docs/design/codegen.md`.
 
 ---
 

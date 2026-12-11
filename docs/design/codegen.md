@@ -140,7 +140,7 @@ flowchart LR
 * **In place:** `push`, `Map.insert`, `Set.insert`, `with` and field assignment update a value nobody else
   holds (D111, D115, D118); the backend releases temporaries after their last read so values become
   unique again.
-* **Next:** `Db`, then LLVM.
+* **Next:** LLVM.
 
 ## Questions
 
