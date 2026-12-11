@@ -3609,6 +3609,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (ENV, "args") => rt(RtOp::EnvArgs(obj(ret)), Vec::new()),
             (ENV, "get") => rt(RtOp::EnvGet(obj(ret)), args),
             (ENV, "only") => rt(RtOp::EnvOnly, args),
+            (ENV, "vars") => rt(RtOp::EnvVars(obj(ret)), args),
             (CLOCK, "now") => rt(RtOp::ClockNow, Vec::new()),
             (NET, "get" | "post") => rt(
                 RtOp::NetRequest {

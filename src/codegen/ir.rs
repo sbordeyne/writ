@@ -284,6 +284,8 @@ pub enum RtOp {
     EnvGet(usize),
     /// `env, names`: a narrowed `Env`.
     EnvOnly,
+    /// `env`: the visible variables, a `Map<String, String>` of type `n`.
+    EnvVars(usize),
     ClockNow,
     /// `fs, path`: `Fs.read`, a `Result` of type `n`.
     FsRead(usize),

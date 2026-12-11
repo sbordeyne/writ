@@ -1807,6 +1807,50 @@ obj *writ_env_get(const obj *env, const obj *name, const writ_desc *some, obj *n
     return some_text(some, none, value, value ? strlen(value) : 0);
 }
 
+typedef struct { obj *name, *value; } env_pair;
+
+static int by_name(const void *a, const void *b) {
+    return (int)writ_str_cmp(((const env_pair *)a)->name, ((const env_pair *)b)->name);
+}
+
+/* `env.vars()`: the visible variables, sorted by name, as a map. */
+obj *writ_env_vars(const obj *env, const writ_desc *map) {
+    env_pair *pairs = NULL;
+    size_t n = 0;
+#ifdef WRIT_TESTS
+    for (size_t i = 0; i < fake_vars_len; i += 2) {
+        if (!visible(env, fake_vars[i])) continue;
+        grow(&pairs, n, sizeof(env_pair));
+        writ_retain(fake_vars[i]);
+        writ_retain(fake_vars[i + 1]);
+        pairs[n++] = (env_pair){fake_vars[i], fake_vars[i + 1]};
+    }
+#else
+    extern char **environ;
+    for (char **e = environ; e && *e; e++) {
+        const char *eq = strchr(*e, '=');
+        if (!eq) continue;
+        obj *name = new_string(*e, (size_t)(eq - *e));
+        if (!visible(env, name)) {
+            writ_release(name);
+            continue;
+        }
+        pairs = realloc(pairs, (n + 1) * sizeof(env_pair));
+        if (!pairs) out_of_memory();
+        pairs[n++] = (env_pair){name, new_string(eq + 1, strlen(eq + 1))};
+    }
+#endif
+    if (n) qsort(pairs, n, sizeof(env_pair), by_name);
+    obj *m = writ_map_new(map);
+    for (size_t i = 0; i < n; i++) {
+        m = writ_map_insert_owned(m, (int64_t)pairs[i].name, (int64_t)pairs[i].value);
+        writ_release(pairs[i].name);
+        writ_release(pairs[i].value);
+    }
+    free(pairs);
+    return m;
+}
+
 /* The names both visible now and listed: the narrowed environment. */
 obj *writ_env_only(const obj *env, const obj *names) {
     obj *l = writ_list_new(names->desc, names->slots[0]);

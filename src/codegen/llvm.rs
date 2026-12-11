@@ -1396,6 +1396,10 @@ impl Gen<'_, '_> {
                 )?
             }
             RtOp::EnvOnly => self.call1("writ_env_only", &values)?,
+            RtOp::EnvVars(map) => {
+                let desc = self.desc_value(map, 0);
+                self.call1("writ_env_vars", &[values[0].clone(), desc])?
+            }
             RtOp::ClockNow => {
                 let ms = self.call1("writ_clock_now", &[])?;
                 self.small_int(&ms)

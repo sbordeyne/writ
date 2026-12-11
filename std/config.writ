@@ -1,0 +1,154 @@
+use std.collections.Map
+use std.data.Data
+use std.data.FromData
+use std.env.Env
+
+pub extern type Config
+    intent "Configuration from the environment: .env files, and variables decoded into a typed record (twelve-factor style)."
+
+pub enum Config.Error
+    intent "Why a .env file does not parse (line from 1), or why the variables do not fit the type."
+    Syntax { line: Int where >= 1, message: String }
+    Shape(Data.Error)
+end Error
+
+impl Config
+    pub fn dotenv(text: String) -> Result<Map<String, String>, Config.Error>
+        intent "The variables of a .env file: NAME=value lines, optionally after export, # comments and blank lines skipped. A value in double quotes reads \\n, \\t, \\\" and \\\\ escapes; one in single quotes is literal; an unquoted one is trimmed and ends at \" #\". A later line replaces an earlier one."
+    do
+        var out: Map<String, String> = Map.empty()
+        var line_no = 0
+        for raw in text.lines() do
+            line_no = line_no + 1
+            var line = raw.trim()
+            if line.is_empty() or line.starts_with("#") then
+                continue
+            end if
+            if line.starts_with("export ") then
+                line = line.slice(from: 7, to: line.len()).trim()
+            end if
+            let eq = line.find("=")
+            if eq.is_none() then
+                return Err(Config.Error.Syntax { line: line_no, message: "expected NAME=value" })
+            end if
+            let name = line.slice(from: 0, to: eq.unwrap()).trim()
+            if not Config.name_ok(name) then
+                return Err(
+                    Config.Error.Syntax { line: line_no, message: f"{name} is not a variable name: letters, digits and _, not starting with a digit" }
+                )
+            end if
+            let rest = line.slice(from: eq.unwrap() + 1, to: line.len()).trim()
+            let value = Config.value(text: rest, line: line_no)?
+            out = out.insert(key: name, value: value)
+        end for
+        Ok(out)
+    end dotenv
+
+    pub fn from_vars<T: FromData>(vars: Map<String, String>, prefix: String) -> Result<T, Config.Error>
+        intent "The variables starting with prefix as a value of type T: the rest of each name, lower-cased, is a field (APP_PORT is port for the prefix APP_), a double underscore goes down into a nested record (APP_DB__HOST is db.host), and values are read by Data.decode_text. Other variables are ignored."
+    do
+        var root: List<Data.Entry> = List.empty()
+        for name in vars.keys() do
+            if not name.starts_with(prefix) or name.len() == prefix.len() then
+                continue
+            end if
+            let path = name.slice(from: prefix.len(), to: name.len()).to_lower().split("__")
+            root = Config.put(entries: root, path: path, at: 0, value: vars.get(name).unwrap())
+        end for
+        match Data.Table(root).decode_text()
+        case Ok(value) then
+            Ok(value)
+        case Err(e) then
+            Err(Config.Error.Shape(e))
+        end match
+    end from_vars
+
+    pub fn from_env<T: FromData>(env: Env, prefix: String) -> Result<T, Config.Error>
+        intent "The environment's variables starting with prefix as a value of type T, as from_vars reads them."
+    do
+        Config.from_vars(vars: env.vars(), prefix: prefix)
+    end from_env
+
+    fn put(entries: List<Data.Entry>, path: List<String>, at: Int, value: String) -> List<Data.Entry>
+        intent "entries with value stored under path, making tables on the way."
+    do
+        let key = path.at(at)
+        if at + 1 == path.len() then
+            return entries.push(Data.Entry { key, value: Data.Text(value) })
+        end if
+        for i in 0..entries.len() do
+            if entries.at(i).key == key then
+                match entries.at(i).value
+                case Table(inner) then
+                    let updated = Config.put(entries: inner, path: path, at: at + 1, value: value)
+                    return entries.set(index: i, item: Data.Entry { key, value: Data.Table(updated) })
+                case _ then
+                    return entries
+                end match
+            end if
+        end for
+        entries.push(Data.Entry { key, value: Data.Table(Config.put(entries: [], path: path, at: at + 1, value: value)) })
+    end put
+
+    fn value(text: String, line: Int where >= 1) -> Result<String, Config.Error>
+        intent "A value as written after =."
+    do
+        if text.starts_with("'") then
+            if text.len() < 2 or not text.ends_with("'") then
+                return Err(Config.Error.Syntax { line, message: "an unclosed '" })
+            end if
+            return Ok(text.slice(from: 1, to: text.len() - 1))
+        end if
+        if text.starts_with("\"") then
+            let cs = text.codes()
+            var out: List<Int> = List.empty()
+            var i = 1
+            while i < cs.len()
+                decreases cs.len() - i
+            do
+                let c = cs.at(i)
+                if c == 34 then
+                    return Ok(String.from_codes(out).unwrap())
+                end if
+                if c == 92 and i + 1 < cs.len() then
+                    let e = cs.at(i + 1)
+                    out = out.push(if e == 110 then
+                        10
+                    else if e == 116 then
+                        9
+                    else if e == 114 then
+                        13
+                    else
+                        e
+                    end if)
+                    i = i + 2
+                else
+                    out = out.push(c)
+                    i = i + 1
+                end if
+            end while
+            return Err(Config.Error.Syntax { line, message: "an unclosed \"" })
+        end if
+        match text.find(" #")
+        case Some(k) then
+            Ok(text.slice(from: 0, to: k).trim())
+        case None then
+            Ok(text)
+        end match
+    end value
+
+    fn name_ok(name: String) -> Bool
+        intent "True for a variable name: letters, digits and _, not starting with a digit."
+    do
+        let cs = name.codes()
+        if cs.len() == 0 or (cs.at(0) >= 48 and cs.at(0) <= 57) then
+            return false
+        end if
+        for c in cs do
+            if not ((c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95) then
+                return false
+            end if
+        end for
+        true
+    end name_ok
+end impl

@@ -127,6 +127,7 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_env_args", &['p'], &['p']),
     ("writ_env_get", &['p', 'p', 'p', 'p'], &['p']),
     ("writ_env_only", &['p', 'p'], &['p']),
+    ("writ_env_vars", &['p', 'p'], &['p']),
     ("writ_clock_now", &[], &['i']),
     ("writ_fs_read", &['p', 'p', 'p'], &['p']),
     ("writ_fs_write", &['p', 'p', 'p', 'p'], &['p']),
@@ -1585,6 +1586,11 @@ impl Gen<'_, '_, '_> {
                 self.call1("writ_env_get", &[values[0], values[1], some, none])?
             }
             RtOp::EnvOnly => self.call1("writ_env_only", &values)?,
+            RtOp::EnvVars(map) => {
+                let desc_id = self.backend.desc(map, 0)?;
+                let desc = self.data_addr(desc_id);
+                self.call1("writ_env_vars", &[values[0], desc])?
+            }
             RtOp::ClockNow => {
                 let ms = self.call1("writ_clock_now", &[])?;
                 self.b.ins().ishl_imm_u(ms, 1)

@@ -3373,6 +3373,21 @@ impl<'e, 'a> Interp<'e, 'a> {
         let real = self.host == Host::Real;
         Ok(match name {
             "args" => Value::List(Rc::new(self.args.iter().map(|a| text(a)).collect())),
+            "vars" => {
+                let mut pairs: Vec<(String, String)> = if real {
+                    std::env::vars().collect()
+                } else {
+                    self.vars
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect()
+                };
+                pairs.retain(|(k, _)| visible(k));
+                pairs.sort();
+                Value::Map(Rc::new(
+                    pairs.iter().map(|(k, v)| (text(k), text(v))).collect(),
+                ))
+            }
             "get" => {
                 let found = match visible(&given) {
                     true if real => std::env::var(&given).ok(),

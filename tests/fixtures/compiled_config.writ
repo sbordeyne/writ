@@ -1,0 +1,57 @@
+use std.collections.Map
+use std.config.Config
+use std.env.Env
+
+pub record Db
+    intent "A database to connect to."
+    host: String
+    port: Int where 1..65_536
+end Db
+
+pub record Settings
+    intent "An application's settings."
+    name: String
+    debug: Bool
+    db: Db
+    workers: Option<Int>
+end Settings
+
+fn shown(r: Result<Settings, Config.Error>) -> String
+    intent "The settings or the error."
+do
+    match r
+    case Ok(s) then
+        f"{s}"
+    case Err(e) then
+        f"{e}"
+    end match
+end shown
+
+test "dotenv files" do
+    let text = "# settings\nexport APP_NAME=demo\nAPP_DEBUG = true # inline\nAPP_DB__HOST=\"db.local\\tx\"\nAPP_DB__PORT='5432'\n\nOTHER=1\n"
+    let vars = Config.dotenv(text).unwrap()
+    assert vars.get("APP_NAME") == Some("demo") and vars.get("APP_DEBUG") == Some("true")
+    assert vars.get("APP_DB__HOST") == Some("db.local\tx") and vars.get("APP_DB__PORT") == Some("5432")
+    assert shown(Config.from_vars(vars: vars, prefix: "APP_")) == "Settings { name: demo, debug: true, db: Db { host: db.local\tx, port: 5432 }, workers: None }"
+    assert Config.dotenv("1X=2").is_err() and Config.dotenv("A=\"open").is_err()
+end test
+
+test "variables that do not fit" do
+    let vars = Map.empty().insert(key: "APP_NAME", value: "x").insert(key: "APP_DEBUG", value: "no").insert(
+        key: "APP_DB__HOST",
+        value: "h"
+    ).insert(key: "APP_DB__PORT", value: "1")
+    assert shown(Config.from_vars(vars: vars, prefix: "APP_")) == "Shape(Error { path: debug, expected: Bool, found: \"no\" })"
+end test
+
+test "the environment"(env: Env) do
+    env.set(name: "SVC_NAME", value: "api")
+    env.set(name: "SVC_DEBUG", value: "false")
+    env.set(name: "SVC_DB__HOST", value: "pg")
+    env.set(name: "SVC_DB__PORT", value: "6543")
+    env.set(name: "SVC_WORKERS", value: "8")
+    env.set(name: "UNRELATED", value: "?")
+    assert env.vars().keys() == ["SVC_DB__HOST", "SVC_DB__PORT", "SVC_DEBUG", "SVC_NAME", "SVC_WORKERS", "UNRELATED"]
+    assert shown(Config.from_env(env: env, prefix: "SVC_")) == "Settings { name: api, debug: false, db: Db { host: pg, port: 6543 }, workers: Some(8) }"
+    assert env.only(["SVC_NAME"]).vars().len() == 1
+end test
