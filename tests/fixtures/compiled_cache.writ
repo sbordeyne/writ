@@ -1,0 +1,37 @@
+use std.cache.Cache
+use std.time.Time
+
+test "least recently used" do
+    var c: Cache.Lru<String, Int> = Cache.lru(2)
+    c.put(key: "a", value: 1)
+    c.put(key: "b", value: 2)
+    assert c.get("a") == Some(1)
+    c.put(key: "c", value: 3)
+    assert c.peek("b") == None and c.contains("a") and c.contains("c")
+    assert c.keys() == ["a", "c"]
+    c.put(key: "a", value: 10)
+    assert c.keys() == ["c", "a"] and c.len() == 2 and c.peek("a") == Some(10)
+    c.remove("c")
+    assert c.keys() == ["a"]
+end test
+
+test "expiry" do
+    var c: Cache.Ttl<String, String> = Cache.ttl(capacity: 10, time_to_live: Time.seconds(30))
+    let start = Time.Instant { nanos: 0 }
+    c.put(key: "token", value: "x", now: start)
+    assert c.get(key: "token", now: start.plus(Time.seconds(29))) == Some("x")
+    assert c.get(key: "token", now: start.plus(Time.seconds(30))) == None
+    assert c.len() == 0
+end test
+
+test "many entries stay bounded" do
+    var c: Cache.Lru<Int, Int> = Cache.lru(100)
+    for i in 0..5_000 do
+        c.put(key: i, value: i * i)
+        if i % 3 == 0 then
+            let kept = c.get(i / 2)
+            assert kept.is_none() or kept == Some(i / 2 * (i / 2))
+        end if
+    end for
+    assert c.len() == 100 and c.peek(4_999) == Some(24_990_001)
+end test

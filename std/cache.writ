@@ -1,0 +1,157 @@
+use std.collections.Map
+use std.collections.SortedMap
+use std.time.Time
+
+pub extern type Cache
+    intent "Caches as pure values a function threads through (var self): what to evict when full is the policy."
+
+pub record Cache.Slot<V>
+    intent "A cached value, when it was last used, and when it expires (nanoseconds since 1970; -1 for never)."
+    value: V
+    used: Int
+    expires: Int
+end Slot
+
+pub record Cache.Lru<K, V>
+    intent "A cache of at most capacity entries that evicts the least recently used one. get, put and remove take O(log n)."
+    capacity: Int where >= 1
+    slots: Map<K, Cache.Slot<V>>
+    order: SortedMap<Int, K>
+    tick: Int
+end Lru
+
+pub record Cache.Ttl<K, V>
+    intent "A cache whose entries expire time_to_live after they were put, and which evicts the least recently used one when full. The current time is passed in, so the value stays pure."
+    lru: Cache.Lru<K, V>
+    time_to_live: Time.Duration
+end Ttl
+
+impl Cache
+    pub fn lru<K, V>(capacity: Int where >= 1) -> Cache.Lru<K, V>
+        intent "An empty least-recently-used cache."
+    do
+        Cache.Lru { capacity, slots: Map.empty(), order: SortedMap.empty(), tick: 0 }
+    end lru
+
+    pub fn ttl<K, V>(capacity: Int where >= 1, time_to_live: Time.Duration) -> Cache.Ttl<K, V>
+        intent "An empty cache with expiry."
+    do
+        Cache.Ttl { lru: Cache.lru(capacity), time_to_live }
+    end ttl
+end impl
+
+impl<K: Eq + Hash, V> Cache.Lru<K, V>
+    pub fn len(self) -> Int where >= 0
+        intent "The number of entries."
+    do
+        self.slots.len()
+    end len
+
+    pub fn contains(self, key: K) -> Bool
+        intent "True if key has an entry; does not count as a use."
+    do
+        self.slots.contains(key)
+    end contains
+
+    pub fn peek(self, key: K) -> Option<V>
+        intent "The value under key, without counting as a use."
+    do
+        match self.slots.get(key)
+        case Some(s) then
+            Some(s.value)
+        case None then
+            None
+        end match
+    end peek
+
+    pub fn get(var self, key: K) -> Option<V>
+        intent "The value under key, which becomes the most recently used."
+    do
+        match self.slots.get(key)
+        case Some(s) then
+            self.touch(key: key, slot: s)
+            Some(s.value)
+        case None then
+            None
+        end match
+    end get
+
+    pub fn put(var self, key: K, value: V)
+        intent "Stores value under key as the most recently used entry, evicting the least recently used one if the cache is full."
+    do
+        self.put_until(key: key, value: value, expires: -1)
+    end put
+
+    pub fn remove(var self, key: K)
+        intent "Removes key's entry, if any."
+    do
+        match self.slots.get(key)
+        case Some(s) then
+            self.order.remove(s.used)
+            self.slots = self.slots.remove(key)
+        case None then
+            return
+        end match
+    end remove
+
+    pub fn keys(self) -> List<K>
+        intent "The keys from least to most recently used."
+    do
+        self.order.values()
+    end keys
+
+    fn put_until(var self, key: K, value: V, expires: Int)
+        intent "put, with an expiry time."
+    do
+        self.remove(key)
+        if self.slots.len() >= self.capacity then
+            match self.order.first()
+            case Some(oldest) then
+                self.remove(self.order.get(oldest).unwrap())
+            case None then
+                return
+            end match
+        end if
+        self.tick = self.tick + 1
+        self.slots = self.slots.insert(key: key, value: Cache.Slot { value, used: self.tick, expires })
+        self.order.insert(key: self.tick, value: key)
+    end put_until
+
+    fn touch(var self, key: K, slot: Cache.Slot<V>)
+        intent "Makes key the most recently used."
+    do
+        self.order.remove(slot.used)
+        self.tick = self.tick + 1
+        self.order.insert(key: self.tick, value: key)
+        self.slots = self.slots.insert(key: key, value: slot with { used: self.tick })
+    end touch
+end impl
+
+impl<K: Eq + Hash, V> Cache.Ttl<K, V>
+    pub fn len(self) -> Int where >= 0
+        intent "The number of entries, expired ones included until they are looked up."
+    do
+        self.lru.len()
+    end len
+
+    pub fn get(var self, key: K, now: Time.Instant) -> Option<V>
+        intent "The value under key if it has not expired at now, which makes it the most recently used; an expired entry is removed."
+    do
+        match self.lru.slots.get(key)
+        case Some(s) then
+            if s.expires >= 0 and now.nanos >= s.expires then
+                self.lru.remove(key)
+                return None
+            end if
+            self.lru.get(key)
+        case None then
+            None
+        end match
+    end get
+
+    pub fn put(var self, key: K, value: V, now: Time.Instant)
+        intent "Stores value under key until time_to_live after now."
+    do
+        self.lru.put_until(key: key, value: value, expires: now.nanos + self.time_to_live.nanos)
+    end put
+end impl
