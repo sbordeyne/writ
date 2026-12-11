@@ -1,0 +1,36 @@
+use std.bits.Bits
+use std.crypto.Crypto
+use std.crypto.Hmac
+use std.crypto.Sha256
+use std.encoding.Hex
+use std.hash.Checksum
+
+test "bits" do
+    assert Bits.bit_and(a: 12, b: 10) == 8 and Bits.bit_or(a: 12, b: 10) == 14 and Bits.xor(a: 12, b: 10) == 6
+    assert Bits.bit_not(a: 0) == 18_446_744_073_709_551_615
+    assert Bits.shift_left(a: 18_446_744_073_709_551_615, by: 4) == 18_446_744_073_709_551_600
+    assert Bits.shift_right(a: 256, by: 4) == 16
+    assert Bits.rotate_left(a: 9_223_372_036_854_775_808, by: 1) == 1 and Bits.rotate_right(a: 1, by: 1) == 9_223_372_036_854_775_808
+    assert Bits.count_ones(a: 255) == 8 and Bits.count_ones(a: 0) == 0
+end test
+
+test "checksums" do
+    let t = "The quick brown fox jumps over the lazy dog".to_bytes()
+    assert Checksum.crc32(t) == 1_095_738_169 and Checksum.crc32(Bytes.empty()) == 0
+    assert Checksum.fnv1a_32(t) == 76_545_936
+    assert Checksum.fnv1a_64(t) == 17_580_284_887_202_820_368
+end test
+
+test "sha-256 and hmac" do
+    assert Hex.encode(Sha256.digest(Bytes.empty())) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert Hex.encode(Sha256.digest("abc".to_bytes())) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_bytes()
+    assert Hex.encode(Sha256.digest(long)) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    let mac = Hmac.sha256(key: "key".to_bytes(), message: "The quick brown fox jumps over the lazy dog".to_bytes())
+    assert Hex.encode(mac) == "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+    assert Crypto.equal(a: mac, b: mac) and not Crypto.equal(a: mac, b: Sha256.digest(Bytes.empty()))
+end test
+
+test "a word out of range breaks the refinement" do
+    assert Bits.xor(a: -1, b: 0) == 0
+end test

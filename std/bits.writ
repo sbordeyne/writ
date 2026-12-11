@@ -1,0 +1,34 @@
+pub type Word = Int where 0..18_446_744_073_709_551_616
+    intent "An unsigned 64-bit word, as bit operations take it."
+
+pub extern type Bits
+    intent "Bit operations on unsigned 64-bit words (Word): Writ has no bitwise operators. Results stay words: shifts and rotations work modulo 2^64."
+
+impl Bits
+    pub extern fn bit_and(a: Word, b: Word) -> Word
+        intent "The bits set in both a and b."
+
+    pub extern fn bit_or(a: Word, b: Word) -> Word
+        intent "The bits set in a or b."
+
+    pub extern fn xor(a: Word, b: Word) -> Word
+        intent "The bits set in exactly one of a and b."
+
+    pub extern fn bit_not(a: Word) -> Word
+        intent "Every bit of a flipped (2^64 - 1 - a)."
+
+    pub extern fn shift_left(a: Word, by: Int where 0..64) -> Word
+        intent "a moved by bits towards the high end; bits past the 64th are lost."
+
+    pub extern fn shift_right(a: Word, by: Int where 0..64) -> Word
+        intent "a moved by bits towards the low end; the low bits are lost."
+
+    pub extern fn rotate_left(a: Word, by: Int where 0..64) -> Word
+        intent "a rotated by bits towards the high end, the high bits coming back at the low end."
+
+    pub extern fn rotate_right(a: Word, by: Int where 0..64) -> Word
+        intent "a rotated by bits towards the low end, the low bits coming back at the high end."
+
+    pub extern fn count_ones(a: Word) -> Int where 0..65
+        intent "The number of bits set."
+end impl

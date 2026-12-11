@@ -17,6 +17,7 @@ use std::rc::Rc;
 const NET: &str = "std.net::Net";
 const CLOCK: &str = "std.time::Clock";
 const RANDOM: &str = "std.random::Random";
+const BITS: &str = "std.bits::Bits";
 const FS: &str = "std.fs::Fs";
 const FS_READ: &str = "std.fs::Fs::Read";
 const FS_ERROR: &str = "std.fs::Fs::Error";
@@ -2536,6 +2537,13 @@ impl<'e, 'a> Interp<'e, 'a> {
             (ty::STRING, "codes", Some(Str(s))) => List(Rc::new(
                 s.chars().map(|c| Int(i128::from(u32::from(c)))).collect(),
             )),
+            (BITS, op, None) => {
+                let word = |v: Option<Value<'a>>| match v {
+                    Some(Int(n)) => n as u64,
+                    _ => 0,
+                };
+                Int(i128::from(bits(op, word(arg(0)), word(arg(1)))))
+            }
             (ty::STRING, "from_codes", None) => {
                 let mut out = String::new();
                 let mut ok = true;
@@ -4087,4 +4095,20 @@ fn float_fn(name: &str, x: f64, other: Option<Value>) -> Option<f64> {
         "round" => x.round(),
         _ => return None,
     })
+}
+
+/// `Bits` operations on 64-bit words (`std.bits`); `b` is the shift for shifts.
+pub(crate) fn bits(op: &str, a: u64, b: u64) -> u64 {
+    let by = (b % 64) as u32;
+    match op {
+        "bit_and" => a & b,
+        "bit_or" => a | b,
+        "xor" => a ^ b,
+        "bit_not" => !a,
+        "shift_left" => a.checked_shl(by).unwrap_or(0),
+        "shift_right" => a.checked_shr(by).unwrap_or(0),
+        "rotate_left" => a.rotate_left(by),
+        "rotate_right" => a.rotate_right(by),
+        _ => u64::from(a.count_ones()),
+    }
 }

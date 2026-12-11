@@ -54,6 +54,7 @@ const CAPABILITY: &str = "std.prelude::Capability";
 const MAP: &str = "std.collections::Map";
 const SET: &str = "std.collections::Set";
 const BYTES: &str = "std.prelude::Bytes";
+const BITS: &str = "std.bits::Bits";
 const SORTED: &str = "std.prelude::sorted";
 const NONEMPTY: &str = "std.prelude::nonempty";
 
@@ -2887,6 +2888,39 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 let args = values.into_iter().map(|(_, v, _)| v).collect();
                 let op = RtOp::StrFromCodes(opt);
                 return Ok(cx.set(ret, Rvalue::Runtime { op, args }));
+            }
+            if owner.0 == BITS {
+                let code = [
+                    "bit_and",
+                    "bit_or",
+                    "xor",
+                    "bit_not",
+                    "shift_left",
+                    "shift_right",
+                    "rotate_left",
+                    "rotate_right",
+                    "count_ones",
+                ]
+                .iter()
+                .position(|n| *n == name.name)
+                .ok_or_else(|| self.unsupported(m, name.span, "this bit operation"))?;
+                let method = self
+                    .find_method(owner, &name.name)
+                    .ok_or_else(|| self.unsupported(m, name.span, "this bit operation"))?;
+                let values = self.args(cx, args)?;
+                let bound = self.checks(
+                    cx,
+                    method.module,
+                    method.sig,
+                    None,
+                    values,
+                    e.span,
+                    Subst::new(),
+                )?;
+                let mut args: Vec<Operand> = bound.into_iter().map(Operand::Local).collect();
+                args.resize(2, Operand::Int(0));
+                let op = RtOp::Bits(code as i64);
+                return Ok(cx.set(Ty::Int, Rvalue::Runtime { op, args }));
             }
             if owner.0 == BYTES && matches!(name.name.as_str(), "empty" | "of") {
                 let bt = self.ty_of(cx, e)?;

@@ -12,14 +12,17 @@ use std::path::Path;
 /// The standard library stubs, compiled into the binary.
 const STD: &[(&str, &str)] = &[
     ("std.prelude", include_str!("../std/prelude.writ")),
+    ("std.bits", include_str!("../std/bits.writ")),
     ("std.collections", include_str!("../std/collections.writ")),
     ("std.console", include_str!("../std/console.writ")),
+    ("std.crypto", include_str!("../std/crypto.writ")),
     ("std.csv", include_str!("../std/csv.writ")),
     ("std.data", include_str!("../std/data.writ")),
     ("std.encoding", include_str!("../std/encoding.writ")),
     ("std.env", include_str!("../std/env.writ")),
     ("std.db", include_str!("../std/db.writ")),
     ("std.graph", include_str!("../std/graph.writ")),
+    ("std.hash", include_str!("../std/hash.writ")),
     ("std.json", include_str!("../std/json.writ")),
     ("std.math", include_str!("../std/math.writ")),
     ("std.money", include_str!("../std/money.writ")),

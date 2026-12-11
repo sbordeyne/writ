@@ -1,0 +1,48 @@
+use std.bits.Bits
+
+pub extern type Checksum
+    intent "Non-cryptographic checksums and hashes of bytes, as other tools compute them (std.crypto has the cryptographic ones)."
+
+impl Checksum
+    pub fn crc32(bytes: Bytes) -> Int where 0..4_294_967_296
+        intent "CRC-32 (IEEE 802.3, as zlib, gzip and PNG use it): reflected polynomial 0xEDB88320, initial and final value 0xFFFFFFFF."
+    do
+        var table: List<Int> = List.with_capacity(256)
+        for n in 0..256 do
+            var c = n
+            for _ in 0..8 do
+                c = if c % 2 == 1 then
+                    Bits.xor(a: c / 2, b: 3_988_292_384)
+                else
+                    c / 2
+                end if
+            end for
+            table = table.push(c)
+        end for
+        var crc = 4_294_967_295
+        for i in 0..bytes.len() do
+            crc = Bits.xor(a: table.at(Bits.xor(a: crc, b: bytes.at(i)) % 256), b: crc / 256)
+        end for
+        Bits.xor(a: crc, b: 4_294_967_295)
+    end crc32
+
+    pub fn fnv1a_32(bytes: Bytes) -> Int where 0..4_294_967_296
+        intent "32-bit FNV-1a."
+    do
+        var h = 2_166_136_261
+        for i in 0..bytes.len() do
+            h = Bits.xor(a: h, b: bytes.at(i)) * 16_777_619 % 4_294_967_296
+        end for
+        h
+    end fnv1a_32
+
+    pub fn fnv1a_64(bytes: Bytes) -> Int where 0..18_446_744_073_709_551_616
+        intent "64-bit FNV-1a."
+    do
+        var h = 14_695_981_039_346_656_037
+        for i in 0..bytes.len() do
+            h = Bits.xor(a: h, b: bytes.at(i)) * 1_099_511_628_211 % 18_446_744_073_709_551_616
+        end for
+        h
+    end fnv1a_64
+end impl

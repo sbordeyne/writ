@@ -714,6 +714,28 @@ obj *writ_str_to_float(const obj *s, const writ_desc *ok, const writ_desc *err) 
     return r;
 }
 
+/* `std.bits` on 64-bit words (refined to 0..2^64, so they fit in 127 bits). */
+int64_t writ_bits(int64_t op, int64_t aw, int64_t bw) {
+    __int128 a128 = 0, b128 = 0;
+    small_enough(aw, &a128);
+    small_enough(bw, &b128);
+    uint64_t a = (uint64_t)a128, b = (uint64_t)b128, r;
+    unsigned by = (unsigned)(b % 64);
+    switch (op) {
+    case 0: r = a & b; break;
+    case 1: r = a | b; break;
+    case 2: r = a ^ b; break;
+    case 3: r = ~a; break;
+    case 4: r = b >= 64 ? 0 : a << by; break;
+    case 5: r = b >= 64 ? 0 : a >> by; break;
+    case 6: r = by ? (a << by) | (a >> (64 - by)) : a; break;
+    case 7: r = by ? (a >> by) | (a << (64 - by)) : a; break;
+    default: r = (uint64_t)__builtin_popcountll(a);
+    }
+    uint32_t d[2] = {(uint32_t)r, (uint32_t)(r >> 32)};
+    return pack(0, d, 2);
+}
+
 /* `x.to_int()`: the whole part as an exact Int word, toward zero. */
 obj *writ_float_to_int(double x, const writ_desc *ok, const writ_desc *err) {
     if (!isfinite(x)) {

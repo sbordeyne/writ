@@ -65,6 +65,7 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("ceil", &['f'], &['f']),
     ("round", &['f'], &['f']),
     ("writ_float_to_int", &['f', 'p', 'p'], &['p']),
+    ("writ_bits", &['i', 'i', 'i'], &['i']),
     ("writ_alloc", &['p', 'i'], &['p']),
     ("writ_retain", &['p'], &[]),
     ("writ_release", &['p'], &[]),
@@ -1412,6 +1413,10 @@ impl Gen<'_, '_, '_> {
             RtOp::DataDescribe => self.call1("writ_data_describe", &values)?,
             RtOp::IntToFloat => self.call1("writ_int_to_float", &values)?,
             RtOp::FloatMath(name) => self.call1(name, &values)?,
+            RtOp::Bits(code) => {
+                let c = self.b.ins().iconst(types::I64, code);
+                self.call1("writ_bits", &[c, values[0], values[1]])?
+            }
             RtOp::FloatToInt(res) => {
                 let ok = self.backend.desc(res, 0)?;
                 let err = self.backend.desc(res, 1)?;

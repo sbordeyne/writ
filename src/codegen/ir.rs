@@ -243,6 +243,10 @@ pub enum RtOp {
     FloatMath(&'static str),
     /// `x.to_int()`, a `Result<Int, String>` of type `n`.
     FloatToInt(usize),
+    /// A `std.bits` operation on two words (the second unused by `bit_not`
+    /// and `count_ones`): 0 and, 1 or, 2 xor, 3 not, 4 shift left, 5 shift
+    /// right, 6 rotate left, 7 rotate right, 8 count ones.
+    Bits(i64),
     /// `Bytes.empty()`, `Bytes.of(items)` and `text.to_bytes()`.
     BytesEmpty,
     BytesOf,
