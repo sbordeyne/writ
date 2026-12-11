@@ -113,6 +113,8 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_bytes_concat", &['p', 'p'], &['p']),
     ("writ_bytes_to_list", &['p', 'p'], &['p']),
     ("writ_bytes_to_text", &['p', 'p', 'p', 'p'], &['p']),
+    ("writ_log_emit", &['i', 'p', 'p'], &[]),
+    ("writ_log_entries", &['p'], &['p']),
     ("writ_console_print", &['p'], &[]),
     ("writ_console_write", &['p'], &[]),
     ("writ_console_error", &['p'], &[]),
@@ -1559,6 +1561,15 @@ impl Gen<'_, '_, '_> {
                 unit(self)
             }
             RtOp::ConsoleOutput => self.call1("writ_console_output", &[])?,
+            RtOp::LogEmit => {
+                self.call("writ_log_emit", &rest);
+                unit(self)
+            }
+            RtOp::LogEntries(list) => {
+                let desc_id = self.backend.desc(list, 0)?;
+                let desc = self.data_addr(desc_id);
+                self.call1("writ_log_entries", &[desc])?
+            }
             RtOp::ConsoleErrors => self.call1("writ_console_errors", &[])?,
             RtOp::ConsoleReadLine(opt) => {
                 let (some, none) = self.option_parts(opt)?;

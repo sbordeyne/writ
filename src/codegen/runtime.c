@@ -1670,6 +1670,51 @@ void writ_console_feed(const obj *text) {
 #endif
 }
 
+/* `std.log`: under tests, the records as JSON lines; otherwise shown on
+ * standard error by WRIT_LOG (`info,json`): level and format, info by
+ * default, JSON unless standard error is a terminal. */
+#ifdef WRIT_TESTS
+static obj **fake_log;
+static size_t fake_log_len;
+#endif
+
+void writ_log_emit(int64_t level_word, const obj *text, const obj *json) {
+#ifdef WRIT_TESTS
+    (void)level_word, (void)text;
+    grow(&fake_log, fake_log_len, sizeof(obj *));
+    writ_retain((obj *)json);
+    fake_log[fake_log_len++] = (obj *)json;
+#else
+    int64_t level = level_word >> 1, shown = 1;
+    int as_json = !isatty(2);
+    const char *setting = getenv("WRIT_LOG");
+    if (setting) {
+        if (strstr(setting, "debug")) shown = 0;
+        if (strstr(setting, "info")) shown = 1;
+        if (strstr(setting, "warn")) shown = 2;
+        if (strstr(setting, "error")) shown = 3;
+        if (strstr(setting, "json")) as_json = 1;
+        if (strstr(setting, "text")) as_json = 0;
+    }
+    if (level < shown) return;
+    fflush(stdout);
+    write_str(stderr, as_json ? json : text, 1);
+#endif
+}
+
+obj *writ_log_entries(const writ_desc *list) {
+#ifdef WRIT_TESTS
+    obj *l = writ_list_new(list, (int64_t)fake_log_len);
+    for (size_t i = 0; i < fake_log_len; i++) {
+        writ_retain(fake_log[i]);
+        l->slots[2 + l->slots[0]++] = (int64_t)fake_log[i];
+    }
+    return l;
+#else
+    return writ_list_new(list, 0);
+#endif
+}
+
 obj *writ_console_output(void) {
 #ifdef WRIT_TESTS
     return fake_text(&fake_out);
@@ -2482,6 +2527,7 @@ static void free_fakes(void) {
         writ_release(fake_texts[i]);
     }
     writ_release(fake_args);
+    for (size_t i = 0; i < fake_log_len; i++) writ_release(fake_log[i]);
     for (size_t i = 0; i < net_stubs_len; i++) writ_release(net_stubs[i]);
     for (size_t i = 0; i < db_tables; i++) {
         writ_release(db_names[i]);

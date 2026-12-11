@@ -28,6 +28,7 @@ const DB_TABLE: &str = "std.db::Db::Table";
 /// `Time.DateTime`, which documents hold as `Data.Time`.
 const DATETIME: &str = "std.time::Time::DateTime";
 const CONSOLE: &str = "std.console::Console";
+const LOG: &str = "std.log::Log";
 const ENV: &str = "std.env::Env";
 /// The fake clock's first reading: 2024-01-01T00:00:00Z, in milliseconds.
 const CLOCK_START: i128 = 1_704_067_200_000;
@@ -253,6 +254,8 @@ pub(crate) struct Interp<'e, 'a> {
     /// Whether capabilities are fakes (`writ test`) or act on the machine (`writ run`).
     host: Host,
     console: FakeConsole,
+    /// The fake log's records, as JSON lines.
+    log: Vec<String>,
     /// The fake environment's variables and arguments; `writ run` reads the real ones.
     vars: std::collections::BTreeMap<String, String>,
     args: Vec<String>,
@@ -295,6 +298,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             stubs: Vec::new(),
             host: Host::Fake,
             console: FakeConsole::default(),
+            log: Vec::new(),
             vars: Default::default(),
             args: Vec::new(),
         };
@@ -325,6 +329,7 @@ impl<'e, 'a> Interp<'e, 'a> {
         self.tables.clear();
         self.stubs.clear();
         self.console = FakeConsole::default();
+        self.log.clear();
         self.vars.clear();
         self.args.clear();
     }
@@ -2823,6 +2828,24 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Int(self.clock)
             }
             (CONSOLE, _, Some(Cap(..))) => return self.console(name, &arg, caller, span),
+            (LOG, "emit", Some(Cap(..))) => {
+                let (Some(Int(level)), Some(Str(text)), Some(Str(json))) = (arg(0), arg(1), arg(2))
+                else {
+                    return fail("`emit` needs a level and two lines", caller, span);
+                };
+                if self.host == Host::Real {
+                    let (shown, as_json) = log_setting();
+                    if level >= shown {
+                        eprintln!("{}", if as_json { &*json } else { &*text });
+                    }
+                } else {
+                    self.log.push(json.to_string());
+                }
+                unit()
+            }
+            (LOG, "entries", Some(Cap(..))) => {
+                List(Rc::new(self.log.iter().map(|l| text(l)).collect()))
+            }
             (ENV, _, Some(Cap(_, scope))) => {
                 return self.environment(name, &scope, &arg, caller, span);
             }
@@ -4124,4 +4147,26 @@ pub(crate) fn bits(op: &str, a: u64, b: u64) -> u64 {
         "rotate_right" => a.rotate_right(by),
         _ => u64::from(a.count_ones()),
     }
+}
+
+/// The least level shown (0 debug to 3 error) and whether records are JSON,
+/// from `WRIT_LOG` (`info,json`): info by default, JSON when standard error
+/// is not a terminal.
+fn log_setting() -> (i128, bool) {
+    use std::io::IsTerminal;
+    let setting = std::env::var("WRIT_LOG").unwrap_or_default();
+    let mut level = 1;
+    let mut json = !std::io::stderr().is_terminal();
+    for part in setting.split(',').map(str::trim) {
+        match part {
+            "debug" => level = 0,
+            "info" => level = 1,
+            "warn" => level = 2,
+            "error" => level = 3,
+            "json" => json = true,
+            "text" => json = false,
+            _ => {}
+        }
+    }
+    (level, json)
 }

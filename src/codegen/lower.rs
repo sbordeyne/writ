@@ -40,6 +40,7 @@ pub(crate) enum EntryPoint<'a> {
 }
 
 const CONSOLE: &str = "std.console::Console";
+const LOG: &str = "std.log::Log";
 const ENV: &str = "std.env::Env";
 const CLOCK: &str = "std.time::Clock";
 const RANDOM: &str = "std.random::Random";
@@ -502,7 +503,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let capability = DefId(CAPABILITY.to_string());
         if self.env.implements(def, &capability) {
             if ![
-                CONSOLE, ENV, CLOCK, RANDOM, FS, FS_READ, NET, DB_READ, DB_WRITE,
+                CONSOLE, ENV, CLOCK, RANDOM, FS, FS_READ, NET, DB_READ, DB_WRITE, LOG,
             ]
             .contains(&def.0.as_str())
             {
@@ -3594,6 +3595,8 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     index: 0,
                 }
             }
+            (LOG, "emit") => rt(RtOp::LogEmit, args),
+            (LOG, "entries") => rt(RtOp::LogEntries(obj(ret)), Vec::new()),
             (CONSOLE, "print") => rt(RtOp::ConsolePrint, args),
             (CONSOLE, "write") => rt(RtOp::ConsoleWrite, args),
             (CONSOLE, "error") => rt(RtOp::ConsoleError, args),

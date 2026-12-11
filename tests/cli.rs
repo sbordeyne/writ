@@ -304,3 +304,14 @@ fn query_reports_bad_requests() {
         .expect("writ runs");
     assert!(stderr(&out).contains("`--at` needs a file"));
 }
+
+#[test]
+fn unknown_flags_are_refused() {
+    let out = run(&["check", "--jsno"], "fn f() -> Int\ndo\n    1\nend f\n");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("unknown flag `--jsno`"),
+        "{}",
+        stderr(&out)
+    );
+}

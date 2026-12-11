@@ -1371,6 +1371,14 @@ impl Gen<'_, '_> {
                 unit
             }
             RtOp::ConsoleOutput => self.call1("writ_console_output", &[])?,
+            RtOp::LogEmit => {
+                self.call("writ_log_emit", &rest)?;
+                unit
+            }
+            RtOp::LogEntries(list) => {
+                let desc = self.desc_value(list, 0);
+                self.call1("writ_log_entries", &[desc])?
+            }
             RtOp::ConsoleErrors => self.call1("writ_console_errors", &[])?,
             RtOp::ConsoleReadLine(opt) => {
                 let (some, none) = self.option_parts(opt);

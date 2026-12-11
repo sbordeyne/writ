@@ -262,6 +262,10 @@ pub enum RtOp {
     BytesToList(usize),
     /// `bytes.to_text()`, a `Result` of type `n`.
     BytesToText(usize),
+    /// `log, level, text, json`: one log record (`std.log`).
+    LogEmit,
+    /// Tests only: the log records, a `List<String>` of type `n`.
+    LogEntries(usize),
     ConsolePrint,
     ConsoleWrite,
     ConsoleError,

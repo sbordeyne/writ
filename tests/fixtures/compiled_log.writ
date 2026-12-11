@@ -1,0 +1,26 @@
+use std.log.Log
+
+pub record User
+    intent "Someone."
+    id: Int
+    name: String
+end User
+
+fn greet(log: Log, user: User)
+    intent "Logs a greeting."
+do
+    log.info(message: "hello", fields: [Log.field(name: "user", value: user), Log.field(name: "attempt", value: 2)])
+end greet
+
+test "records are kept as JSON lines"(log: Log) do
+    greet(log: log, user: User { id: 7, name: "Ada Lovelace" })
+    log.debug(message: "details", fields: [])
+    log.error(message: "it broke", fields: [Log.field(name: "code", value: "E1")])
+    assert log.entries() == ["{\"level\":\"INFO\",\"msg\":\"hello\",\"user\":{\"id\":7,\"name\":\"Ada Lovelace\"},\"attempt\":2}", "{\"level\":\"DEBUG\",\"msg\":\"details\"}", "{\"level\":\"ERROR\",\"msg\":\"it broke\",\"code\":\"E1\"}"]
+end test
+
+test "each test starts with no records"(log: Log) do
+    assert log.entries() == []
+    log.warn(message: "careful", fields: [])
+    assert log.entries().len() == 1
+end test

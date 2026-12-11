@@ -28,6 +28,7 @@ const STD: &[(&str, &str)] = &[
     ("std.hash", include_str!("../std/hash.writ")),
     ("std.ini", include_str!("../std/ini.writ")),
     ("std.json", include_str!("../std/json.writ")),
+    ("std.log", include_str!("../std/log.writ")),
     ("std.math", include_str!("../std/math.writ")),
     ("std.money", include_str!("../std/money.writ")),
     ("std.search", include_str!("../std/search.writ")),

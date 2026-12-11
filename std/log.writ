@@ -1,0 +1,87 @@
+use std.data.Data
+use std.data.ToData
+use std.json.Json
+
+pub extern type Log
+    intent "Capability to write log records: structured, with a level. The runtime picks what to show and how from WRIT_LOG (for example info,json): the level debug, info, warn or error, and the format text or json, json being the default when standard error is not a terminal. Test fakes record the records as JSON lines."
+
+impl Capability for Log
+end impl
+
+pub record Log.Field
+    intent "A named value attached to a log record."
+    name: String
+    value: Data
+end Field
+
+impl Log
+    pub fn field<T: ToData>(name: String, value: T) -> Log.Field
+        intent "A field for any value that becomes a document."
+    do
+        Log.Field { name, value: value.to_data() }
+    end field
+
+    pub fn debug(self, message: String, fields: List<Log.Field>)
+        intent "Records a detail useful when investigating."
+    do
+        self.put(level: 0, message: message, fields: fields)
+    end debug
+
+    pub fn info(self, message: String, fields: List<Log.Field>)
+        intent "Records a normal event."
+    do
+        self.put(level: 1, message: message, fields: fields)
+    end info
+
+    pub fn warn(self, message: String, fields: List<Log.Field>)
+        intent "Records something unexpected that the program handled."
+    do
+        self.put(level: 2, message: message, fields: fields)
+    end warn
+
+    pub fn error(self, message: String, fields: List<Log.Field>)
+        intent "Records a failure."
+    do
+        self.put(level: 3, message: message, fields: fields)
+    end error
+
+    pub extern fn entries(self) -> List<String>
+        intent "Tests only: the records so far, as JSON lines."
+
+    extern fn emit(self, level: Int where 0..4, text: String, json: String)
+        intent "Writes one record in the format the runtime chose, if its level is shown."
+
+    fn put(self, level: Int where 0..4, message: String, fields: List<Log.Field>)
+        intent "Formats a record both ways and hands it to the runtime."
+    do
+        let name = ["DEBUG", "INFO", "WARN", "ERROR"].at(level)
+        var text = f"level={name} msg={Log.text_value(Data.Text(message))}"
+        var entries = [Data.Entry { key: "level", value: Data.Text(name) }, Data.Entry { key: "msg", value: Data.Text(message) }]
+        for f in fields do
+            text = text + f" {f.name}={Log.text_value(f.value)}"
+            entries = entries.push(Data.Entry { key: f.name, value: f.value })
+        end for
+        self.emit(level: level, text: text, json: Json.write(data: Data.Table(entries), style: Json.Style.Compact))
+    end put
+
+    fn text_value(d: Data) -> String
+        intent "A value in the text format: bare when it is one word, else quoted as JSON."
+    do
+        match d
+        case Text(s) then
+            var plain = not s.is_empty()
+            for c in s.codes() do
+                if c <= 32 or c == 34 or c == 61 or c == 92 or c == 127 then
+                    plain = false
+                end if
+            end for
+            if plain then
+                s
+            else
+                Json.write(data: d, style: Json.Style.Compact)
+            end if
+        case _ then
+            Json.write(data: d, style: Json.Style.Compact)
+        end match
+    end text_value
+end impl

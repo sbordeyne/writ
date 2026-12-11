@@ -53,6 +53,21 @@ use writ::{
     Diagnostic, LineIndex, MAX_DIAGNOSTICS, apply_fixes_counted, format_module, lex, parse,
 };
 
+/// The flags that take no value.
+const KNOWN_FLAGS: &[&str] = &[
+    "--check",
+    "--compiled",
+    "--deny-warnings",
+    "--json",
+    "--markdown",
+    "--no-cache",
+    "--properties",
+    "--smt",
+    "--verified",
+    "--verify",
+    "--write",
+];
+
 const USAGE: &str = "usage: writ <check|parse|holes|caps|test|verify|query|tokens|fmt|fix> <file|dir|-> [--root <dir>] [--json] [--deny-warnings] [--check] [--write]\n       writ build <file|dir> [--compiler cranelift|llvm] [-o <out>] [--verified]   |   writ run <file|dir> [-- <args>...]\n       writ diff <old> <new> | --rev <rev> <path> [--json|--markdown]   |   writ hash <file|dir> [--json]
        writ query <file|dir> <at|refs|callers|matches> [--at LINE:COL] [--name NAME] [--root <dir>] [--json]";
 
@@ -122,6 +137,10 @@ fn main() -> ExitCode {
             }
         } else if !arg.starts_with("--") {
             files.push(arg);
+        } else if !KNOWN_FLAGS.contains(&arg.as_str()) {
+            // A misspelt flag would otherwise be ignored without a word.
+            eprintln!("unknown flag `{arg}`\n{USAGE}");
+            return ExitCode::from(2);
         }
     }
     if command == "diff" {
