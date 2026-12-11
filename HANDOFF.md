@@ -14,7 +14,7 @@
   * a CLI.
 
   It is about 21,000 lines of Rust. The dependencies are `serde`, `serde_json` and Cranelift (D095).
-* **State:** after Iteration 20, 207 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
+* **State:** after Iteration 21, 207 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and both examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
   deterministic test fakes. M4 has the interpreter, runtime contracts, arbitrary-precision `Int` and
@@ -31,11 +31,13 @@
   counterexample (`writ check --verify`, and the LSP on open and save). A soundness fuzzer checks that no
   proved obligation ever fails at runtime (`WRIT_FUZZ=<n>` for longer runs). Programs do I/O through the `Console` and `Env` capabilities,
   and `writ run` interprets `main` with the real terminal, arguments, environment, files and HTTP. M8 has a
-  Cranelift backend: `writ build` compiles `main` (exact `Int`, strings, records, enums, lists, maps,
-  lambdas, generics, interfaces, `var` parameters, `Console`, `Env`, `Fs`, reference counted) to a native
+  Cranelift backend and an LLVM one (`--compiler llvm`, LLVM IR text compiled by clang): `writ build`
+  compiles `main` (exact `Int`, strings, records, enums, lists, maps, lambdas, generics, interfaces, `var`
+  parameters, every capability, reference counted) to a native
   executable, and `writ test --compiled` runs tests compiled, failing exactly where the interpreter does;
   both examples run compiled, and so do tests taking capabilities (the runtime has the interpreter's fakes).
-  Lists, maps, sets and records are updated in place when unique (`docs/design/codegen.md`). The standard
+  Lists, maps, sets and records are updated in place when unique, in compiled code and in the interpreter
+  (`docs/design/codegen.md`). The standard
   library is designed (`docs/design/standard-library.md`, accepted); written in Writ so far: `Ord`, `Eq`,
   `Hash`, `Num`, sorting and searching, `Set`, a hashed `Map`, `Heap`, `Deque`, `SortedMap`, `std.text`
   distances, `std.math`, `SortedSet`, `std.graph` (traversals, Dijkstra, A*, topological sort, components), and `std.data` with `std.json`, whose
