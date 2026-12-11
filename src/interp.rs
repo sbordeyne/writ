@@ -24,6 +24,8 @@ const NET_ERROR: &str = "std.net::Net::Error";
 const DB_READ: &str = "std.db::Db::Read";
 const DB_WRITE: &str = "std.db::Db::Write";
 const DB_TABLE: &str = "std.db::Db::Table";
+/// `Time.DateTime`, which documents hold as `Data.Time`.
+const DATETIME: &str = "std.time::Time::DateTime";
 const CONSOLE: &str = "std.console::Console";
 const ENV: &str = "std.env::Env";
 /// The fake clock's first reading: 2024-01-01T00:00:00Z, in milliseconds.
@@ -620,6 +622,7 @@ impl<'e, 'a> Interp<'e, 'a> {
     fn encode_value(&self, v: &Value<'a>) -> Value<'a> {
         let d = |variant: &str, payload: Option<Value<'a>>| wrap(ty::DATA, variant, payload);
         match v {
+            Value::Data { owner, .. } if &**owner == DATETIME => d("Time", Some(v.clone())),
             Value::Int(_) | Value::Big(_) => d("Int", Some(v.clone())),
             Value::Float(_) => d("Float", Some(v.clone())),
             Value::Bool(_) => d("Bool", Some(v.clone())),
@@ -720,23 +723,26 @@ impl<'e, 'a> Interp<'e, 'a> {
         fields.iter().map(document_name).collect()
     }
 
-    /// `Bytes` from text, which formats without a byte type write as base64,
-    /// read by `Base64.decode` in `std.encoding`, as compiled code does.
-    fn base64_bytes(
+    /// A value from text, which formats without its type write as text: the
+    /// `Ok` of the std function `parser` (`Base64.decode` for `Bytes`,
+    /// `Time.parse_rfc3339` for dates and times), as compiled code does.
+    fn parsed_by(
         &mut self,
+        parser: (&str, &str),
         text: Option<Value<'a>>,
         path: &str,
         d: &Value<'a>,
+        expected: &str,
     ) -> Result<Value<'a>, Value<'a>> {
-        let key = ("std.encoding::Base64".to_string(), "decode".to_string());
+        let key = (parser.0.to_string(), parser.1.to_string());
         let (Some(c), Some(text)) = (self.methods.get(&key).cloned(), text) else {
-            return Err(data_error(path, "Bytes", &describe(d)));
+            return Err(data_error(path, expected, &describe(d)));
         };
         match self.invoke(&c, None, vec![(None, text)], Span::default(), c.module) {
             Ok((Value::Data { ctor, fields, .. }, ..)) if ctor.ends_with("::Ok") => {
                 Ok(fields.first().map_or_else(unit, |(_, b)| b.clone()))
             }
-            _ => Err(data_error(path, "Bytes as base64", &describe(d))),
+            _ => Err(data_error(path, expected, &describe(d))),
         }
     }
 
@@ -753,6 +759,16 @@ impl<'e, 'a> Interp<'e, 'a> {
         let Ty::Named(def, args) = t else {
             return shape(&t.to_string());
         };
+        if def.0 == DATETIME {
+            return match variant.as_str() {
+                "Time" => Ok(payload.unwrap_or_else(unit)),
+                "Text" => {
+                    let parser = ("std.time::Time", "parse_rfc3339");
+                    self.parsed_by(parser, payload, path, d, "Time.DateTime as RFC 3339")
+                }
+                _ => shape(&t.to_string()),
+            };
+        }
         if let (true, "Text", Some(Value::Str(s))) = (self.text_scalars, variant.as_str(), &payload)
         {
             let scalar = match def.0.as_str() {
@@ -786,7 +802,10 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Some(Value::Big(n)) => n.to_string().parse().unwrap_or(f64::INFINITY),
                 _ => 0.0,
             })),
-            (ty::BYTES, "Text") => self.base64_bytes(payload, path, d),
+            (ty::BYTES, "Text") => {
+                let parser = ("std.encoding::Base64", "decode");
+                self.parsed_by(parser, payload, path, d, "Bytes as base64")
+            }
             (ty::UNIT, "Null") => Ok(unit()),
             (ty::DATA, _) => Ok(d.clone()),
             (ty::OPTION, "Null") => Ok(wrap(ty::OPTION, "None", None)),
@@ -3062,6 +3081,7 @@ fn describe(d: &Value) -> String {
         ("Bytes", _) => "bytes".to_string(),
         ("List", _) => "a list".to_string(),
         ("Table", _) => "an object".to_string(),
+        ("Time", _) => "a time".to_string(),
         (_, Some(x)) => x.to_string(),
         _ => d.to_string(),
     }

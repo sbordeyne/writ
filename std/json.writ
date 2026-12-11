@@ -363,6 +363,8 @@ impl Json
             Json.float(x)
         case Data.Text(s) then
             Json.quote(s)
+        case Data.Time(t) then
+            Json.quote(t.to_rfc3339())
         case Data.Bytes(b) then
             Json.quote(Base64.encode(b))
         case Data.List(items) then

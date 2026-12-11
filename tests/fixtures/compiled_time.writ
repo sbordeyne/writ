@@ -1,5 +1,26 @@
+use std.csv.Csv
+use std.json.Json
 use std.time.Clock
 use std.time.Time
+use std.toml.Toml
+
+pub record Event
+    intent "Something that happened, and when."
+    name: String
+    at: Time.DateTime
+end Event
+
+pub fn event(text: String) -> String
+    intent "The decoded event, or why not."
+do
+    let decoded: Result<Event, Json.Error> = Json.decode(text)
+    match decoded
+    case Ok(e) then
+        f"{e.name} {e.at.to_rfc3339()}"
+    case Err(e) then
+        f"{e}"
+    end match
+end event
 
 fn date(year: Int, month: Int, day: Int) -> Time.Date
     intent "A date, checked by its invariant."
@@ -75,4 +96,17 @@ test "the clock"(clock: Clock) do
     let b = clock.instant()
     assert a.utc().date == date(year: 2024, month: 1, day: 1)
     assert b.since(a) == Time.ms(1)
+end test
+
+test "times in documents" do
+    assert event("{\"name\": \"launch\", \"at\": \"2024-05-01T12:00:00+02:00\"}") == "launch 2024-05-01T12:00:00+02:00"
+    assert event("{\"name\": \"x\", \"at\": \"yesterday\"}") == "Shape(Error { path: at, expected: Time.DateTime as RFC 3339, found: \"yesterday\" })"
+    assert event("{\"name\": \"x\", \"at\": 5}") == "Shape(Error { path: at, expected: Time.DateTime, found: 5 })"
+    let e = Event { name: "a", at: Time.Instant { nanos: 0 }.utc() }
+    assert Json.encode(e) == "{\"name\":\"a\",\"at\":\"1970-01-01T00:00:00Z\"}"
+    assert Toml.encode(e) == "name = \"a\"\nat = 1970-01-01T00:00:00Z\n"
+    let back: Result<Event, Toml.Error> = Toml.decode(Toml.encode(e))
+    assert back == Ok(e)
+    let rows: Result<List<Event>, Csv.Error> = Csv.decode(Csv.encode([e]))
+    assert rows == Ok([e])
 end test

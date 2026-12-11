@@ -214,6 +214,8 @@ impl Csv
             s
         case Bytes(b) then
             Base64.encode(b)
+        case Time(t) then
+            t.to_rfc3339()
         case _ then
             Json.write(data: d, style: Json.Style.Compact)
         end match

@@ -4013,6 +4013,9 @@ const D_TEXT: usize = 4;
 const D_BYTES: usize = 5;
 const D_LIST: usize = 6;
 const D_TABLE: usize = 7;
+const D_TIME: usize = 8;
+/// `Time.DateTime`, which documents hold as `Data.Time`.
+const DATETIME_DEF: &str = "std.time::Time::DateTime";
 
 /// The heap types of documents: `Data`, `Data.Entry`, their lists, `Data.Error`.
 #[derive(Clone, Copy)]
@@ -4262,6 +4265,9 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let dty = Ty::Obj(doc.data);
         let site = self.site(at.module, at.span);
         let scalar = match t {
+            Ty::Obj(o) if matches!(&self.types[o], ObjType::Data { def, .. } if def == DATETIME_DEF) => {
+                Some(D_TIME)
+            }
             Ty::Int => Some(D_INT),
             Ty::Float => Some(D_FLOAT),
             Ty::Bool => Some(D_BOOL),
@@ -4838,29 +4844,38 @@ impl<'e, 'a> Lowering<'e, 'a> {
         Ok(Operand::Local(none))
     }
 
-    /// `Bytes` from text, which formats without a byte type write as base64,
-    /// read by `Base64.decode` in `std.encoding`, as the interpreter does.
-    fn base64_bytes(&mut self, cx: &mut Cx, dec: &Decoding, text: Operand, t: Ty) -> R<Operand> {
+    /// A value from text, which formats without its type write as text: the
+    /// `Ok` of the std function `parser` (`Base64.decode` for `Bytes`,
+    /// `Time.parse_rfc3339` for dates and times), as the interpreter does.
+    fn parsed_by(
+        &mut self,
+        cx: &mut Cx,
+        dec: &Decoding,
+        parser: (&str, &str),
+        text: Operand,
+        t: Ty,
+        expected: &str,
+    ) -> R<Operand> {
         let at = dec.at;
-        let owner = DefId("std.encoding::Base64".to_string());
+        let owner = DefId(parser.0.to_string());
         let Some((method, body)) = self
-            .find_method(&owner, "decode")
+            .find_method(&owner, parser.1)
             .and_then(|m| m.body.map(|b| (m, b)))
         else {
-            return Err(self.unsupported(at.module, at.span, "decoding bytes from text"));
+            return Err(self.unsupported(at.module, at.span, "decoding from text"));
         };
-        let key = format!("{}#decode", owner.0);
+        let key = format!("{}#{}", owner.0, parser.1);
         let func = self.lower_fn(key, method.module, method.sig, body, None, Subst::new());
         if let Some(u) = self.failed.get(&func) {
             return Err(u.clone());
         }
         let Some(Ty::Obj(res)) = self.funcs[func].as_ref().map(|f| f.ret) else {
-            return Err(self.unsupported(at.module, at.span, "decoding bytes from text"));
+            return Err(self.unsupported(at.module, at.span, "decoding from text"));
         };
         let r = self.call_derived(cx, func, vec![text], Ty::Obj(res), at);
         let tag = cx.set(Ty::Int, Rvalue::Tag(r.clone()));
         let ok = self.int_eq(cx, tag, Operand::Int(0), at);
-        self.doc_require(cx, dec, ok, "Bytes as base64")?;
+        self.doc_require(cx, dec, ok, expected)?;
         Ok(cx.set(
             t,
             Rvalue::Field {
@@ -4988,11 +5003,24 @@ impl<'e, 'a> Lowering<'e, 'a> {
             return Ok(Self::doc_payload(cx, dec, k, t));
         }
         match def.0.as_str() {
-            BYTES => {
+            BYTES | DATETIME_DEF => {
+                let (own, parser, expected) = if def.0 == BYTES {
+                    (
+                        D_BYTES,
+                        ("std.encoding::Base64", "decode"),
+                        "Bytes as base64",
+                    )
+                } else {
+                    (
+                        D_TIME,
+                        ("std.time::Time", "parse_rfc3339"),
+                        "Time.DateTime as RFC 3339",
+                    )
+                };
                 let res = cx.local(t);
-                let bytes = is(self, cx, D_BYTES);
+                let bytes = is(self, cx, own);
                 let (then, ()) = cx.nested(|cx| {
-                    let b = Self::doc_payload(cx, dec, D_BYTES, t);
+                    let b = Self::doc_payload(cx, dec, own, t);
                     cx.emit(Stmt::Set(res, Rvalue::Use(b)));
                     Ok(())
                 })?;
@@ -5000,7 +5028,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     let text = is(self, cx, D_TEXT);
                     self.doc_require(cx, dec, text, &shape)?;
                     let s = Self::doc_payload(cx, dec, D_TEXT, Ty::Str);
-                    let b = self.base64_bytes(cx, dec, s, t)?;
+                    let b = self.parsed_by(cx, dec, parser, s, t, expected)?;
                     cx.emit(Stmt::Set(res, Rvalue::Use(b)));
                     Ok(())
                 })?;

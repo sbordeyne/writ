@@ -2,9 +2,10 @@ use std.data.Data
 use std.data.FromData
 use std.data.ToData
 use std.encoding.Base64
+use std.time.Time
 
 pub extern type Toml
-    intent "TOML 1.0 configuration files: tables of keys and typed values. Dates and times stay text until Data has a Time variant."
+    intent "TOML 1.0 configuration files: tables of keys and typed values. Offset date-times are Data.Time; local dates and times, which name no instant, stay text."
 
 pub enum Toml.Error
     intent "Why text is not TOML, and where (line and column count from 1, in Unicode scalars), or why the document does not fit the type."
@@ -733,11 +734,15 @@ impl Toml
             return bad
         end if
         if Toml.is_date(token) or (token.len() >= 5 and token.at(2) == 58) then
-            return if Toml.is_moment(token) then
-                Ok(Data.Text(text))
-            else
-                bad
+            if not Toml.is_moment(token) then
+                return bad
             end if
+            match Time.parse_rfc3339(text)
+            case Ok(t) then
+                return Ok(Data.Time(t))
+            case Err(_) then
+                return Ok(Data.Text(text))
+            end match
         end if
         let sign = if token.at(0) == 43 or token.at(0) == 45 then
             1
@@ -1005,6 +1010,8 @@ impl Toml
             Toml.quote(s)
         case Bytes(b) then
             Toml.quote(Base64.encode(b))
+        case Time(t) then
+            t.to_rfc3339()
         case List(items) then
             var out = "["
             var first = true

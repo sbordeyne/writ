@@ -1372,7 +1372,8 @@ obj *writ_data_describe(const obj *d) {
     case 4: put(&b, "\"", 1); put(&b, bytes((const obj *)v), (size_t)blen((const obj *)v)); put(&b, "\"", 1); break;
     case 5: put(&b, "bytes", 5); break;
     case 6: put(&b, "a list", 6); break;
-    default: put(&b, "an object", 9);
+    case 7: put(&b, "an object", 9); break;
+    default: put(&b, "a time", 6);
     }
     return finish(&b);
 }

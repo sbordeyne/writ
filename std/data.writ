@@ -1,3 +1,5 @@
+use std.time.Time
+
 pub enum Data
     intent "A document in any format: the common tree that formats read and write."
     Null
@@ -8,6 +10,7 @@ pub enum Data
     Bytes(Bytes)
     List(List<Data>)
     Table(List<Data.Entry>)
+    Time(Time.DateTime)
 end Data
 
 pub record Data.Entry
@@ -24,14 +27,14 @@ pub record Data.Error
 end Error
 
 pub interface ToData
-    intent "Values that become a Data document: Int, Float, Bool, String, Bytes, Unit and Data, and records, enums, options, lists, sets and maps of them. Records become tables of their fields (renamed by @data, None fields left out), unit variants text, other variants a one-entry table naming the variant, maps tables when their keys are text and lists of [key, value] pairs otherwise."
+    intent "Values that become a Data document: Int, Float, Bool, String, Bytes, Unit, Data and Time.DateTime (as Data.Time), and records, enums, options, lists, sets and maps of them. Records become tables of their fields (renamed by @data, None fields left out), unit variants text, other variants a one-entry table naming the variant, maps tables when their keys are text and lists of [key, value] pairs otherwise."
 
     fn to_data(self) -> Data
         intent "This value as a document."
 end ToData
 
 pub interface FromData
-    intent "Types a Data document decodes into, mapped as for ToData: decoding checks refinements and invariants, ignores unknown keys, takes a missing or null Option field as None, and accepts an Int where a Float is expected."
+    intent "Types a Data document decodes into, mapped as for ToData: decoding checks refinements and invariants, ignores unknown keys, takes a missing or null Option field as None, accepts an Int where a Float is expected, and RFC 3339 text where a Time.DateTime is."
 end FromData
 
 impl ToData for Int
