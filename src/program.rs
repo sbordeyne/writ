@@ -17,6 +17,7 @@ const STD: &[(&str, &str)] = &[
     ("std.cache", include_str!("../std/cache.writ")),
     ("std.collections", include_str!("../std/collections.writ")),
     ("std.console", include_str!("../std/console.writ")),
+    ("std.compress", include_str!("../std/compress.writ")),
     ("std.config", include_str!("../std/config.writ")),
     ("std.crypto", include_str!("../std/crypto.writ")),
     ("std.csv", include_str!("../std/csv.writ")),

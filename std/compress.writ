@@ -1,0 +1,530 @@
+use std.collections.Map
+use std.hash.Checksum
+
+pub extern type Deflate
+    intent "DEFLATE (RFC 1951), the compression inside gzip, zlib, zip and PNG."
+
+pub extern type Gzip
+    intent "gzip files (RFC 1952): DEFLATE with a header and a CRC-32 trailer."
+
+pub extern type Zlib
+    intent "zlib streams (RFC 1950): DEFLATE with a two-byte header and an Adler-32 trailer."
+
+pub record Deflate.Error
+    intent "Why compressed bytes could not be read: the byte where it went wrong and what it was."
+    at: Int where >= 0
+    message: String
+end Error
+
+record Reader
+    intent "A position in compressed bytes, to the bit: bits are read least significant first."
+    data: Bytes
+    at: Int
+    bit: Int
+end Reader
+
+record Writer
+    intent "Bytes being written bit by bit, least significant first: whole bytes, then the bits waiting for a byte."
+    out: List<Int>
+    acc: Int
+    count: Int
+end Writer
+
+record Huffman
+    intent "A canonical Huffman code: how many codes have each length, and the symbols in code order."
+    counts: List<Int>
+    symbols: List<Int>
+end Huffman
+
+impl Deflate
+    pub fn decompress(bytes: Bytes, max_size: Int where >= 0) -> Result<Bytes, Deflate.Error>
+        intent "The bytes a raw DEFLATE stream holds; an error past max_size bytes of output, against decompression bombs."
+    do
+        var r = Reader { data: bytes, at: 0, bit: 0 }
+        let out = Deflate.inflate(reader: r, max_size: max_size)?
+        Ok(Bytes.of(out))
+    end decompress
+
+    pub fn compress(bytes: Bytes, level: Int where 0..10) -> Bytes
+        ensures Deflate.decompress(bytes: result, max_size: bytes.len()) == Ok(bytes)
+        intent "bytes as a raw DEFLATE stream: level 0 stores them, higher levels search further back for repeats (fixed Huffman codes, LZ77 with hash chains)."
+    do
+        Bytes.of(Deflate.deflate(data: bytes, level: level))
+    end compress
+
+    fn inflate(var reader: Reader, max_size: Int) -> Result<List<Int>, Deflate.Error>
+        intent "Decodes blocks until the final one."
+    do
+        var out: List<Int> = List.empty()
+        var last = 0
+        while last == 0 do
+            last = Deflate.bits(r: reader, n: 1)?
+            let kind = Deflate.bits(r: reader, n: 2)?
+            if kind == 0 then
+                if reader.bit > 0 then
+                    reader.at = reader.at + 1
+                    reader.bit = 0
+                end if
+                if reader.at + 4 > reader.data.len() then
+                    return Err(Deflate.Error { at: reader.at, message: "the stream ends inside a stored block header" })
+                end if
+                let len = reader.data.at(reader.at) + reader.data.at(reader.at + 1) * 256
+                let nlen = reader.data.at(reader.at + 2) + reader.data.at(reader.at + 3) * 256
+                if len + nlen != 65_535 then
+                    return Err(Deflate.Error { at: reader.at, message: "a stored block's length does not match its complement" })
+                end if
+                reader.at = reader.at + 4
+                if reader.at + len > reader.data.len() then
+                    return Err(Deflate.Error { at: reader.at, message: "the stream ends inside a stored block" })
+                end if
+                if out.len() + len > max_size then
+                    return Err(Deflate.Error { at: reader.at, message: "the output is larger than max_size" })
+                end if
+                for i in 0..len do
+                    out = out.push(reader.data.at(reader.at + i))
+                end for
+                reader.at = reader.at + len
+            else if kind == 1 then
+                var lengths: List<Int> = List.empty()
+                for s in 0..288 do
+                    lengths = lengths.push(if s < 144 then
+                        8
+                    else if s < 256 then
+                        9
+                    else if s < 280 then
+                        7
+                    else
+                        8
+                    end if)
+                end for
+                var dist: List<Int> = List.empty()
+                for _ in 0..30 do
+                    dist = dist.push(5)
+                end for
+                Deflate.codes(r: reader, out: out, lit: Deflate.huffman(lengths), dist: Deflate.huffman(dist), max_size: max_size)?
+            else if kind == 2 then
+                let nlit = Deflate.bits(r: reader, n: 5)? + 257
+                let ndist = Deflate.bits(r: reader, n: 5)? + 1
+                let ncode = Deflate.bits(r: reader, n: 4)? + 4
+                let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+                var cl = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                for i in 0..ncode do
+                    cl = cl.set(index: order.at(i), item: Deflate.bits(r: reader, n: 3)?)
+                end for
+                let clh = Deflate.huffman(cl)
+                var lengths: List<Int> = List.empty()
+                while lengths.len() < nlit + ndist do
+                    let sym = Deflate.decode(r: reader, h: clh)?
+                    if sym < 16 then
+                        lengths = lengths.push(sym)
+                    else
+                        var repeat = 0
+                        var value = 0
+                        if sym == 16 then
+                            if lengths.len() == 0 then
+                                return Err(Deflate.Error { at: reader.at, message: "a repeat with nothing to repeat" })
+                            end if
+                            value = lengths.at(lengths.len() - 1)
+                            repeat = 3 + Deflate.bits(r: reader, n: 2)?
+                        else if sym == 17 then
+                            repeat = 3 + Deflate.bits(r: reader, n: 3)?
+                        else
+                            repeat = 11 + Deflate.bits(r: reader, n: 7)?
+                        end if
+                        if lengths.len() + repeat > nlit + ndist then
+                            return Err(Deflate.Error { at: reader.at, message: "too many code lengths" })
+                        end if
+                        for _ in 0..repeat do
+                            lengths = lengths.push(value)
+                        end for
+                    end if
+                end while
+                var lit: List<Int> = List.empty()
+                var dist: List<Int> = List.empty()
+                for i in 0..nlit + ndist do
+                    if i < nlit then
+                        lit = lit.push(lengths.at(i))
+                    else
+                        dist = dist.push(lengths.at(i))
+                    end if
+                end for
+                Deflate.codes(r: reader, out: out, lit: Deflate.huffman(lit), dist: Deflate.huffman(dist), max_size: max_size)?
+            else
+                return Err(Deflate.Error { at: reader.at, message: "an invalid block type" })
+            end if
+        end while
+        Ok(out)
+    end inflate
+
+    fn codes(var r: Reader, var out: List<Int>, lit: Huffman, dist: Huffman, max_size: Int) -> Result<Unit, Deflate.Error>
+        intent "Decodes literals and back-references until the end-of-block code."
+    do
+        let len_base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+        let len_extra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+        let dist_base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1_025, 1_537, 2_049, 3_073, 4_097, 6_145, 8_193, 12_289, 16_385, 24_577]
+        let dist_extra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+        while true do
+            let sym = Deflate.decode(r: r, h: lit)?
+            if sym < 256 then
+                if out.len() >= max_size then
+                    return Err(Deflate.Error { at: r.at, message: "the output is larger than max_size" })
+                end if
+                out = out.push(sym)
+            else if sym == 256 then
+                return Ok(Unit)
+            else
+                let k = sym - 257
+                if k >= 29 then
+                    return Err(Deflate.Error { at: r.at, message: "an invalid length code" })
+                end if
+                let len = len_base.at(k) + Deflate.bits(r: r, n: len_extra.at(k))?
+                let d = Deflate.decode(r: r, h: dist)?
+                if d >= 30 then
+                    return Err(Deflate.Error { at: r.at, message: "an invalid distance code" })
+                end if
+                let back = dist_base.at(d) + Deflate.bits(r: r, n: dist_extra.at(d))?
+                if back > out.len() then
+                    return Err(Deflate.Error { at: r.at, message: "a distance before the start of the output" })
+                end if
+                if out.len() + len > max_size then
+                    return Err(Deflate.Error { at: r.at, message: "the output is larger than max_size" })
+                end if
+                for _ in 0..len do
+                    out = out.push(out.at(out.len() - back))
+                end for
+            end if
+        end while
+        Ok(Unit)
+    end codes
+
+    fn bits(var r: Reader, n: Int) -> Result<Int, Deflate.Error>
+        intent "The next n bits, the first read the least significant."
+    do
+        var value = 0
+        var scale = 1
+        for _ in 0..n do
+            if r.at >= r.data.len() then
+                return Err(Deflate.Error { at: r.at, message: "the stream ends too soon" })
+            end if
+            let b = r.data.at(r.at) / Deflate.power(r.bit) % 2
+            value = value + b * scale
+            scale = scale * 2
+            r.bit = r.bit + 1
+            if r.bit == 8 then
+                r.bit = 0
+                r.at = r.at + 1
+            end if
+        end for
+        Ok(value)
+    end bits
+
+    fn power(n: Int) -> Int
+        intent "2 to the power n, for small n."
+    do
+        [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768].at(n)
+    end power
+
+    fn huffman(lengths: List<Int>) -> Huffman
+        intent "The canonical code for these code lengths (0 for an unused symbol)."
+    do
+        var counts = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        for l in lengths do
+            counts = counts.set(index: l, item: counts.at(l) + 1)
+        end for
+        var offsets = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        for len in 1..15 do
+            offsets = offsets.set(index: len + 1, item: offsets.at(len) + counts.at(len))
+        end for
+        var symbols: List<Int> = List.empty()
+        for _ in 0..lengths.len() do
+            symbols = symbols.push(0)
+        end for
+        for s in 0..lengths.len() do
+            let l = lengths.at(s)
+            if l != 0 then
+                symbols = symbols.set(index: offsets.at(l), item: s)
+                offsets = offsets.set(index: l, item: offsets.at(l) + 1)
+            end if
+        end for
+        Huffman { counts: counts.set(index: 0, item: 0), symbols }
+    end huffman
+
+    fn decode(var r: Reader, h: Huffman) -> Result<Int, Deflate.Error>
+        intent "The next symbol of code h, its bits read most significant first (as puff.c does)."
+    do
+        var code = 0
+        var first = 0
+        var index = 0
+        for len in 1..16 do
+            code = code + Deflate.bits(r: r, n: 1)?
+            let count = h.counts.at(len)
+            if code - count < first then
+                return Ok(h.symbols.at(index + code - first))
+            end if
+            index = index + count
+            first = (first + count) * 2
+            code = code * 2
+        end for
+        Err(Deflate.Error { at: r.at, message: "an invalid Huffman code" })
+    end decode
+
+    fn deflate(data: Bytes, level: Int) -> List<Int>
+        intent "data compressed: stored blocks at level 0, one fixed-Huffman block otherwise."
+    do
+        var w = Writer { out: List.empty(), acc: 0, count: 0 }
+        if level == 0 then
+            var at = 0
+            while true do
+                let len = (data.len() - at).min(65_535)
+                let last = at + len >= data.len()
+                Deflate.put(w: w, value: if last then 1 else 0 end if, n: 3)
+                Deflate.flush(w)
+                w.out = w.out.push(len % 256)
+                w.out = w.out.push(len / 256)
+                w.out = w.out.push((65_535 - len) % 256)
+                w.out = w.out.push((65_535 - len) / 256)
+                for i in at..at + len do
+                    w.out = w.out.push(data.at(i))
+                end for
+                at = at + len
+                if last then
+                    return w.out
+                end if
+            end while
+        end if
+        Deflate.put(w: w, value: 3, n: 3)
+        let chain = level * 8
+        var head: Map<Int, Int> = Map.empty()
+        var prev: List<Int> = List.with_capacity(data.len())
+        var i = 0
+        while i < data.len()
+            decreases data.len() - i
+        do
+            var best = 0
+            var best_dist = 0
+            if i + 2 < data.len() then
+                let key = (data.at(i) * 256 + data.at(i + 1)) * 256 + data.at(i + 2)
+                var candidate = match head.get(key)
+                case Some(p) then
+                    p
+                case None then
+                    -1
+                end match
+                var tries = 0
+                while candidate >= 0 and i - candidate <= 32_768 and tries < chain do
+                    var n = 0
+                    while n < 258 and i + n < data.len() and data.at(candidate + n) == data.at(i + n) do
+                        n = n + 1
+                    end while
+                    if n > best then
+                        best = n
+                        best_dist = i - candidate
+                    end if
+                    candidate = prev.at(candidate)
+                    tries = tries + 1
+                end while
+            end if
+            let step = if best >= 3 then best else 1 end if
+            for j in i..i + step do
+                if j + 2 < data.len() then
+                    let key = (data.at(j) * 256 + data.at(j + 1)) * 256 + data.at(j + 2)
+                    prev = prev.push(match head.get(key)
+                    case Some(p) then
+                        p
+                    case None then
+                        -1
+                    end match)
+                    head = head.insert(key: key, value: j)
+                else
+                    prev = prev.push(-1)
+                end if
+            end for
+            if best >= 3 then
+                Deflate.length(w: w, len: best)
+                Deflate.distance(w: w, dist: best_dist)
+            else
+                Deflate.symbol(w: w, sym: data.at(i))
+            end if
+            i = i + step
+        end while
+        Deflate.symbol(w: w, sym: 256)
+        Deflate.flush(w)
+        w.out
+    end deflate
+
+    fn length(var w: Writer, len: Int)
+        intent "Writes a match length: its code, then its extra bits."
+    do
+        let base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+        let extra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+        var k = 28
+        while base.at(k) > len
+            decreases k
+        do
+            k = k - 1
+        end while
+        Deflate.symbol(w: w, sym: 257 + k)
+        Deflate.put(w: w, value: len - base.at(k), n: extra.at(k))
+    end length
+
+    fn distance(var w: Writer, dist: Int)
+        intent "Writes a match distance: its 5-bit code (reversed, as Huffman codes are), then its extra bits."
+    do
+        let base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1_025, 1_537, 2_049, 3_073, 4_097, 6_145, 8_193, 12_289, 16_385, 24_577]
+        let extra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+        var k = 29
+        while base.at(k) > dist
+            decreases k
+        do
+            k = k - 1
+        end while
+        Deflate.put(w: w, value: Deflate.reversed(code: k, n: 5), n: 5)
+        Deflate.put(w: w, value: dist - base.at(k), n: extra.at(k))
+    end distance
+
+    fn symbol(var w: Writer, sym: Int)
+        intent "Writes a literal or length symbol in the fixed Huffman code."
+    do
+        if sym < 144 then
+            Deflate.put(w: w, value: Deflate.reversed(code: 48 + sym, n: 8), n: 8)
+        else if sym < 256 then
+            Deflate.put(w: w, value: Deflate.reversed(code: 400 + sym - 144, n: 9), n: 9)
+        else if sym < 280 then
+            Deflate.put(w: w, value: Deflate.reversed(code: sym - 256, n: 7), n: 7)
+        else
+            Deflate.put(w: w, value: Deflate.reversed(code: 192 + sym - 280, n: 8), n: 8)
+        end if
+    end symbol
+
+    fn reversed(code: Int, n: Int) -> Int
+        intent "The n low bits of code in reverse order."
+    do
+        var out = 0
+        var rest = code
+        for _ in 0..n do
+            out = out * 2 + rest % 2
+            rest = rest / 2
+        end for
+        out
+    end reversed
+
+    fn put(var w: Writer, value: Int, n: Int)
+        intent "Appends the n low bits of value, least significant first."
+    do
+        w.acc = w.acc + value * Deflate.power(w.count)
+        w.count = w.count + n
+        while w.count >= 8 do
+            w.out = w.out.push(w.acc % 256)
+            w.acc = w.acc / 256
+            w.count = w.count - 8
+        end while
+    end put
+
+    fn flush(var w: Writer)
+        intent "Pads the pending bits with zeros to a whole byte."
+    do
+        if w.count > 0 then
+            w.out = w.out.push(w.acc % 256)
+            w.acc = 0
+            w.count = 0
+        end if
+    end flush
+end impl
+
+impl Gzip
+    pub fn compress(bytes: Bytes, level: Int where 0..10) -> Bytes
+        ensures Gzip.decompress(bytes: result, max_size: bytes.len()) == Ok(bytes)
+        intent "bytes as a gzip file, with no name and no time stamp, so the output depends only on the input."
+    do
+        let header = Bytes.of([31, 139, 8, 0, 0, 0, 0, 0, if level == 9 then 2 else 0 end if, 255])
+        let crc = Checksum.crc32(bytes)
+        let n = bytes.len() % 4_294_967_296
+        let trailer = Bytes.of(
+            [crc % 256, crc / 256 % 256, crc / 65_536 % 256, crc / 16_777_216, n % 256, n / 256 % 256, n / 65_536 % 256, n / 16_777_216]
+        )
+        header.concat(Deflate.compress(bytes: bytes, level: level)).concat(trailer)
+    end compress
+
+    pub fn decompress(bytes: Bytes, max_size: Int where >= 0) -> Result<Bytes, Deflate.Error>
+        intent "The bytes of the first member of a gzip file, its CRC-32 and size checked; an error past max_size bytes of output."
+    do
+        if bytes.len() < 18 or bytes.at(0) != 31 or bytes.at(1) != 139 or bytes.at(2) != 8 then
+            return Err(Deflate.Error { at: 0, message: "not a gzip file" })
+        end if
+        let flags = bytes.at(3)
+        var at = 10
+        if flags / 4 % 2 == 1 then
+            at = at + 2 + bytes.at(at) + bytes.at(at + 1) * 256
+        end if
+        for bit in [8, 16] do
+            if flags / bit % 2 == 1 then
+                while at < bytes.len() and bytes.at(at) != 0 do
+                    at = at + 1
+                end while
+                at = at + 1
+            end if
+        end for
+        if flags / 2 % 2 == 1 then
+            at = at + 2
+        end if
+        if at >= bytes.len() then
+            return Err(Deflate.Error { at: 0, message: "a gzip header runs past the end" })
+        end if
+        var r = Reader { data: bytes, at, bit: 0 }
+        let out = Bytes.of(Deflate.inflate(reader: r, max_size: max_size)?)
+        let stop = if r.bit > 0 then r.at + 1 else r.at end if
+        if stop + 8 > bytes.len() then
+            return Err(Deflate.Error { at: stop, message: "the gzip trailer is missing" })
+        end if
+        let crc = bytes.at(stop) + bytes.at(stop + 1) * 256 + bytes.at(stop + 2) * 65_536 + bytes.at(stop + 3) * 16_777_216
+        if crc != Checksum.crc32(out) then
+            return Err(Deflate.Error { at: stop, message: "the CRC-32 does not match" })
+        end if
+        Ok(out)
+    end decompress
+end impl
+
+impl Zlib
+    pub fn compress(bytes: Bytes, level: Int where 0..10) -> Bytes
+        ensures Zlib.decompress(bytes: result, max_size: bytes.len()) == Ok(bytes)
+        intent "bytes as a zlib stream."
+    do
+        let a = Zlib.adler32(bytes)
+        let trailer = Bytes.of([a / 16_777_216, a / 65_536 % 256, a / 256 % 256, a % 256])
+        Bytes.of([120, 156]).concat(Deflate.compress(bytes: bytes, level: level)).concat(trailer)
+    end compress
+
+    pub fn decompress(bytes: Bytes, max_size: Int where >= 0) -> Result<Bytes, Deflate.Error>
+        intent "The bytes of a zlib stream, its header and Adler-32 checked; an error past max_size bytes of output."
+    do
+        if bytes.len() < 6 or bytes.at(0) % 16 != 8 or (bytes.at(0) * 256 + bytes.at(1)) % 31 != 0 then
+            return Err(Deflate.Error { at: 0, message: "not a zlib stream" })
+        end if
+        if bytes.at(1) / 32 % 2 == 1 then
+            return Err(Deflate.Error { at: 1, message: "preset dictionaries are not supported" })
+        end if
+        var r = Reader { data: bytes, at: 2, bit: 0 }
+        let out = Bytes.of(Deflate.inflate(reader: r, max_size: max_size)?)
+        let stop = if r.bit > 0 then r.at + 1 else r.at end if
+        if stop + 4 > bytes.len() then
+            return Err(Deflate.Error { at: stop, message: "the Adler-32 trailer is missing" })
+        end if
+        let a = ((bytes.at(stop) * 256 + bytes.at(stop + 1)) * 256 + bytes.at(stop + 2)) * 256 + bytes.at(stop + 3)
+        if a != Zlib.adler32(out) then
+            return Err(Deflate.Error { at: stop, message: "the Adler-32 does not match" })
+        end if
+        Ok(out)
+    end decompress
+
+    pub fn adler32(bytes: Bytes) -> Int where 0..4_294_967_296
+        intent "The Adler-32 checksum zlib uses."
+    do
+        var a = 1
+        var b = 0
+        for i in 0..bytes.len() do
+            a = (a + bytes.at(i)) % 65_521
+            b = (b + a) % 65_521
+        end for
+        b * 65_536 + a
+    end adler32
+end impl
