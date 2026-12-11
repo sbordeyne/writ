@@ -49,6 +49,22 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_apply_enter", &['p', 'i', 'i', 'i', 'i'], &[]),
     ("writ_apply_leave", &[], &[]),
     ("fmod", &['f', 'f'], &['f']),
+    ("sqrt", &['f'], &['f']),
+    ("exp", &['f'], &['f']),
+    ("log", &['f'], &['f']),
+    ("log10", &['f'], &['f']),
+    ("sin", &['f'], &['f']),
+    ("cos", &['f'], &['f']),
+    ("tan", &['f'], &['f']),
+    ("asin", &['f'], &['f']),
+    ("acos", &['f'], &['f']),
+    ("atan", &['f'], &['f']),
+    ("atan2", &['f', 'f'], &['f']),
+    ("pow", &['f', 'f'], &['f']),
+    ("floor", &['f'], &['f']),
+    ("ceil", &['f'], &['f']),
+    ("round", &['f'], &['f']),
+    ("writ_float_to_int", &['f', 'p', 'p'], &['p']),
     ("writ_alloc", &['p', 'i'], &['p']),
     ("writ_retain", &['p'], &[]),
     ("writ_release", &['p'], &[]),
@@ -1395,6 +1411,13 @@ impl Gen<'_, '_, '_> {
             }
             RtOp::DataDescribe => self.call1("writ_data_describe", &values)?,
             RtOp::IntToFloat => self.call1("writ_int_to_float", &values)?,
+            RtOp::FloatMath(name) => self.call1(name, &values)?,
+            RtOp::FloatToInt(res) => {
+                let ok = self.backend.desc(res, 0)?;
+                let err = self.backend.desc(res, 1)?;
+                let (ok, err) = (self.data_addr(ok), self.data_addr(err));
+                self.call1("writ_float_to_int", &[values[0], ok, err])?
+            }
             RtOp::BytesEmpty => self.call1("writ_bytes_empty", &[])?,
             RtOp::BytesOf => self.call1("writ_bytes_of", &values)?,
             RtOp::StrToBytes => self.call1("writ_str_to_bytes", &values)?,

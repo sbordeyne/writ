@@ -239,6 +239,10 @@ pub enum RtOp {
     DataDescribe,
     /// An `Int` as the nearest `Float`.
     IntToFloat,
+    /// A libm function on floats: `sqrt`, `sin`, `pow` (two arguments), ...
+    FloatMath(&'static str),
+    /// `x.to_int()`, a `Result<Int, String>` of type `n`.
+    FloatToInt(usize),
     /// `Bytes.empty()`, `Bytes.of(items)` and `text.to_bytes()`.
     BytesEmpty,
     BytesOf,

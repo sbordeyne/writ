@@ -2497,6 +2497,25 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Some(List(xs)) => Bool(!xs.is_empty()),
                 _ => return missing(),
             },
+            (ty::FLOAT, "to_int", Some(Float(x))) => {
+                if x.is_finite() {
+                    let digits = format!("{:.0}", x.trunc());
+                    match BigInt::parse(&digits) {
+                        Some(n) => wrap(res, "Ok", Some(normal(n))),
+                        None => wrap(res, "Err", Some(text(&digits))),
+                    }
+                } else {
+                    let shown = Float(x).to_string();
+                    wrap(
+                        res,
+                        "Err",
+                        Some(text(&format!("not a finite number: {shown}"))),
+                    )
+                }
+            }
+            (ty::FLOAT, f, Some(Float(x))) if float_fn(f, x, arg(0)).is_some() => {
+                Float(float_fn(f, x, arg(0)).unwrap_or(f64::NAN))
+            }
             (ty::INT, "to_float", Some(Int(n))) => Float(n as f64),
             (ty::INT, "to_float", Some(Value::Big(n))) => {
                 Float(n.to_string().parse().unwrap_or(f64::INFINITY))
@@ -4042,4 +4061,30 @@ fn expr_ints(e: &Expr, out: &mut Vec<i128>) {
         ExprKind::Call { args, .. } => args.iter().for_each(|a| expr_ints(&a.value, out)),
         _ => {}
     }
+}
+
+/// A `Float` method backed by the C library's function of the same meaning.
+fn float_fn(name: &str, x: f64, other: Option<Value>) -> Option<f64> {
+    let y = match other {
+        Some(Value::Float(y)) => y,
+        _ => f64::NAN,
+    };
+    Some(match name {
+        "sqrt" => x.sqrt(),
+        "exp" => x.exp(),
+        "ln" => x.ln(),
+        "log10" => x.log10(),
+        "sin" => x.sin(),
+        "cos" => x.cos(),
+        "tan" => x.tan(),
+        "asin" => x.asin(),
+        "acos" => x.acos(),
+        "atan" => x.atan(),
+        "atan2" => x.atan2(y),
+        "pow" => x.powf(y),
+        "floor" => x.floor(),
+        "ceil" => x.ceil(),
+        "round" => x.round(),
+        _ => return None,
+    })
 }

@@ -55,6 +55,105 @@ impl Int
         intent "The nearest Float (ties to even); infinite beyond the largest finite one."
 end impl
 
+impl Int
+    pub fn abs(self) -> Int where >= 0
+        intent "The absolute value."
+    do
+        if self < 0 then -self else self end if
+    end abs
+
+    pub fn sign(self) -> Int where -1..2
+        intent "-1, 0 or 1, as the number is negative, zero or positive."
+    do
+        if self < 0 then -1 else if self > 0 then 1 else 0 end if
+    end sign
+
+    pub fn min(self, other: Int) -> Int
+        ensures result <= self and result <= other
+        intent "The smaller of the two."
+    do
+        if other < self then other else self end if
+    end min
+
+    pub fn max(self, other: Int) -> Int
+        ensures result >= self and result >= other
+        intent "The larger of the two."
+    do
+        if other > self then other else self end if
+    end max
+
+    pub fn clamp(self, low: Int, high: Int) -> Int
+        requires low <= high
+        ensures result >= low and result <= high
+        intent "The number limited to low..=high."
+    do
+        if self < low then
+            low
+        else if self > high then
+            high
+        else
+            self
+        end if
+    end clamp
+
+    pub fn pow(self, exponent: Int where >= 0) -> Int
+        intent "The number raised to exponent, exactly (0.pow(0) is 1), by repeated squaring."
+    do
+        var result = 1
+        var base = self
+        var e = exponent
+        while e > 0
+            decreases e
+        do
+            if e % 2 == 1 then
+                result = result * base
+            end if
+            base = base * base
+            e = e / 2
+        end while
+        result
+    end pow
+
+    pub fn gcd(self, other: Int) -> Int where >= 0
+        intent "The greatest common divisor of the absolute values; 0 for two zeros."
+    do
+        var x = self.abs()
+        var y = other.abs()
+        while y != 0 do
+            let r = x % y
+            x = y
+            y = r
+        end while
+        x
+    end gcd
+
+    pub fn lcm(self, other: Int) -> Int where >= 0
+        intent "The least common multiple of the absolute values; 0 when either is 0."
+    do
+        if self == 0 or other == 0 then
+            return 0
+        end if
+        (self / self.gcd(other) * other).abs()
+    end lcm
+
+    pub fn sqrt(self) -> Int where >= 0
+        requires self >= 0
+        ensures result * result <= self and (result + 1) * (result + 1) > self
+        intent "The integer square root, rounded down, by Newton's method: exact at any size."
+    do
+        if self < 2 then
+            return self
+        end if
+        var x = self
+        var y = (x + 1) / 2
+        while y < x do
+            x = y
+            y = (x + self / x) / 2
+        end while
+        x
+    end sqrt
+end impl
+
 impl String
     pub extern fn len(self) -> Int
         intent "Number of Unicode scalar values."
@@ -586,6 +685,74 @@ end impl
 
 impl Ord for Int
     extern fn compare(self, other: Int) -> Ordering
+end impl
+
+impl Float
+    pub extern fn sqrt(self) -> Float
+        intent "The square root, correctly rounded; NaN for a negative number."
+
+    pub extern fn exp(self) -> Float
+        intent "e raised to the number."
+
+    pub extern fn ln(self) -> Float
+        intent "The natural logarithm; NaN below zero, -inf at zero."
+
+    pub extern fn log10(self) -> Float
+        intent "The base 10 logarithm."
+
+    pub extern fn sin(self) -> Float
+        intent "The sine of an angle in radians."
+
+    pub extern fn cos(self) -> Float
+        intent "The cosine of an angle in radians."
+
+    pub extern fn tan(self) -> Float
+        intent "The tangent of an angle in radians."
+
+    pub extern fn asin(self) -> Float
+        intent "The angle in radians whose sine is the number."
+
+    pub extern fn acos(self) -> Float
+        intent "The angle in radians whose cosine is the number."
+
+    pub extern fn atan(self) -> Float
+        intent "The angle in radians whose tangent is the number."
+
+    pub extern fn atan2(self, x: Float) -> Float
+        intent "The angle in radians of the point (x, self) from the positive x axis, in -pi..=pi."
+
+    pub extern fn pow(self, exponent: Float) -> Float
+        intent "The number raised to exponent."
+
+    pub extern fn floor(self) -> Float
+        intent "The largest whole number at most the number."
+
+    pub extern fn ceil(self) -> Float
+        intent "The smallest whole number at least the number."
+
+    pub extern fn round(self) -> Float
+        intent "The nearest whole number, halves rounded away from zero."
+
+    pub extern fn to_int(self) -> Result<Int, String>
+        intent "The whole part as an exact Int, rounded toward zero; an error for NaN and infinities."
+
+    pub fn is_nan(self) -> Bool
+        intent "True for NaN, the only value not equal to itself."
+    do
+        self != self
+    end is_nan
+
+    pub fn is_finite(self) -> Bool
+        intent "True unless the number is infinite or NaN."
+    do
+        self - self == 0.0
+    end is_finite
+
+    pub fn abs(self) -> Float
+        intent "The absolute value (NaN stays NaN)."
+    do
+        if self < 0.0 then -self else self end if
+    end abs
 end impl
 
 impl Ord for Float

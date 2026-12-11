@@ -3391,6 +3391,10 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (checked::STRING, "chars") => rt(RtOp::StrChars(obj(ret)), args),
             (checked::STRING, "to_bytes") => rt(RtOp::StrToBytes, args),
             (checked::STRING, "to_float") => rt(RtOp::StrToFloat(obj(ret)), args),
+            (checked::FLOAT, "to_int") => rt(RtOp::FloatToInt(obj(ret)), args),
+            (checked::FLOAT, f) if float_math(f).is_some() => {
+                rt(RtOp::FloatMath(float_math(f).unwrap_or("sqrt")), args)
+            }
             (checked::STRING, "codes") => rt(RtOp::StrCodes(obj(ret)), args),
             (BYTES, "len") => rt(RtOp::BytesLen, args),
             (BYTES, "at") => rt(RtOp::BytesAt, args),
@@ -5766,4 +5770,26 @@ fn retarget(stmts: &mut [Stmt], from: &Site) {
             _ => {}
         }
     }
+}
+
+/// The libm function behind a `Float` method.
+fn float_math(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "sqrt" => "sqrt",
+        "exp" => "exp",
+        "ln" => "log",
+        "log10" => "log10",
+        "sin" => "sin",
+        "cos" => "cos",
+        "tan" => "tan",
+        "asin" => "asin",
+        "acos" => "acos",
+        "atan" => "atan",
+        "atan2" => "atan2",
+        "pow" => "pow",
+        "floor" => "floor",
+        "ceil" => "ceil",
+        "round" => "round",
+        _ => return None,
+    })
 }

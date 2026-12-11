@@ -1243,6 +1243,11 @@ impl Gen<'_, '_> {
             }
             RtOp::DataDescribe => self.call1("writ_data_describe", &values)?,
             RtOp::IntToFloat => self.call1("writ_int_to_float", &values)?,
+            RtOp::FloatMath(name) => self.call1(name, &values)?,
+            RtOp::FloatToInt(res) => {
+                let (ok, err) = (self.desc_value(res, 0), self.desc_value(res, 1));
+                self.call1("writ_float_to_int", &[values[0].clone(), ok, err])?
+            }
             RtOp::BytesEmpty => self.call1("writ_bytes_empty", &[])?,
             RtOp::BytesOf => self.call1("writ_bytes_of", &values)?,
             RtOp::StrToBytes => self.call1("writ_str_to_bytes", &values)?,

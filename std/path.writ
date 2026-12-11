@@ -1,0 +1,110 @@
+pub extern type Path
+    intent "Pure functions over paths written as text with / between segments (D081). They never touch the file system."
+
+impl Path
+    pub fn join(base: String, part: String) -> String
+        intent "part after base, with one / between them; part itself when it is absolute (starts with /), base itself when part is empty."
+    do
+        if part.starts_with("/") or base.is_empty() then
+            return part
+        end if
+        if part.is_empty() then
+            return base
+        end if
+        if base.ends_with("/") then
+            base + part
+        else
+            base + "/" + part
+        end if
+    end join
+
+    pub fn segments(path: String) -> List<String>
+        intent "The non-empty segments between slashes."
+    do
+        var out: List<String> = List.empty()
+        for s in path.split("/") do
+            if not s.is_empty() then
+                out = out.push(s)
+            end if
+        end for
+        out
+    end segments
+
+    pub fn name(path: String) -> Option<String>
+        intent "The last segment, if there is one: a.txt for docs/a.txt."
+    do
+        Path.segments(path).last()
+    end name
+
+    pub fn parent(path: String) -> Option<String>
+        intent "The path without its last segment: docs for docs/a.txt, / for /a; None when there is no segment to remove."
+    do
+        let parts = Path.segments(path)
+        if parts.len() == 0 then
+            return None
+        end if
+        let rest = parts.remove_last().join("/")
+        if path.starts_with("/") then
+            Some("/" + rest)
+        else if rest.is_empty() then
+            None
+        else
+            Some(rest)
+        end if
+    end parent
+
+    pub fn extension(path: String) -> Option<String>
+        intent "What follows the last . of the name, if the name has a . that is not its first character: gz for a.tar.gz, None for .bashrc."
+    do
+        match Path.name(path)
+        case Some(n) then
+            let dots = n.split(".")
+            if dots.len() < 2 or (dots.len() == 2 and dots.at(0).is_empty()) then
+                None
+            else
+                dots.last()
+            end if
+        case None then
+            None
+        end match
+    end extension
+
+    pub fn stem(path: String) -> Option<String>
+        intent "The name without its extension: a.tar for a.tar.gz, .bashrc for .bashrc."
+    do
+        match Path.name(path)
+        case Some(n) then
+            match Path.extension(path)
+            case Some(e) then
+                Some(n.slice(from: 0, to: n.len() - e.len() - 1))
+            case None then
+                Some(n)
+            end match
+        case None then
+            None
+        end match
+    end stem
+
+    pub fn normalize(path: String) -> String
+        intent "The path with . segments, repeated slashes and resolvable .. segments removed; a .. that would climb above the path's start is dropped, so the result never escapes it. An absolute path stays absolute; an empty result is . (or / when absolute)."
+    do
+        var kept: List<String> = List.empty()
+        for s in Path.segments(path) do
+            if s == ".." then
+                if kept.len() > 0 then
+                    kept = kept.remove_last()
+                end if
+            else if s != "." then
+                kept = kept.push(s)
+            end if
+        end for
+        let body = kept.join("/")
+        if path.starts_with("/") then
+            "/" + body
+        else if body.is_empty() then
+            "."
+        else
+            body
+        end if
+    end normalize
+end impl

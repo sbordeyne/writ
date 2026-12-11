@@ -714,6 +714,40 @@ obj *writ_str_to_float(const obj *s, const writ_desc *ok, const writ_desc *err) 
     return r;
 }
 
+/* `x.to_int()`: the whole part as an exact Int word, toward zero. */
+obj *writ_float_to_int(double x, const writ_desc *ok, const writ_desc *err) {
+    if (!isfinite(x)) {
+        buf m = {0};
+        put(&m, "not a finite number: ", 21);
+        put_float(&m, x);
+        obj *r = writ_alloc(err, 1);
+        r->slots[0] = (int64_t)finish(&m);
+        return r;
+    }
+    double t = trunc(x);
+    int neg = t < 0;
+    t = fabs(t);
+    int e;
+    double f = frexp(t, &e);
+    /* t = m * 2^(e - 53) with m a 53-bit integer. */
+    uint64_t m = (uint64_t)ldexp(f, 53);
+    int shift = e - 53;
+    uint32_t d[40] = {0};
+    size_t n;
+    if (shift <= 0) {
+        uint64_t v = shift <= -64 ? 0 : m >> -shift;
+        d[0] = (uint32_t)v, d[1] = (uint32_t)(v >> 32), n = 2;
+    } else {
+        int w = shift / 32, b = shift % 32;
+        unsigned __int128 v = (unsigned __int128)m << b;
+        d[w] = (uint32_t)v, d[w + 1] = (uint32_t)(v >> 32), d[w + 2] = (uint32_t)(v >> 64);
+        n = (size_t)w + 3;
+    }
+    obj *r = writ_alloc(ok, 1);
+    r->slots[0] = pack(neg, d, n);
+    return r;
+}
+
 /* `text.codes()`: the scalar values, as Int words. */
 obj *writ_str_codes(const obj *s, const writ_desc *list) {
     obj *l = writ_list_new(list, writ_str_len(s));
