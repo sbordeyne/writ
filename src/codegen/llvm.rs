@@ -8,7 +8,8 @@
 //! turns into registers. `Bool` and `Unit` are `i1`, heap values `ptr`.
 
 use super::clif::{
-    DescParts, RUNTIME_FUNCS, desc_parts, fs_table_descs, kind, net_table_descs, small, symbol,
+    DescParts, RUNTIME_FUNCS, desc_parts, fs_table_descs, kind, listen_types, net_table_descs,
+    small, symbol,
 };
 use super::ir::{
     DbOp, Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty,
@@ -1342,6 +1343,29 @@ impl Gen<'_, '_> {
                         self.call1("writ_db_scan", &[table, map_desc, ok, list_desc])?
                     }
                 }
+            }
+            RtOp::ListenAccept(res) => {
+                let (opt, incoming) = listen_types(&self.m.program.types, res)?;
+                let (ok, err) = (self.desc_value(res, 0), self.desc_value(res, 1));
+                let (some, none) = self.option_parts(opt);
+                let inc = self.desc_value(incoming, 0);
+                self.call1(
+                    "writ_listen_accept",
+                    &[rest[0].clone(), ok, err, some, none, inc],
+                )?
+            }
+            RtOp::ListenReply | RtOp::ListenInject => {
+                let name = if op == RtOp::ListenReply {
+                    "writ_listen_reply"
+                } else {
+                    "writ_listen_inject"
+                };
+                self.call(name, &rest)?;
+                unit
+            }
+            RtOp::ListenReplies(list) => {
+                let desc = self.desc_value(list, 0);
+                self.call1("writ_listen_replies", &[desc])?
             }
             RtOp::NetStub => {
                 self.call("writ_net_stub", &rest)?;

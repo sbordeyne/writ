@@ -303,6 +303,15 @@ pub enum RtOp {
     },
     /// Tests only: `net, url, response`.
     NetStub,
+    /// `listen, port`: the next request, a `Result<Option<Net.Incoming>,
+    /// String>` of type `res`.
+    ListenAccept(usize),
+    /// `listen, id, bytes`: replies and closes the connection.
+    ListenReply,
+    /// Tests only: `listen, port, bytes` queues a request.
+    ListenInject,
+    /// Tests only: the replies so far, a `List<Bytes>` of type `n`.
+    ListenReplies(usize),
     /// `Db.Table` methods: `table, db, key` (`get`, `delete`), `table, db,
     /// key, value` (`put`) or `table, db` (`scan`), with the `Map<K, V>`
     /// type a table is kept as and the `Result` type returned.

@@ -41,3 +41,29 @@ impl Net
     pub extern fn stub(self, url: String, response: Net.Response)
         intent "Tests only: answer requests to url with response. Unstubbed URLs are unreachable."
 end impl
+
+pub extern type Net.Listen
+    intent "Capability to accept inbound HTTP requests on local ports. One request per connection, one connection at a time, for now."
+
+pub record Net.Incoming
+    intent "A request that arrived: the connection's number, to reply on, and the request's bytes (headers and a Content-Length body)."
+    id: Int
+    bytes: Bytes
+end Incoming
+
+impl Capability for Net.Listen
+end impl
+
+impl Net.Listen
+    pub extern fn accept(self, port: Int where 1..65_536) -> Result<Option<Net.Incoming>, String>
+        intent "Waits for the next request on port (listening on all interfaces from the first call), and reads it: headers up to 64 KiB, a body up to 16 MiB. None when the listener is closed: in tests, once the injected requests are used up."
+
+    pub extern fn reply(self, id: Int, bytes: Bytes)
+        intent "Sends bytes on the connection of an accepted request and closes it."
+
+    pub extern fn inject(self, port: Int where 1..65_536, request: Bytes)
+        intent "Tests only: a request that accept will return, in order."
+
+    pub extern fn replies(self) -> List<Bytes>
+        intent "Tests only: the bytes sent by reply, in order."
+end impl

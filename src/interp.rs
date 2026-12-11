@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 const NET: &str = "std.net::Net";
+const LISTEN: &str = "std.net::Net::Listen";
 const CLOCK: &str = "std.time::Clock";
 const RANDOM: &str = "std.random::Random";
 const BITS: &str = "std.bits::Bits";
@@ -251,6 +252,8 @@ pub(crate) struct Interp<'e, 'a> {
     tables: HashMap<String, Vec<(Value<'a>, Value<'a>)>>,
     /// The fake network: the response stubbed for each URL.
     stubs: Vec<(String, Value<'a>)>,
+    /// The listening side: real sockets under `writ run`, injected requests in tests.
+    listen: Listening,
     /// Whether capabilities are fakes (`writ test`) or act on the machine (`writ run`).
     host: Host,
     console: FakeConsole,
@@ -296,6 +299,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             files: Default::default(),
             tables: HashMap::new(),
             stubs: Vec::new(),
+            listen: Listening::default(),
             host: Host::Fake,
             console: FakeConsole::default(),
             log: Vec::new(),
@@ -328,6 +332,7 @@ impl<'e, 'a> Interp<'e, 'a> {
         self.files.clear();
         self.tables.clear();
         self.stubs.clear();
+        self.listen = Listening::default();
         self.console = FakeConsole::default();
         self.log.clear();
         self.vars.clear();
@@ -2870,6 +2875,10 @@ impl<'e, 'a> Interp<'e, 'a> {
             (FS | FS_READ, _, Some(Cap(kind, scope))) => {
                 return self.fs(name, (&kind, &scope), &arg, caller, span);
             }
+            (LISTEN, _, Some(Cap(..))) => {
+                let real = self.host == Host::Real;
+                return Ok(self.listen.call(name, &arg, real));
+            }
             (NET, "stub", Some(Cap(..))) => return self.net(name, &arg),
             (NET, "get" | "post", Some(Cap(..))) if self.host == Host::Real => real_net(name, &arg),
             (NET, _, Some(Cap(..))) => return self.net(name, &arg),
@@ -4184,4 +4193,137 @@ fn log_setting() -> (i128, bool) {
         }
     }
     (level, json)
+}
+
+/// `Net.Listen`: listening sockets by port and open connections by number
+/// under `writ run`; in tests, the injected requests and the replies.
+#[derive(Default)]
+struct Listening {
+    sockets: HashMap<i128, std::net::TcpListener>,
+    connections: HashMap<i128, std::net::TcpStream>,
+    next: i128,
+    injected: std::collections::VecDeque<Vec<u8>>,
+    replies: Vec<Vec<u8>>,
+}
+
+impl Listening {
+    fn call<'a>(
+        &mut self,
+        name: &str,
+        arg: &dyn Fn(usize) -> Option<Value<'a>>,
+        real: bool,
+    ) -> Value<'a> {
+        let int = |v: Option<Value<'a>>| match v {
+            Some(Value::Int(n)) => n,
+            _ => 0,
+        };
+        let bytes = |v: Option<Value<'a>>| match v {
+            Some(Value::Bytes(b)) => b.to_vec(),
+            _ => Vec::new(),
+        };
+        match name {
+            "accept" => {
+                let got = if real {
+                    self.accept_real(int(arg(0)))
+                } else {
+                    Ok(self.injected.pop_front().map(|b| (0, b)))
+                };
+                match got {
+                    Ok(Some((id, b))) => {
+                        let incoming = Value::Data {
+                            ctor: Rc::from("std.net::Net::Incoming"),
+                            owner: Rc::from("std.net::Net::Incoming"),
+                            fields: Rc::new(vec![
+                                ("id".to_string(), Value::Int(id)),
+                                ("bytes".to_string(), Value::Bytes(Rc::from(b.as_slice()))),
+                            ]),
+                        };
+                        wrap(
+                            ty::RESULT,
+                            "Ok",
+                            Some(wrap(ty::OPTION, "Some", Some(incoming))),
+                        )
+                    }
+                    Ok(None) => wrap(ty::RESULT, "Ok", Some(wrap(ty::OPTION, "None", None))),
+                    Err(e) => wrap(ty::RESULT, "Err", Some(Value::Str(Rc::from(e.as_str())))),
+                }
+            }
+            "reply" => {
+                let (id, out) = (int(arg(0)), bytes(arg(1)));
+                if real {
+                    use std::io::Write;
+                    if let Some(mut c) = self.connections.remove(&id) {
+                        let _ = c.write_all(&out);
+                    }
+                } else {
+                    self.replies.push(out);
+                }
+                unit()
+            }
+            "inject" => {
+                self.injected.push_back(bytes(arg(1)));
+                unit()
+            }
+            _ => Value::List(Rc::new(
+                self.replies
+                    .iter()
+                    .map(|b| Value::Bytes(Rc::from(b.as_slice())))
+                    .collect(),
+            )),
+        }
+    }
+
+    /// The next request on `port`: its connection number and bytes.
+    fn accept_real(&mut self, port: i128) -> Result<Option<(i128, Vec<u8>)>, String> {
+        use std::io::Read;
+        let listener = match self.sockets.entry(port) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => e.insert(
+                std::net::TcpListener::bind(("0.0.0.0", port as u16))
+                    .map_err(|e| format!("cannot listen on port {port}: {e}"))?,
+            ),
+        };
+        loop {
+            let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+            let mut data = Vec::new();
+            let mut chunk = [0u8; 8192];
+            let complete = loop {
+                if let Some(head) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let length = content_length(&data[..head]);
+                    if length > 16 << 20 {
+                        break false;
+                    }
+                    if data.len() >= head + 4 + length {
+                        data.truncate(head + 4 + length);
+                        break true;
+                    }
+                } else if data.len() > 64 << 10 {
+                    break false;
+                }
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break false,
+                    Ok(n) => data.extend_from_slice(&chunk[..n]),
+                }
+            };
+            if complete {
+                self.next += 1;
+                self.connections.insert(self.next, stream);
+                return Ok(Some((self.next, data)));
+            }
+        }
+    }
+}
+
+/// The Content-Length a request's head declares, 0 if none.
+fn content_length(head: &[u8]) -> usize {
+    String::from_utf8_lossy(head)
+        .split("\r\n")
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse().ok())?
+        })
+        .unwrap_or(0)
 }

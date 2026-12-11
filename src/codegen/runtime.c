@@ -2558,6 +2558,167 @@ obj *writ_net_request(const obj *url_obj, const obj *body, int64_t timeout, cons
 }
 #endif
 
+/* ------------------------------------------------------------ listening */
+
+/* `Net.Listen`: under tests, injected requests and recorded replies;
+ * otherwise one listening socket per port and the open connections. */
+#ifdef WRIT_TESTS
+static obj **listen_queue, **listen_replies;
+static size_t listen_queued, listen_taken, listen_replied;
+#else
+static int listen_ports[64], listen_fds[64], listen_open;
+static int conn_fds[1024];
+static int64_t conn_next;
+#endif
+
+/* The Content-Length a request head declares, 0 if none. */
+__attribute__((unused)) static size_t content_length(const char *head, size_t n) {
+    const char *key = "content-length:";
+    size_t k = strlen(key);
+    for (size_t i = 0; i + k <= n; i++) {
+        if ((i == 0 || head[i - 1] == '\n') && strncasecmp(head + i, key, k) == 0) {
+            size_t j = i + k, v = 0;
+            while (j < n && head[j] == ' ') j++;
+            while (j < n && head[j] >= '0' && head[j] <= '9') v = v * 10 + (size_t)(head[j++] - '0');
+            return v;
+        }
+    }
+    return 0;
+}
+
+static obj *accepted(int64_t id, obj *bytes, const writ_desc *ok, const writ_desc *some, const writ_desc *incoming) {
+    obj *inc = writ_alloc(incoming, 2);
+    inc->slots[0] = id << 1;
+    inc->slots[1] = (int64_t)bytes;
+    obj *s = writ_alloc(some, 1);
+    s->slots[0] = (int64_t)inc;
+    obj *r = writ_alloc(ok, 1);
+    r->slots[0] = (int64_t)s;
+    return r;
+}
+
+obj *writ_listen_accept(int64_t port_word, const writ_desc *ok, const writ_desc *err,
+                        const writ_desc *some, obj *none, const writ_desc *incoming) {
+#ifdef WRIT_TESTS
+    (void)port_word, (void)err;
+    if (listen_taken < listen_queued) {
+        obj *b = listen_queue[listen_taken++];
+        return accepted(0, b, ok, some, incoming);
+    }
+    obj *r = writ_alloc(ok, 1);
+    r->slots[0] = (int64_t)none;
+    return r;
+#else
+    (void)none;
+    int port = (int)(port_word >> 1), fd = -1;
+    for (int i = 0; i < listen_open; i++)
+        if (listen_ports[i] == port) fd = listen_fds[i];
+    if (fd < 0) {
+        fd = socket(AF_INET6, SOCK_STREAM, 0);
+        int on = 1, off = 0;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
+        struct sockaddr_in6 a;
+        memset(&a, 0, sizeof a);
+        a.sin6_family = AF_INET6;
+        a.sin6_port = htons((uint16_t)port);
+        a.sin6_addr = in6addr_any;
+        if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a) != 0 || listen(fd, 64) != 0 || listen_open == 64) {
+            buf m = {0};
+            char text[96];
+            int n = snprintf(text, sizeof text, "cannot listen on port %d: %s", port, strerror(errno));
+            put(&m, text, (size_t)n);
+            obj *r = writ_alloc(err, 1);
+            r->slots[0] = (int64_t)finish(&m);
+            return r;
+        }
+        listen_ports[listen_open] = port;
+        listen_fds[listen_open++] = fd;
+    }
+    for (;;) {
+        int c = accept(fd, NULL, NULL);
+        if (c < 0) continue;
+        struct timeval tv = {30, 0};
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        buf data = {0};
+        char chunk[8192];
+        int complete = 0;
+        for (;;) {
+            char *end = NULL;
+            for (size_t i = 0; data.len >= 4 && i + 4 <= data.len; i++)
+                if (memcmp(data.data + i, "\r\n\r\n", 4) == 0) { end = data.data + i; break; }
+            if (end) {
+                size_t head = (size_t)(end - data.data), length = content_length(data.data, head);
+                if (length > ((size_t)16 << 20)) break;
+                if (data.len >= head + 4 + length) {
+                    data.len = head + 4 + length;
+                    complete = 1;
+                    break;
+                }
+            } else if (data.len > (64 << 10)) {
+                break;
+            }
+            ssize_t n = recv(c, chunk, sizeof chunk, 0);
+            if (n <= 0) break;
+            put(&data, chunk, (size_t)n);
+        }
+        if (!complete) {
+            close(c);
+            free(data.data);
+            continue;
+        }
+        int64_t id = conn_next++ % 1024;
+        conn_fds[id] = c;
+        obj *b = new_bytes(data.data, data.len);
+        free(data.data);
+        return accepted(id, b, ok, some, incoming);
+    }
+#endif
+}
+
+void writ_listen_reply(int64_t id_word, const obj *out) {
+#ifdef WRIT_TESTS
+    (void)id_word;
+    grow(&listen_replies, listen_replied, sizeof(obj *));
+    writ_retain((obj *)out);
+    listen_replies[listen_replied++] = (obj *)out;
+#else
+    int c = conn_fds[(id_word >> 1) % 1024];
+    const char *b = bytes(out);
+    size_t n = (size_t)blen(out), sent = 0;
+    while (sent < n) {
+        ssize_t k = send(c, b + sent, n - sent, 0);
+        if (k <= 0) break;
+        sent += (size_t)k;
+    }
+    close(c);
+#endif
+}
+
+void writ_listen_inject(int64_t port_word, const obj *request) {
+#ifdef WRIT_TESTS
+    (void)port_word;
+    grow(&listen_queue, listen_queued, sizeof(obj *));
+    writ_retain((obj *)request);
+    listen_queue[listen_queued++] = (obj *)request;
+#else
+    (void)port_word, (void)request;
+#endif
+}
+
+obj *writ_listen_replies(const writ_desc *list) {
+#ifdef WRIT_TESTS
+    obj *l = writ_list_new(list, (int64_t)listen_replied);
+    for (size_t i = 0; i < listen_replied; i++) {
+        writ_retain(listen_replies[i]);
+        l->slots[2 + l->slots[0]++] = (int64_t)listen_replies[i];
+    }
+    return l;
+#else
+    return writ_list_new(list, 0);
+#endif
+}
+
 /* ------------------------------------------------------------ entry */
 
 void writ_entry(int64_t n);
@@ -2572,6 +2733,8 @@ static void free_fakes(void) {
     }
     writ_release(fake_args);
     for (size_t i = 0; i < fake_log_len; i++) writ_release(fake_log[i]);
+    for (size_t i = listen_taken; i < listen_queued; i++) writ_release(listen_queue[i]);
+    for (size_t i = 0; i < listen_replied; i++) writ_release(listen_replies[i]);
     for (size_t i = 0; i < net_stubs_len; i++) writ_release(net_stubs[i]);
     for (size_t i = 0; i < db_tables; i++) {
         writ_release(db_names[i]);

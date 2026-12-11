@@ -136,6 +136,14 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_fs_inside", &['p', 'p'], &['i']),
     ("writ_net_request", &['p', 'p', 'i', 'p'], &['p']),
     ("writ_net_stub", &['p', 'p'], &[]),
+    (
+        "writ_listen_accept",
+        &['i', 'p', 'p', 'p', 'p', 'p'],
+        &['p'],
+    ),
+    ("writ_listen_reply", &['i', 'p'], &[]),
+    ("writ_listen_inject", &['i', 'p'], &[]),
+    ("writ_listen_replies", &['p'], &['p']),
     ("writ_db_get", &['p', 'i', 'p', 'p', 'p', 'p'], &['p']),
     ("writ_db_put", &['p', 'i', 'i', 'p', 'p'], &['p']),
     ("writ_db_delete", &['p', 'i', 'p', 'p'], &['p']),
@@ -1534,6 +1542,28 @@ impl Gen<'_, '_, '_> {
                     }
                 }
             }
+            RtOp::ListenAccept(res) => {
+                let (opt, incoming) = listen_types(&self.backend.program.types, res)?;
+                let (ok, err) = (self.backend.desc(res, 0)?, self.backend.desc(res, 1)?);
+                let (some, none) = self.option_parts(opt)?;
+                let inc = self.backend.desc(incoming, 0)?;
+                let (ok, err, inc) = (self.data_addr(ok), self.data_addr(err), self.data_addr(inc));
+                self.call1("writ_listen_accept", &[rest[0], ok, err, some, none, inc])?
+            }
+            RtOp::ListenReply | RtOp::ListenInject => {
+                let name = if op == RtOp::ListenReply {
+                    "writ_listen_reply"
+                } else {
+                    "writ_listen_inject"
+                };
+                self.call(name, &rest);
+                unit(self)
+            }
+            RtOp::ListenReplies(list) => {
+                let desc_id = self.backend.desc(list, 0)?;
+                let desc = self.data_addr(desc_id);
+                self.call1("writ_listen_replies", &[desc])?
+            }
             RtOp::NetStub => {
                 self.call("writ_net_stub", &rest);
                 unit(self)
@@ -1876,4 +1906,16 @@ fn int_cc(op: Op) -> IntCC {
         Op::Gt => IntCC::SignedGreaterThan,
         _ => IntCC::SignedGreaterThanOrEqual,
     }
+}
+
+/// The `Option<Net.Incoming>` and `Net.Incoming` types inside the result
+/// type of `listen.accept`.
+pub(super) fn listen_types(types: &[ObjType], res: usize) -> Result<(usize, usize), String> {
+    let Some(Ty::Obj(opt)) = types[res].field(0, 0) else {
+        return Err("`accept` without an `Option`".into());
+    };
+    let Some(Ty::Obj(incoming)) = types[opt].field(0, 0) else {
+        return Err("`accept` without `Net.Incoming`".into());
+    };
+    Ok((opt, incoming))
 }

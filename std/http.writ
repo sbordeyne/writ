@@ -3,6 +3,7 @@ use std.data.Data
 use std.data.FromData
 use std.data.ToData
 use std.json.Json
+use std.net.Net
 use std.url.Url
 
 pub extern type Http
@@ -339,6 +340,26 @@ impl Http
             Http.Response.problem(p)
         end match
     end respond
+
+    pub fn serve(listen: Net.Listen, port: Int where 1..65_536, router: Http.Router) -> Result<Unit, String>
+        intent "Answers requests on port with the router until the listener closes, one at a time: a request that does not parse gets its 400 problem, and HEAD responses have no body."
+    do
+        while true do
+            match listen.accept(port)?
+            case None then
+                return Ok(Unit)
+            case Some(incoming) then
+                match Http.parse_request(incoming.bytes)
+                case Ok(req) then
+                    let r = router.handle(req)
+                    listen.reply(id: incoming.id, bytes: Http.write_response(response: r, head_only: req.method == Http.Method.Head))
+                case Err(p) then
+                    listen.reply(id: incoming.id, bytes: Http.write_response(response: Http.Response.problem(p), head_only: false))
+                end match
+            end match
+        end while
+        Ok(Unit)
+    end serve
 
     pub fn reason(status: Int) -> String
         intent "The reason phrase of a status code."
