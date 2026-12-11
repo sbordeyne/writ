@@ -1,9 +1,16 @@
 use std.collections.Map
+use std.compress.Gzip
+use std.crypto.Crypto
+use std.crypto.Hmac
 use std.data.Data
 use std.data.FromData
 use std.data.ToData
+use std.encoding.Hex
+use std.fs.Fs
 use std.json.Json
+use std.log.Log
 use std.net.Net
+use std.path.Path
 use std.url.Url
 
 pub extern type Http
@@ -54,6 +61,17 @@ pub record Http.Problem
     title: String
     detail: String
 end Problem
+
+pub record Http.Cookie
+    intent "A cookie to set: secure by default (HttpOnly, Secure, SameSite=Lax, Path=/); weakening a default is explicit."
+    name: String
+    value: String
+    path: String
+    max_age: Option<Int>
+    http_only: Bool
+    secure: Bool
+    same_site: String
+end Cookie
 
 pub record Http.Route
     intent "A pattern of the router and the handler it leads to."
@@ -341,8 +359,12 @@ impl Http
         end match
     end respond
 
-    pub fn serve(listen: Net.Listen, port: Int where 1..65_536, router: Http.Router) -> Result<Unit, String>
-        intent "Answers requests on port with the router until the listener closes, one at a time: a request that does not parse gets its 400 problem, and HEAD responses have no body."
+    pub fn serve(
+        listen: Net.Listen,
+        port: Int where 1..65_536,
+        handler: fn(Http.Request) -> Http.Response
+    ) -> Result<Unit, String>
+        intent "Answers requests on port with handler (a router's handler(), maybe wrapped by chain) until the listener closes, one at a time: a request that does not parse gets its 400 problem, and HEAD responses have no body."
     do
         while true do
             match listen.accept(port)?
@@ -351,7 +373,7 @@ impl Http
             case Some(incoming) then
                 match Http.parse_request(incoming.bytes)
                 case Ok(req) then
-                    let r = router.handle(req)
+                    let r = handler(req)
                     listen.reply(id: incoming.id, bytes: Http.write_response(response: r, head_only: req.method == Http.Method.Head))
                 case Err(p) then
                     listen.reply(id: incoming.id, bytes: Http.write_response(response: Http.Response.problem(p), head_only: false))
@@ -523,6 +545,12 @@ impl Http.Router
         Http.Router { routes: self.routes.push(r with { handler }) }
     end route
 
+    pub fn handler(self) -> fn(Http.Request) -> Http.Response
+        intent "The router as a handler, for serve and middleware."
+    do
+        fn(r) do self.handle(r) end fn
+    end handler
+
     pub fn handle(self, request: Http.Request) -> Http.Response
         intent "The response of the most specific route matching the request; 404 when no path matches, 405 with Allow when only the method is wrong, 204 with Allow for OPTIONS. GET routes answer HEAD."
     do
@@ -647,4 +675,242 @@ impl Http
         end for
         out.push(if method then 1 else 0 end if)
     end score
+end impl
+
+impl Http
+    pub fn chain(
+        handler: fn(Http.Request) -> Http.Response,
+        middleware: List<fn(fn(Http.Request) -> Http.Response) -> fn(Http.Request) -> Http.Response>
+    ) -> fn(Http.Request) -> Http.Response
+        intent "handler wrapped by each middleware, the first listed outermost: it sees the request first and the response last."
+    do
+        var h = handler
+        var i = middleware.len() - 1
+        while i >= 0
+            decreases i + 1
+        do
+            h = middleware.at(i)(h)
+            i = i - 1
+        end while
+        h
+    end chain
+
+    pub fn logging(log: Log) -> fn(fn(Http.Request) -> Http.Response) -> fn(Http.Request) -> Http.Response
+        intent "Middleware logging each request's method, path and status at info level."
+    do
+        fn(next) do
+            fn(req) do
+                let response = next(req)
+                log.info(
+                    message: "request",
+                    fields: [Log.field(name: "method", value: req.method.name()), Log.field(name: "path", value: req.url.path), Log.field(name: "status", value: response.status)]
+                )
+                response
+            end fn
+        end fn
+    end logging
+
+    pub fn cors(origins: List<String>) -> fn(fn(Http.Request) -> Http.Response) -> fn(Http.Request) -> Http.Response
+        intent "Middleware allowing cross-origin requests from origins (\"*\" for any): answers preflight OPTIONS requests itself, and adds Access-Control-Allow-Origin to responses for allowed origins."
+    do
+        fn(next) do
+            fn(req) do
+                let origin = req.headers.get("Origin")
+                let allowed = match origin
+                case Some(o) then
+                    origins.contains(o) or origins.contains("*")
+                case None then
+                    false
+                end match
+                if allowed and req.method == Http.Method.Options and req.headers.get("Access-Control-Request-Method").is_some() then
+                    let asked = match req.headers.get("Access-Control-Request-Headers")
+                    case Some(h) then
+                        h
+                    case None then
+                        ""
+                    end match
+                    Http.Response.empty(204).with_header(name: "Access-Control-Allow-Origin", value: origin.unwrap()).with_header(
+                        name: "Access-Control-Allow-Methods",
+                        value: "GET, HEAD, POST, PUT, PATCH, DELETE"
+                    ).with_header(name: "Access-Control-Allow-Headers", value: asked).with_header(name: "Access-Control-Max-Age", value: "600").with_header(name: "Vary", value: "Origin")
+                else
+                    let response = next(req)
+                    if allowed then
+                        response.with_header(name: "Access-Control-Allow-Origin", value: origin.unwrap()).with_header(
+                            name: "Vary",
+                            value: "Origin"
+                        )
+                    else
+                        response
+                    end if
+                end if
+            end fn
+        end fn
+    end cors
+
+    pub fn compress() -> fn(fn(Http.Request) -> Http.Response) -> fn(Http.Request) -> Http.Response
+        intent "Middleware gzipping text, JSON, XML and JavaScript bodies of 512 bytes or more when the client accepts gzip."
+    do
+        fn(next) do
+            fn(req) do
+                let response = next(req)
+                let accepts = match req.headers.get("Accept-Encoding")
+                case Some(a) then
+                    a.contains("gzip")
+                case None then
+                    false
+                end match
+                let kind = match response.headers.get("Content-Type")
+                case Some(t) then
+                    t
+                case None then
+                    ""
+                end match
+                let textual = kind.starts_with("text/") or kind.contains("json") or kind.contains("xml") or kind.contains("javascript")
+                if accepts and textual and response.body.len() >= 512 and response.headers.get("Content-Encoding").is_none() then
+                    let packed = Gzip.compress(bytes: response.body, level: 6)
+                    response with { body: packed, headers: response.headers.set(name: "Content-Encoding", value: "gzip").add(name: "Vary", value: "Accept-Encoding") }
+                else
+                    response
+                end if
+            end fn
+        end fn
+    end compress
+
+    pub fn files(fs: Fs.Read) -> fn(Http.Request) -> Http.Response
+        intent "A handler serving the files fs can read, for a route like GET /static/{path...}: the path parameter names the file (index.html for a directory), with a Content-Type from its extension; 404 for a missing file or a path with .. in it."
+    do
+        fn(req) do
+            let wanted = req.param("path")
+            if wanted.split("/").contains("..") then
+                return Http.Response.problem(Http.Problem.not_found("no such file"))
+            end if
+            let path = if wanted.is_empty() or wanted.ends_with("/") then
+                wanted + "index.html"
+            else
+                wanted
+            end if
+            match fs.read_bytes(path)
+            case Ok(b) then
+                Http.Response { status: 200, headers: Http.Headers.none().add(name: "Content-Type", value: Http.media_type(path)), body: b }
+            case Err(Fs.Error.NotFound { .. }) then
+                Http.Response.problem(Http.Problem.not_found("no such file"))
+            case Err(Fs.Error.PermissionDenied { .. }) then
+                Http.Response.problem(Http.Problem { status: 403, title: "Forbidden", detail: "this file cannot be read" })
+            case Err(_) then
+                Http.Response.problem(
+                    Http.Problem { status: 500, title: "Internal Server Error", detail: "the file could not be read" }
+                )
+            end match
+        end fn
+    end files
+
+    pub fn media_type(path: String) -> String
+        intent "The Content-Type for a file name, by its extension; application/octet-stream when unknown."
+    do
+        let ext = match Path.extension(path)
+        case Some(e) then
+            e.to_lower()
+        case None then
+            ""
+        end match
+        let known = ["html", "htm", "css", "js", "mjs", "json", "txt", "md", "csv", "xml", "svg", "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "wasm", "woff2"]
+        let types = ["text/html; charset=utf-8", "text/html; charset=utf-8", "text/css; charset=utf-8", "text/javascript; charset=utf-8", "text/javascript; charset=utf-8", "application/json", "text/plain; charset=utf-8", "text/markdown; charset=utf-8", "text/csv; charset=utf-8", "application/xml", "image/svg+xml", "image/png", "image/jpeg", "image/jpeg", "image/gif", "image/webp", "image/x-icon", "application/pdf", "application/wasm", "font/woff2"]
+        for i in 0..known.len() do
+            if known.at(i) == ext then
+                return types.at(i)
+            end if
+        end for
+        "application/octet-stream"
+    end media_type
+end impl
+
+impl Http.Cookie
+    pub fn new(name: String, value: String) -> Http.Cookie
+        intent "A session cookie with the secure defaults: HttpOnly, Secure, SameSite=Lax, Path=/."
+    do
+        Http.Cookie { name, value, path: "/", max_age: None, http_only: true, secure: true, same_site: "Lax" }
+    end new
+
+    pub fn signed(name: String, value: String, key: Bytes) -> Http.Cookie
+        intent "A cookie whose value carries an HMAC-SHA-256 of name and value under key, so Request.signed_cookie can tell a forged one."
+    do
+        Http.Cookie.new(name: name, value: value + "." + Http.Cookie.mac(name: name, value: value, key: key))
+    end signed
+
+    pub fn to_header(self) -> String
+        intent "The Set-Cookie header value."
+    do
+        var out = self.name + "=" + self.value + "; Path=" + self.path
+        match self.max_age
+        case Some(a) then
+            out = out + f"; Max-Age={a}"
+        case None then
+            out = out
+        end match
+        if self.http_only then
+            out = out + "; HttpOnly"
+        end if
+        if self.secure then
+            out = out + "; Secure"
+        end if
+        out + "; SameSite=" + self.same_site
+    end to_header
+
+    fn mac(name: String, value: String, key: Bytes) -> String
+        intent "The signature of a cookie, as hexadecimal."
+    do
+        Hex.encode(Hmac.sha256(key: key, message: (name + "=" + value).to_bytes()))
+    end mac
+end impl
+
+impl Http.Request
+    pub fn cookie(self, name: String) -> Option<String>
+        intent "The value of the cookie named name that the request carries."
+    do
+        for header in self.headers.all("Cookie") do
+            for part in header.split(";") do
+                let pair = part.trim()
+                match pair.find("=")
+                case Some(k) then
+                    if pair.slice(from: 0, to: k) == name then
+                        return Some(pair.slice(from: k + 1, to: pair.len()))
+                    end if
+                case None then
+                    continue
+                end match
+            end for
+        end for
+        None
+    end cookie
+
+    pub fn signed_cookie(self, name: String, key: Bytes) -> Option<String>
+        intent "The value of a cookie made by Cookie.signed under key; None if it is missing or its signature does not match."
+    do
+        match self.cookie(name)
+        case Some(raw) then
+            let parts = raw.split(".")
+            if parts.len() < 2 then
+                return None
+            end if
+            let mac = parts.last().unwrap()
+            let value = raw.slice(from: 0, to: raw.len() - mac.len() - 1)
+            let expected = Http.Cookie.mac(name: name, value: value, key: key)
+            if Crypto.equal(a: mac.to_bytes(), b: expected.to_bytes()) then
+                Some(value)
+            else
+                None
+            end if
+        case None then
+            None
+        end match
+    end signed_cookie
+end impl
+
+impl Http.Response
+    pub fn with_cookie(self, cookie: Http.Cookie) -> Http.Response
+        intent "The response setting the cookie."
+    do
+        self.with_header(name: "Set-Cookie", value: cookie.to_header())
+    end with_cookie
 end impl

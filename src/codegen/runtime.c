@@ -2069,6 +2069,31 @@ static size_t fake_find(const char *path, int *found) {
 }
 #endif
 
+obj *writ_fs_read_bytes(const obj *scope, const obj *given, const fs_types *t) {
+    char *p = fs_resolve(scope, given);
+    if (!p) return fs_err(t, EACCES, given);
+#ifdef WRIT_TESTS
+    int found;
+    size_t at = fake_find(p, &found);
+    free(p);
+    if (!found) return fs_err(t, ENOENT, given);
+    return fs_ok(t, (int64_t)new_bytes(bytes(fake_texts[at]), (size_t)blen(fake_texts[at])));
+#endif
+    int fd = open(os_path(p), O_RDONLY);
+    free(p);
+    if (fd < 0) return fs_err(t, errno, given);
+    buf b = {0};
+    char chunk[65536];
+    ssize_t n;
+    while ((n = read(fd, chunk, sizeof chunk)) > 0) put(&b, chunk, (size_t)n);
+    int code = errno;
+    close(fd);
+    if (n < 0) { free(b.data); return fs_err(t, code, given); }
+    obj *r = new_bytes(b.data ? b.data : "", b.len);
+    free(b.data);
+    return fs_ok(t, (int64_t)r);
+}
+
 obj *writ_fs_read(const obj *scope, const obj *given, const fs_types *t) {
     char *p = fs_resolve(scope, given);
     if (!p) return fs_err(t, EACCES, given);

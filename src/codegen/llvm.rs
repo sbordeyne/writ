@@ -1290,10 +1290,15 @@ impl Gen<'_, '_> {
                 );
                 self.call1("writ_bytes_to_text", &[values[0].clone(), ok, err, why])?
             }
-            RtOp::FsRead(res) | RtOp::FsWrite(res) | RtOp::FsList(res) | RtOp::FsRemove(res) => {
+            RtOp::FsRead(res)
+            | RtOp::FsReadBytes(res)
+            | RtOp::FsWrite(res)
+            | RtOp::FsList(res)
+            | RtOp::FsRemove(res) => {
                 let table = V::new(T::Ptr, self.m.table(false, res)?);
                 let name = match op {
                     RtOp::FsRead(_) => "writ_fs_read",
+                    RtOp::FsReadBytes(_) => "writ_fs_read_bytes",
                     RtOp::FsWrite(_) => "writ_fs_write",
                     RtOp::FsList(_) => "writ_fs_list",
                     _ => "writ_fs_remove",

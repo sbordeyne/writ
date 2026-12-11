@@ -91,7 +91,11 @@ pub fn main(listen: Net.Listen, db: Db.Write, log: Log) -> Result<Unit, String>
     intent "Serves the notes API on port 8080 until stopped."
 do
     log.info(message: "listening", fields: [Log.field(name: "port", value: 8_080)])
-    Http.serve(listen: listen, port: 8_080, router: api(db: db, log: log))
+    Http.serve(
+        listen: listen,
+        port: 8_080,
+        handler: Http.chain(handler: api(db: db, log: log).handler(), middleware: [Http.logging(log), Http.compress()])
+    )
 end main
 
 fn call(app: Http.Router, method: String, target: String, body: String) -> Http.Response

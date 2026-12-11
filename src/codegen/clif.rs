@@ -130,6 +130,7 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_env_vars", &['p', 'p'], &['p']),
     ("writ_clock_now", &[], &['i']),
     ("writ_fs_read", &['p', 'p', 'p'], &['p']),
+    ("writ_fs_read_bytes", &['p', 'p', 'p'], &['p']),
     ("writ_fs_write", &['p', 'p', 'p', 'p'], &['p']),
     ("writ_fs_list", &['p', 'p', 'p'], &['p']),
     ("writ_fs_remove", &['p', 'p', 'p'], &['p']),
@@ -1481,11 +1482,16 @@ impl Gen<'_, '_, '_> {
                 let h = self.call1("writ_hash", &[k, bits])?;
                 self.b.ins().ishl_imm_u(h, 1)
             }
-            RtOp::FsRead(res) | RtOp::FsWrite(res) | RtOp::FsList(res) | RtOp::FsRemove(res) => {
+            RtOp::FsRead(res)
+            | RtOp::FsReadBytes(res)
+            | RtOp::FsWrite(res)
+            | RtOp::FsList(res)
+            | RtOp::FsRemove(res) => {
                 let table_id = self.backend.fs_table(res)?;
                 let table = self.data_addr(table_id);
                 let name = match op {
                     RtOp::FsRead(_) => "writ_fs_read",
+                    RtOp::FsReadBytes(_) => "writ_fs_read_bytes",
                     RtOp::FsWrite(_) => "writ_fs_write",
                     RtOp::FsList(_) => "writ_fs_list",
                     _ => "writ_fs_remove",

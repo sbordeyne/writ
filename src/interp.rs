@@ -2987,6 +2987,9 @@ fn real_fs<'a>(
     };
     Ok(match name {
         "read" => std::fs::read_to_string(at).map_or_else(failure, |t| ok(text(&t))),
+        "read_bytes" => {
+            std::fs::read(at).map_or_else(failure, |b| ok(Value::Bytes(Rc::from(b.as_slice()))))
+        }
         "write" => {
             let Some(Value::Str(t)) = arg(1) else {
                 return fail("`write` needs text", caller, span);
@@ -3232,6 +3235,10 @@ impl<'e, 'a> Interp<'e, 'a> {
             "within" => Value::Cap(Rc::from(kind), Rc::from(path.as_str())),
             "read" => match self.files.get(&path) {
                 Some(t) => ok(text(t)),
+                None => not_found(),
+            },
+            "read_bytes" => match self.files.get(&path) {
+                Some(t) => ok(Value::Bytes(Rc::from(t.as_bytes()))),
                 None => not_found(),
             },
             "write" => match arg(1) {

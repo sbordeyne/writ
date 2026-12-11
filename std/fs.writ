@@ -22,6 +22,9 @@ impl Fs
     pub extern fn read(self, path: String) -> Result<String, Fs.Error>
         intent "The whole text of a file."
 
+    pub extern fn read_bytes(self, path: String) -> Result<Bytes, Fs.Error>
+        intent "The whole content of a file, as bytes."
+
     pub extern fn write(self, path: String, text: String) -> Result<Unit, Fs.Error>
         intent "Replace the whole text of a file, creating it and its directories if needed."
 
@@ -41,6 +44,9 @@ end impl
 impl Fs.Read
     pub extern fn read(self, path: String) -> Result<String, Fs.Error>
         intent "The whole text of a file."
+
+    pub extern fn read_bytes(self, path: String) -> Result<Bytes, Fs.Error>
+        intent "The whole content of a file, as bytes."
 
     pub extern fn list(self, dir: String) -> Result<List<String>, Fs.Error>
         intent "The names in a directory, sorted."

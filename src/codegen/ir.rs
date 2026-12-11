@@ -289,6 +289,8 @@ pub enum RtOp {
     ClockNow,
     /// `fs, path`: `Fs.read`, a `Result` of type `n`.
     FsRead(usize),
+    /// `fs, path`: `Fs.read_bytes`, a `Result` of type `n`.
+    FsReadBytes(usize),
     /// `fs, path, text`: `Fs.write`, a `Result` of type `n`.
     FsWrite(usize),
     /// `fs, dir`: `Fs.list`, a `Result` of type `n`.

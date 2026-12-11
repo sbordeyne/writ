@@ -3650,6 +3650,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 )
             }
             (FS | FS_READ, "read") => rt(RtOp::FsRead(obj(ret)), args),
+            (FS | FS_READ, "read_bytes") => rt(RtOp::FsReadBytes(obj(ret)), args),
             (FS, "write") => rt(RtOp::FsWrite(obj(ret)), args),
             (FS | FS_READ, "list") => rt(RtOp::FsList(obj(ret)), args),
             (FS, "remove") => rt(RtOp::FsRemove(obj(ret)), args),

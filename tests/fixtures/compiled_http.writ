@@ -1,7 +1,8 @@
-use std.collections.Map
+use std.compress.Gzip
+use std.fs.Fs
 use std.http.Http
+use std.log.Log
 use std.net.Net
-use std.url.Url
 
 pub record UserPath
     intent "The path of a user."
@@ -90,10 +91,60 @@ test "serving"(listen: Net.Listen) do
     listen.inject(port: 8_080, request: "GET /users/5 HTTP/1.1\r\nHost: x\r\n\r\n".to_bytes())
     listen.inject(port: 8_080, request: "HEAD /users/me HTTP/1.1\r\nHost: x\r\n\r\n".to_bytes())
     listen.inject(port: 8_080, request: "nonsense".to_bytes())
-    assert Http.serve(listen: listen, port: 8_080, router: app()) == Ok(Unit)
+    assert Http.serve(listen: listen, port: 8_080, handler: app().handler()) == Ok(Unit)
     let replies = listen.replies().map(fn(b) do b.to_text().unwrap() end fn)
     assert replies.len() == 3
     assert replies.at(0).starts_with("HTTP/1.1 200 OK\r\n") and replies.at(0).ends_with("\r\n\r\nuser 5")
     assert replies.at(1).ends_with("Content-Length: 2\r\nConnection: close\r\n\r\n")
     assert replies.at(2).starts_with("HTTP/1.1 400 Bad Request")
+end test
+
+fn raw(method: String, target: String, headers: String) -> Http.Request
+    intent "A request with extra header lines."
+do
+    Http.parse_request(f"{method} {target} HTTP/1.1\r\nHost: t\r\n{headers}\r\n".to_bytes()).unwrap()
+end raw
+
+test "middleware"(log: Log) do
+    let base = Http.Router.new().route(
+        pattern: "GET /big",
+        handler: fn(r) do Http.Response.text(status: 200, body: "abc ".repeat(300)) end fn
+    ).route(pattern: "GET /small", handler: fn(r) do Http.Response.text(status: 200, body: "hi") end fn)
+    let served = Http.chain(handler: base.handler(), middleware: [Http.logging(log), Http.cors(["https://ok.example"]), Http.compress()])
+    let big = served(raw(method: "GET", target: "/big", headers: "Accept-Encoding: gzip, br\r\nOrigin: https://ok.example\r\n"))
+    assert big.headers.get("Content-Encoding") == Some("gzip") and big.headers.get("Access-Control-Allow-Origin") == Some("https://ok.example")
+    assert Gzip.decompress(bytes: big.body, max_size: 2_000) == Ok("abc ".repeat(300).to_bytes())
+    let small = served(raw(method: "GET", target: "/small", headers: "Accept-Encoding: gzip\r\nOrigin: https://evil.example\r\n"))
+    assert small.headers.get("Content-Encoding") == None and small.headers.get("Access-Control-Allow-Origin") == None and small.text_body() == "hi"
+    let preflight = served(raw(
+        method: "OPTIONS",
+        target: "/big",
+        headers: "Origin: https://ok.example\r\nAccess-Control-Request-Method: GET\r\nAccess-Control-Request-Headers: X-Token\r\n"
+    ))
+    assert preflight.status == 204 and preflight.headers.get("Access-Control-Allow-Headers") == Some("X-Token")
+    assert log.entries().len() == 3 and log.entries().at(0) == "{\"level\":\"INFO\",\"msg\":\"request\",\"method\":\"GET\",\"path\":\"/big\",\"status\":200}"
+end test
+
+test "cookies" do
+    let key = "server secret".to_bytes()
+    let c = Http.Cookie.signed(name: "session", value: "user.42", key: key)
+    let set = Http.Response.empty(204).with_cookie(c).headers.get("Set-Cookie").unwrap()
+    assert set.starts_with("session=user.42.") and set.ends_with("; Path=/; HttpOnly; Secure; SameSite=Lax")
+    let good = raw(method: "GET", target: "/", headers: f"Cookie: theme=dark; session={c.value}\r\n")
+    assert good.cookie("theme") == Some("dark") and good.signed_cookie(name: "session", key: key) == Some("user.42")
+    let forged = raw(method: "GET", target: "/", headers: "Cookie: session=user.1.0000\r\n")
+    assert forged.signed_cookie(name: "session", key: key) == None and forged.cookie("nope") == None
+end test
+
+test "static files"(fs: Fs) do
+    assert fs.write(path: "public/index.html", text: "<h1>hi</h1>").is_ok()
+    assert fs.write(path: "public/app.js", text: "go()").is_ok()
+    assert fs.write(path: "secret.txt", text: "no").is_ok()
+    let served = Http.Router.new().route(pattern: "GET /static/{path...}", handler: Http.files(fs.read_only().within("public"))).handler(
+    )
+    let page = served(raw(method: "GET", target: "/static/", headers: ""))
+    assert page.status == 200 and page.text_body() == "<h1>hi</h1>" and page.headers.get("Content-Type") == Some("text/html; charset=utf-8")
+    assert served(raw(method: "GET", target: "/static/app.js", headers: "")).headers.get("Content-Type") == Some("text/javascript; charset=utf-8")
+    assert served(raw(method: "GET", target: "/static/missing.css", headers: "")).status == 404
+    assert served(raw(method: "GET", target: "/static/%2E%2E/secret.txt", headers: "")).status == 404
 end test
