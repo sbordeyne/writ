@@ -228,6 +228,8 @@ pub(crate) struct Interp<'e, 'a> {
     /// For each call being run: its generic parameters' types, bound from the
     /// call's type (what `Data.decode` decodes into).
     substs: Vec<HashMap<String, Ty>>,
+    /// Set by `decode_text`: text also decodes into `Int`, `Float`, `Bool`.
+    text_scalars: bool,
     methods: HashMap<(String, String), Callable<'a>>,
     consts: HashMap<DefId, Value<'a>>,
     /// Obligations proved statically (module, span of the clause, result type
@@ -278,6 +280,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             depth: 0,
             measures: Vec::new(),
             substs: Vec::new(),
+            text_scalars: false,
             methods: HashMap::new(),
             consts: HashMap::new(),
             proven,
@@ -747,6 +750,23 @@ impl<'e, 'a> Interp<'e, 'a> {
         let Ty::Named(def, args) = t else {
             return shape(&t.to_string());
         };
+        if let (true, "Text", Some(Value::Str(s))) = (self.text_scalars, variant.as_str(), &payload)
+        {
+            let scalar = match def.0.as_str() {
+                ty::INT => Some(BigInt::parse(s.trim()).map(normal)),
+                ty::FLOAT => Some(float_text(s.trim()).map(Value::Float)),
+                ty::BOOL => Some(match s.as_ref() {
+                    "true" => Some(Value::Bool(true)),
+                    "false" => Some(Value::Bool(false)),
+                    _ => None,
+                }),
+                ty::OPTION if s.is_empty() => Some(Some(wrap(ty::OPTION, "None", None))),
+                _ => None,
+            };
+            if let Some(v) = scalar {
+                return v.map_or_else(|| shape(&t.to_string()), Ok);
+            }
+        }
         let arg = |i: usize| args.get(i).cloned().unwrap_or(Ty::Error);
         let items = |p: &Option<Value<'a>>| match p {
             Some(Value::List(xs)) => xs.iter().cloned().collect::<Vec<_>>(),
@@ -2433,7 +2453,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             ("std.collections::Map", "empty", None) => Map(Rc::new(Vec::new())),
             (_, "hash", Some(v)) => Int(self.hash(&v)),
             (_, "to_data", Some(v)) => self.encode_value(&v),
-            (ty::DATA, "decode", Some(d)) => {
+            (ty::DATA, "decode" | "decode_text", Some(d)) => {
                 let id = self
                     .env
                     .generic_ids(c.module, &c.sig.generics)
@@ -2441,10 +2461,16 @@ impl<'e, 'a> Interp<'e, 'a> {
                     .unwrap_or_default();
                 let target = self.substs.last().and_then(|s| s.get(&id)).cloned();
                 match target {
-                    Some(t) if t.is_known() => match self.decode_value(&d, &t, "") {
-                        Ok(v) => wrap(res, "Ok", Some(v)),
-                        Err(e) => wrap(res, "Err", Some(e)),
-                    },
+                    Some(t) if t.is_known() => {
+                        let outer = self.text_scalars;
+                        self.text_scalars = name == "decode_text";
+                        let decoded = self.decode_value(&d, &t, "");
+                        self.text_scalars = outer;
+                        match decoded {
+                            Ok(v) => wrap(res, "Ok", Some(v)),
+                            Err(e) => wrap(res, "Err", Some(e)),
+                        }
+                    }
                     _ => {
                         return fail(
                             "`decode` needs to know the type it decodes into",

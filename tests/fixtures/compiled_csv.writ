@@ -1,0 +1,58 @@
+use std.csv.Csv
+
+pub record Item
+    intent "A line of an inventory."
+    name: String
+    count: Int where >= 0
+    price: Float
+    active: Bool
+    remark: Option<String>
+end Item
+
+pub fn shown(text: String) -> String
+    intent "Decodes items, or shows why not."
+do
+    let decoded: Result<List<Item>, Csv.Error> = Csv.decode(text)
+    match decoded
+    case Ok(items) then
+        f"{items}"
+    case Err(e) then
+        f"{e}"
+    end match
+end shown
+
+test "parsing" do
+    assert Csv.parse("a,b\r\n1,2\n") == Ok([["a", "b"], ["1", "2"]])
+    assert Csv.parse("x,\"y, \"\"z\"\"\"\n\"multi\nline\",") == Ok([["x", "y, \"z\""], ["multi\nline", ""]])
+    assert Csv.parse("a\n\nb") == Ok([["a"], ["b"]])
+    assert Csv.parse("") == Ok([])
+    assert Csv.parse_with(text: "a\tb c\n", separator: 9) == Ok([["a", "b c"]])
+end test
+
+test "syntax errors" do
+    assert Csv.parse("a,b\n\"open") == Err(Csv.Error.Syntax { row: 2, message: "a quoted field is not closed" })
+    assert Csv.parse("a\"b") == Err(Csv.Error.Syntax { row: 1, message: "a quote inside an unquoted field" })
+    assert Csv.parse("\"a\"b") == Err(Csv.Error.Syntax { row: 1, message: "a closing quote must end its field" })
+end test
+
+test "writing" do
+    assert Csv.write([["a", "b,c"], ["\"q\"", ""], [""]]) == "a,\"b,c\"\r\n\"\"\"q\"\"\",\r\n\"\"\r\n"
+    let rows = [["one", "two"], ["x\ny", "z"]]
+    assert Csv.parse(Csv.write(rows)) == Ok(rows)
+end test
+
+test "typed rows" do
+    let text = "name,count,price,active,remark\nbolt,12,0.25,true,\nnut,3,1,false,spare\n"
+    assert shown(text) == "[Item { name: bolt, count: 12, price: 0.25, active: true, remark: None }, Item { name: nut, count: 3, price: 1, active: false, remark: Some(spare) }]"
+    assert shown("name,count,price,active,remark\nbolt,-1,0.25,true,\n") == "Shape { row: 2, error: Error { path: count, expected: Int where >= 0, found: -1 } }"
+    assert shown("name,count,price,active,remark\nbolt,many,0.25,true,\n") == "Shape { row: 2, error: Error { path: count, expected: Int, found: \"many\" } }"
+    assert shown("name,count\nbolt\n") == "Syntax { row: 2, message: 1 fields where the header has 2 }"
+end test
+
+test "encoding rows" do
+    let items = [Item { name: "bolt", count: 12, price: 0.25, active: true, remark: None }, Item { name: "a, b", count: 0, price: 2.0, active: false, remark: Some("x") }]
+    let text = Csv.encode(items)
+    assert text == "name,count,price,active,remark\r\nbolt,12,0.25,true,\r\n\"a, b\",0,2,false,x\r\n"
+    let back: Result<List<Item>, Csv.Error> = Csv.decode(text)
+    assert back == Ok(items)
+end test

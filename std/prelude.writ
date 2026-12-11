@@ -264,6 +264,19 @@ impl Ord for Bool
         intent "false before true."
 end impl
 
+impl<T: Eq> List<T>
+    pub fn contains(self, item: T) -> Bool
+        intent "True if some item equals item. O(n)."
+    do
+        for x in self do
+            if x == item then
+                return true
+            end if
+        end for
+        false
+    end contains
+end impl
+
 impl<T: Ord> List<T>
     pub fn is_sorted(self) -> Bool
         intent "Every item is at most the next one. O(n)."

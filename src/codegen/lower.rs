@@ -3417,7 +3417,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 let f = self.data_encoder(at, recv_ty)?;
                 return Ok(self.call_derived(cx, f, vec![recv], ret, at));
             }
-            (DATA_DEF, "decode") => {
+            (DATA_DEF, "decode" | "decode_text") => {
                 let at = At {
                     module: m,
                     span: e.span,
@@ -3430,7 +3430,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     return Err(self.unsupported(m, e.span, "`decode` into an unknown type"));
                 };
                 let t = self.ir_ty(m, e.span, &target)?;
-                let f = self.data_decoder(at, t, &target)?;
+                let f = self.data_decoder(at, t, &target, name == "decode_text")?;
                 let path = Operand::Str(String::new());
                 return Ok(self.call_derived(cx, f, vec![recv, path], ret, at));
             }
@@ -4610,12 +4610,14 @@ struct Decoding {
     d: Operand,
     path: Operand,
     at: At,
+    /// `decode_text`: text also decodes into `Int`, `Float` and `Bool`.
+    text: bool,
 }
 
 impl<'e, 'a> Lowering<'e, 'a> {
     /// `data.decode()` into the type `checked` (IR type `t`): a function
     /// `(Data, path) -> Result<T, Data.Error>` (D126).
-    fn data_decoder(&mut self, at: At, t: Ty, checked: &CheckedTy) -> R<usize> {
+    fn data_decoder(&mut self, at: At, t: Ty, checked: &CheckedTy, text: bool) -> R<usize> {
         let doc = self.doc_types(at)?;
         let error_ty = CheckedTy::Named(DefId(DATA_ERROR_DEF.to_string()), Vec::new());
         let res_checked = CheckedTy::Named(
@@ -4625,7 +4627,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let Ty::Obj(res) = self.ir_ty(at.module, at.span, &res_checked)? else {
             return Err(self.unsupported(at.module, at.span, "decoding here"));
         };
-        let key = format!("from_data#{checked:?}");
+        let key = format!("from_data#{}{checked:?}", if text { "text#" } else { "" });
         let checked = checked.clone();
         let params = [Ty::Obj(doc.data), Ty::Str];
         Ok(
@@ -4636,6 +4638,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     d: Operand::Local(ps[0]),
                     path: Operand::Local(ps[1]),
                     at,
+                    text,
                 };
                 let v = this.decode_body(cx, &dec, t, &checked)?;
                 let ok = cx.set(
@@ -4699,6 +4702,142 @@ impl<'e, 'a> Lowering<'e, 'a> {
         Ok(())
     }
 
+    /// In `decode_text`: an `Int`, `Float` or `Bool` written as a document's
+    /// own scalar or as text (`to_int`, `to_float`, exactly `true`/`false`).
+    fn text_scalar(
+        &mut self,
+        cx: &mut Cx,
+        dec: &Decoding,
+        def: &str,
+        t: Ty,
+        checked: &CheckedTy,
+    ) -> R<Operand> {
+        let at = dec.at;
+        let shape = checked.to_string();
+        let tag = cx.set(Ty::Int, Rvalue::Tag(dec.d.clone()));
+        let is_text = self.int_eq(cx, tag, Operand::Int(D_TEXT as i128), at);
+        let res = cx.local(t);
+        let (then, ()) = cx.nested(|cx| {
+            let s = Self::doc_payload(cx, dec, D_TEXT, Ty::Str);
+            let v = if def == checked::BOOL {
+                let site = self.site(at.module, at.span);
+                let word = |cx: &mut Cx, w: &str| {
+                    cx.set(
+                        Ty::Bool,
+                        Rvalue::Binary {
+                            op: Op::Eq,
+                            ty: Ty::Str,
+                            lhs: s.clone(),
+                            rhs: Operand::Str(w.to_string()),
+                            site: site.clone(),
+                        },
+                    )
+                };
+                let yes = word(cx, "true");
+                let ok = cx.local(Ty::Bool);
+                cx.emit(Stmt::Set(ok, Rvalue::Use(yes.clone())));
+                let (no_branch, ()) = cx.nested(|cx| {
+                    let no = word(cx, "false");
+                    cx.emit(Stmt::Set(ok, Rvalue::Use(no)));
+                    Ok(())
+                })?;
+                cx.emit(Stmt::If {
+                    cond: yes.clone(),
+                    then: Vec::new(),
+                    els: no_branch,
+                });
+                self.doc_require(cx, dec, Operand::Local(ok), &shape)?;
+                yes
+            } else {
+                let parsed = CheckedTy::Named(
+                    DefId(checked::RESULT.to_string()),
+                    vec![
+                        checked.clone(),
+                        CheckedTy::Named(DefId(checked::STRING.to_string()), Vec::new()),
+                    ],
+                );
+                let Ty::Obj(r) = self.ir_ty(at.module, at.span, &parsed)? else {
+                    return Err(self.unsupported(at.module, at.span, "decoding text"));
+                };
+                let op = if def == checked::INT {
+                    RtOp::StrToInt(r)
+                } else {
+                    RtOp::StrToFloat(r)
+                };
+                let result = cx.set(Ty::Obj(r), Rvalue::Runtime { op, args: vec![s] });
+                let tag = cx.set(Ty::Int, Rvalue::Tag(result.clone()));
+                let ok = self.int_eq(cx, tag, Operand::Int(0), at);
+                self.doc_require(cx, dec, ok, &shape)?;
+                cx.set(
+                    t,
+                    Rvalue::Field {
+                        obj: result,
+                        ty: r,
+                        variant: 0,
+                        index: 0,
+                    },
+                )
+            };
+            cx.emit(Stmt::Set(res, Rvalue::Use(v)));
+            Ok(())
+        })?;
+        let strict = Decoding {
+            text: false,
+            ..dec.clone()
+        };
+        let (els, ()) = cx.nested(|cx| {
+            let v = self.decode_body(cx, &strict, t, checked)?;
+            cx.emit(Stmt::Set(res, Rvalue::Use(v)));
+            Ok(())
+        })?;
+        cx.emit(Stmt::If {
+            cond: is_text,
+            then,
+            els,
+        });
+        Ok(Operand::Local(res))
+    }
+
+    /// `null`, or (in `decode_text`) whether the document is empty text,
+    /// which reads as `None`.
+    fn empty_text(&mut self, cx: &mut Cx, dec: &Decoding, null: Operand) -> R<Operand> {
+        let at = dec.at;
+        let none = cx.local(Ty::Bool);
+        cx.emit(Stmt::Set(none, Rvalue::Use(null.clone())));
+        let (els, ()) = cx.nested(|cx| {
+            let tag = cx.set(Ty::Int, Rvalue::Tag(dec.d.clone()));
+            let is_text = self.int_eq(cx, tag, Operand::Int(D_TEXT as i128), at);
+            let (then, ()) = cx.nested(|cx| {
+                let s = Self::doc_payload(cx, dec, D_TEXT, Ty::Str);
+                let site = self.site(at.module, at.span);
+                let empty = cx.set(
+                    Ty::Bool,
+                    Rvalue::Binary {
+                        op: Op::Eq,
+                        ty: Ty::Str,
+                        lhs: s,
+                        rhs: Operand::Str(String::new()),
+                        site,
+                    },
+                );
+                cx.emit(Stmt::Set(none, Rvalue::Use(empty)));
+                Ok(())
+            })?;
+            cx.emit(Stmt::If {
+                cond: is_text,
+                then,
+                els: Vec::new(),
+            });
+            Ok(())
+        })?;
+        cx.emit(Stmt::If {
+            cond: null,
+            then: Vec::new(),
+            els,
+        });
+        Ok(Operand::Local(none))
+    }
+
     /// `Bytes` from text, which formats without a byte type write as base64,
     /// read by `Base64.decode` in `std.encoding`, as the interpreter does.
     fn base64_bytes(&mut self, cx: &mut Cx, dec: &Decoding, text: Operand, t: Ty) -> R<Operand> {
@@ -4755,7 +4894,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         x: Operand,
         path: Operand,
     ) -> R<Operand> {
-        let f = self.data_decoder(dec.at, t, checked)?;
+        let f = self.data_decoder(dec.at, t, checked, dec.text)?;
         let Ty::Obj(rt) = self.ir_ty(
             dec.at.module,
             dec.at.span,
@@ -4829,6 +4968,14 @@ impl<'e, 'a> Lowering<'e, 'a> {
             return Err(self.unsupported(at.module, at.span, "decoding into this type"));
         };
         let arg = |i: usize| args.get(i).cloned().unwrap_or(CheckedTy::Error);
+        if dec.text
+            && matches!(
+                def.0.as_str(),
+                checked::INT | checked::FLOAT | checked::BOOL
+            )
+        {
+            return self.text_scalar(cx, dec, &def.0, t, checked);
+        }
         let scalar = match def.0.as_str() {
             checked::INT => Some(D_INT),
             checked::BOOL => Some(D_BOOL),
@@ -4903,7 +5050,10 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     return Err(self.unsupported(at.module, at.span, "decoding into this type"));
                 };
                 let res = cx.local(t);
-                let null = is(self, cx, D_NULL);
+                let mut null = is(self, cx, D_NULL);
+                if dec.text {
+                    null = self.empty_text(cx, dec, null)?;
+                }
                 let (els, ()) = cx.nested(|cx| {
                     let pt = self.field_ty(o, 0, 0);
                     let x = self.doc_try(cx, dec, pt, &arg(0), dec.d.clone(), dec.path.clone())?;

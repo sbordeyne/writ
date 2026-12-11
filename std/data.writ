@@ -73,6 +73,9 @@ impl Data
     pub extern fn decode<T: FromData>(self) -> Result<T, Data.Error>
         intent "The value of type T this document holds, or the first place it does not fit: decoding checks refinements and invariants."
 
+    pub extern fn decode_text<T: FromData>(self) -> Result<T, Data.Error>
+        intent "As decode, for formats whose scalars are all text (CSV, INI, environment variables): text also reads as Int, Float (as to_int and to_float read it) and Bool (exactly true or false), and empty text as None."
+
     pub fn get(self, key: String) -> Option<Data>
         intent "The value of the first entry with this key, if this is a table that has one."
     do
