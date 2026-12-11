@@ -314,3 +314,13 @@ fn names_inside_fstrings_resolve() {
     assert_eq!(codes(src), vec!["E0200"]);
     assert!(fixed(src).0.contains("f\"total: {total}\""));
 }
+
+#[test]
+fn variants_of_an_imported_types_nested_enum_need_no_qualification() {
+    let src = "use std.fs.Fs\n\nfn f(r: Result<String, Fs.Error>) -> Int\ndo\n    match r\n    case Err(NotFound { .. }) then\n        1\n    case _ then\n        0\n    end match\nend f\n";
+    assert_eq!(codes(src), Vec::<&str>::new());
+    assert_eq!(
+        codes(&src.replace("use std.fs.Fs\n\n", "")),
+        ["E0202", "E0200"]
+    );
+}

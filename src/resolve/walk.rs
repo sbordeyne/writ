@@ -1000,22 +1000,30 @@ impl<'a> Walker<'a> {
         self.pick_variant(name, found)
     }
 
-    /// The variants named `name` of the enums in scope, with how each enum is in scope.
+    /// The variants named `name` of the enums in scope, and of the enums
+    /// nested in types in scope (`Fs.Error` once `Fs` is imported, Q10), with
+    /// how each is in scope.
     fn enum_variants_named(&self, name: &str) -> Vec<(&'a Item, Origin)> {
         let mut found: Vec<(&'a Item, Origin)> = Vec::new();
         for entry in self.scope.types.values() {
             let Bound::Item(e) = entry.bound else {
                 continue;
             };
-            if e.kind != ItemKind::Enum {
+            let Some(module) = self.all.get(&e.module) else {
                 continue;
-            }
-            let variants = self
-                .all
-                .get(&e.module)
-                .and_then(|m| m.variants.get(&e.name));
-            if let Some(v) = variants.and_then(|vs| vs.iter().find(|v| v.name == name)) {
-                found.push((v, entry.origin));
+            };
+            let nested = format!("{}.", e.name);
+            for (owner, variants) in &module.variants {
+                let mine =
+                    (e.kind == ItemKind::Enum && *owner == e.name) || owner.starts_with(&nested);
+                if !mine {
+                    continue;
+                }
+                if let Some(v) = variants.iter().find(|v| v.name == name)
+                    && !found.iter().any(|(f, _)| f.id == v.id)
+                {
+                    found.push((v, entry.origin));
+                }
             }
         }
         found

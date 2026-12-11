@@ -336,7 +336,7 @@ keep going. Simon will confirm or overturn them in batches.
 | Q7 | Must interface methods have an `intent`? | Yes (D041). |
 | Q8 | Shadowing? | Forbidden everywhere (D026, D034). |
 | Q9 | Explicit generic instantiation in expressions? | No: annotate the binding (D058). |
-| Q10 | Should `match` arms on enums from another module need qualification? | No (D027, approximated until types narrow it). |
+| Q10 | Should `match` arms on enums from another module need qualification? | No (D027; D157 covers enums nested in imported types). |
 | Q11–Q16 | `Fs`, `Db` and `Net` APIs | The recommended answers (D081, `docs/design/io-capabilities.md`). |
 | Q17 | Should tests that take `Net` run by default now that its fake only answers stubs? | Yes: `--allow-net` is gone (D091). |
 | Q18–Q22 | Code generation | Exact `Int` with an `i64` fast path (D099); non-atomic counts; a failed contract stops the program; monomorphisation; Cranelift first, LLVM later (D095). See `docs/design/codegen.md`. |
