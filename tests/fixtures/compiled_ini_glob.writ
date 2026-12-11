@@ -1,0 +1,51 @@
+use std.data.Data
+use std.glob.Glob
+use std.ini.Ini
+
+pub record Server
+    intent "Where to listen."
+    host: String
+    port: Int where 1..65_536
+end Server
+
+pub record Settings
+    intent "An application's settings."
+    name: String
+    debug: Bool
+    server: Server
+    ratio: Option<Float>
+end Settings
+
+fn settings(text: String) -> String
+    intent "The decoded settings, or why not."
+do
+    let decoded: Result<Settings, Ini.Error> = Ini.decode(text)
+    match decoded
+    case Ok(s) then
+        f"{s}"
+    case Err(e) then
+        f"{e}"
+    end match
+end settings
+
+test "ini" do
+    let text = "; top\nname = demo\ndebug: true\n\n[server]\nhost = \" example.org \"\nport = 8080\n"
+    assert settings(text) == "Settings { name: demo, debug: true, server: Server { host:  example.org , port: 8080 }, ratio: None }"
+    assert settings("name = x\ndebug = yes\n[server]\nhost = h\nport = 1\n") == "Shape(Error { path: debug, expected: Bool, found: \"yes\" })"
+    assert settings("[a]\n[a]\n") == "Syntax { line: 2, message: the section a is given twice }"
+    assert settings("name\n") == "Syntax { line: 1, message: expected key = value }"
+    let s = Settings { name: "n", debug: false, server: Server { host: "h", port: 2 }, ratio: Some(0.5) }
+    assert Ini.encode(s) == "name = n\ndebug = false\nratio = 0.5\n\n[server]\nhost = h\nport = 2\n"
+    let back: Result<Settings, Ini.Error> = Ini.decode(Ini.encode(s))
+    assert back == Ok(s)
+end test
+
+test "globs" do
+    let g = Glob.new("src/**/*.writ")
+    assert g.matches("src/a.writ") and g.matches("src/x/y/b.writ") and not g.matches("src/a.rs") and not g.matches("lib/a.writ")
+    assert Glob.new("*.{png,jpg}").filter(["a.png", "b.jpg", "c.gif", "d/e.png"]) == ["a.png", "b.jpg"]
+    assert Glob.new("file?.[!0-4]").matches("file1.7") and not Glob.new("file?.[!0-4]").matches("file1.3")
+    assert Glob.new("a\\*b").matches("a*b") and not Glob.new("a\\*b").matches("axb")
+    assert Glob.new("**").matches("any/thing/at/all") and Glob.new("x.(y)").matches("x.(y)")
+    assert Glob.parse("[ab") == Err(Glob.Error { at: 0, message: "an unclosed [" })
+end test

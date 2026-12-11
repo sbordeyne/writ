@@ -1,0 +1,135 @@
+use std.regex.Regex
+
+pub record Glob
+    intent "A compiled glob pattern for paths: * any run of characters but /, ** any run including / (as a whole segment, **/ also matches nothing), ? one character but /, [abc] [a-z] [!abc] a class, {a,b} alternatives, and \\ to escape."
+    pattern: String
+    regex: Regex
+end Glob
+
+pub record Glob.Error
+    intent "Why a glob pattern does not compile."
+    at: Int where >= 0
+    message: String
+end Error
+
+pub fn valid_glob(pattern: String) -> Bool
+    intent "True when pattern compiles."
+do
+    Glob.parse(pattern).is_ok()
+end valid_glob
+
+impl Glob
+    pub fn new(pattern: String where valid_glob) -> Glob
+        intent "The compiled pattern."
+    do
+        Glob.parse(pattern).unwrap()
+    end new
+
+    pub fn parse(pattern: String) -> Result<Glob, Glob.Error>
+        intent "The compiled pattern, or where and why it does not compile."
+    do
+        let cs = pattern.codes()
+        var out = ""
+        var i = 0
+        var braces = 0
+        while i < cs.len()
+            decreases cs.len() - i
+        do
+            let c = cs.at(i)
+            if c == 42 then
+                if i + 1 < cs.len() and cs.at(i + 1) == 42 then
+                    let whole = i == 0 or cs.at(i - 1) == 47
+                    if whole and i + 2 < cs.len() and cs.at(i + 2) == 47 then
+                        out = out + "(?:.*/)?"
+                        i = i + 3
+                    else
+                        out = out + ".*"
+                        i = i + 2
+                    end if
+                else
+                    out = out + "[^/]*"
+                    i = i + 1
+                end if
+            else if c == 63 then
+                out = out + "[^/]"
+                i = i + 1
+            else if c == 91 then
+                var j = i + 1
+                var class = "["
+                if j < cs.len() and (cs.at(j) == 33 or cs.at(j) == 94) then
+                    class = class + "^"
+                    j = j + 1
+                end if
+                let start = j
+                while j < cs.len() and (cs.at(j) != 93 or j == start) do
+                    let k = cs.at(j)
+                    class = class + if k == 92 or k == 91 or k == 94 then "\\" else "" end if + String.from_codes([k]).unwrap()
+                    j = j + 1
+                end while
+                if j >= cs.len() then
+                    return Err(Glob.Error { at: i, message: "an unclosed [" })
+                end if
+                out = out + class + "]"
+                i = j + 1
+            else if c == 123 then
+                braces = braces + 1
+                out = out + "(?:"
+                i = i + 1
+            else if c == 44 and braces > 0 then
+                out = out + "|"
+                i = i + 1
+            else if c == 125 and braces > 0 then
+                braces = braces - 1
+                out = out + ")"
+                i = i + 1
+            else if c == 92 then
+                if i + 1 >= cs.len() then
+                    return Err(Glob.Error { at: i, message: "a trailing backslash" })
+                end if
+                out = out + Glob.literal(cs.at(i + 1))
+                i = i + 2
+            else
+                out = out + Glob.literal(c)
+                i = i + 1
+            end if
+        end while
+        if braces > 0 then
+            return Err(Glob.Error { at: cs.len(), message: "an unclosed {" })
+        end if
+        match Regex.parse(out)
+        case Ok(r) then
+            Ok(Glob { pattern, regex: r })
+        case Err(e) then
+            Err(Glob.Error { at: 0, message: e.message })
+        end match
+    end parse
+
+    pub fn matches(self, path: String) -> Bool
+        intent "True when the whole path matches the pattern."
+    do
+        self.regex.matches(path)
+    end matches
+
+    pub fn filter(self, paths: List<String>) -> List<String>
+        intent "The paths that match, in order."
+    do
+        var out: List<String> = List.empty()
+        for p in paths do
+            if self.matches(p) then
+                out = out.push(p)
+            end if
+        end for
+        out
+    end filter
+
+    fn literal(c: Int) -> String
+        intent "A character as a regex that matches only it."
+    do
+        let text = String.from_codes([c]).unwrap()
+        if "\\.+*?()|[]{}^$".contains(text) then
+            "\\" + text
+        else
+            text
+        end if
+    end literal
+end impl

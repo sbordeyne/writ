@@ -1,0 +1,179 @@
+use std.data.Data
+use std.data.FromData
+use std.data.ToData
+use std.json.Json
+
+pub extern type Ini
+    intent "INI configuration files: key = value lines, grouped under [section] headers. Every value is text, read as numbers or booleans where the type wants them (Data.decode_text)."
+
+pub enum Ini.Error
+    intent "Why text is not INI, and on which line (from 1), or why the document does not fit the type."
+    Syntax { line: Int where >= 1, message: String }
+    Shape(Data.Error)
+end Error
+
+impl Ini
+    pub fn parse(text: String) -> Result<Data, Ini.Error>
+        intent "The document as a table: keys before the first section at the top, each [section] a table of its keys. Lines starting with ; or # are comments; keys and values are trimmed, and a value in matching quotes loses them. A key or section given twice is an error."
+    do
+        var root: List<Data.Entry> = List.empty()
+        var sections: List<Data.Entry> = List.empty()
+        var current = ""
+        var inside: List<Data.Entry> = List.empty()
+        var line_no = 0
+        for raw in text.lines() do
+            line_no = line_no + 1
+            let line = raw.trim()
+            if line.is_empty() or line.starts_with(";") or line.starts_with("#") then
+                continue
+            end if
+            if line.starts_with("[") then
+                if not line.ends_with("]") then
+                    return Err(Ini.Error.Syntax { line: line_no, message: "a section header ends with ]" })
+                end if
+                let name = line.slice(from: 1, to: line.len() - 1).trim()
+                if name.is_empty() then
+                    return Err(Ini.Error.Syntax { line: line_no, message: "a section needs a name" })
+                end if
+                if not current.is_empty() then
+                    sections = sections.push(Data.Entry { key: current, value: Data.Table(inside) })
+                end if
+                for s in sections do
+                    if s.key == name then
+                        return Err(Ini.Error.Syntax { line: line_no, message: f"the section {name} is given twice" })
+                    end if
+                end for
+                current = name
+                inside = List.empty()
+                continue
+            end if
+            let eq = line.find("=")
+            let colon = line.find(":")
+            let at = match eq
+            case Some(e) then
+                match colon
+                case Some(c) then
+                    if c < e then c else e end if
+                case None then
+                    e
+                end match
+            case None then
+                match colon
+                case Some(c) then
+                    c
+                case None then
+                    -1
+                end match
+            end match
+            if at < 0 then
+                return Err(Ini.Error.Syntax { line: line_no, message: "expected key = value" })
+            end if
+            let key = line.slice(from: 0, to: at).trim()
+            if key.is_empty() then
+                return Err(Ini.Error.Syntax { line: line_no, message: "a key cannot be empty" })
+            end if
+            var value = line.slice(from: at + 1, to: line.len()).trim()
+            if value.len() >= 2 and ((value.starts_with("\"") and value.ends_with("\"")) or (value.starts_with("'") and value.ends_with("'"))) then
+                value = value.slice(from: 1, to: value.len() - 1)
+            end if
+            let existing = if current.is_empty() then root else inside end if
+            for e in existing do
+                if e.key == key then
+                    return Err(Ini.Error.Syntax { line: line_no, message: f"the key {key} is given twice" })
+                end if
+            end for
+            let entry = Data.Entry { key, value: Data.Text(value) }
+            if current.is_empty() then
+                root = root.push(entry)
+            else
+                inside = inside.push(entry)
+            end if
+        end for
+        if not current.is_empty() then
+            sections = sections.push(Data.Entry { key: current, value: Data.Table(inside) })
+        end if
+        for s in sections do
+            root = root.push(s)
+        end for
+        Ok(Data.Table(root))
+    end parse
+
+    pub fn decode<T: FromData>(text: String) -> Result<T, Ini.Error>
+        intent "The value of type T the document holds: sections are tables, and values are read by Data.decode_text."
+    do
+        let data = Ini.parse(text)?
+        match data.decode_text()
+        case Ok(value) then
+            Ok(value)
+        case Err(e) then
+            Err(Ini.Error.Shape(e))
+        end match
+    end decode
+
+    pub fn write(data: Data) -> String
+        intent "The document as INI: the top-level values first, then each table as a [section] (tables within sections as [section.name]). Text is written as is, quoted when it has spaces at either end; lists and other nested values are written as JSON; null is left out."
+    do
+        let entries = match data
+        case Table(es) then
+            es
+        case d then
+            [Data.Entry { key: "value", value: d }]
+        end match
+        var out = ""
+        out = Ini.section(entries: entries, name: "", out: out)
+        out
+    end write
+
+    pub fn encode<T: ToData>(value: T) -> String
+        intent "The value as INI, as write lays it out."
+    do
+        Ini.write(value.to_data())
+    end encode
+
+    fn section(entries: List<Data.Entry>, name: String, out: String) -> String
+        intent "out, then the plain entries of a table, then its tables as sections."
+    do
+        var text = out
+        if not name.is_empty() then
+            text = text + if text.is_empty() then "" else "\n" end if + "[" + name + "]\n"
+        end if
+        for e in entries do
+            match e.value
+            case Table(_) then
+                continue
+            case Null then
+                continue
+            case v then
+                text = text + e.key + " = " + Ini.value(v) + "\n"
+            end match
+        end for
+        for e in entries do
+            match e.value
+            case Table(sub) then
+                text = Ini.section(entries: sub, name: if name.is_empty() then e.key else name + "." + e.key end if, out: text)
+            case _ then
+                continue
+            end match
+        end for
+        text
+    end section
+
+    fn value(d: Data) -> String
+        intent "A value as INI writes it."
+    do
+        match d
+        case Text(s) then
+            if s != s.trim() then "\"" + s + "\"" else s end if
+        case Bool(b) then
+            f"{b}"
+        case Int(n) then
+            f"{n}"
+        case Float(x) then
+            f"{x}"
+        case Time(t) then
+            t.to_rfc3339()
+        case _ then
+            Json.write(data: d, style: Json.Style.Compact)
+        end match
+    end value
+end impl
