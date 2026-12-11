@@ -1,0 +1,207 @@
+use std.collections.Deque
+use std.collections.Heap
+use std.collections.Map
+use std.collections.Set
+
+pub record Edge<N, C>
+    intent "An edge to `to`, costing `cost` to follow."
+    to: N
+    cost: C
+end Edge
+
+pub record Path<N, C>
+    intent "A walk through a graph: its nodes in order, from the start, and its total cost."
+    nodes: List<N>
+    cost: C
+    invariant self.nodes.len() >= 1
+end Path
+
+pub extern type Graph
+    intent "Graph algorithms. Each takes the edges as a function, so it works on an explicit graph (a Map of adjacency lists) and on an implicit one alike."
+
+record Visit<C>
+    intent "A node waiting in the search's queue, ordered by priority, then by when it was queued."
+    priority: C
+    order: Int
+    node: Int
+    cost: C
+end Visit
+
+impl Graph
+    pub fn bfs<N: Eq + Hash>(start: N, edges: fn(N) -> List<N>) -> List<N>
+        ensures result.at(0) == start
+        intent "The nodes reachable from start, in breadth-first order (nearest first). O(V + E)."
+    do
+        var seen: Set<N> = Set.of([start])
+        var queue: Deque<N> = Deque.empty()
+        queue.push_back(start)
+        var order: List<N> = List.empty()
+        while queue.len() > 0 do
+            let n = queue.pop_front().unwrap()
+            order = order.push(n)
+            for m in edges(n) do
+                if not seen.contains(m) then
+                    seen = seen.insert(m)
+                    queue.push_back(m)
+                end if
+            end for
+        end while
+        order
+    end bfs
+
+    pub fn dfs<N: Eq + Hash>(start: N, edges: fn(N) -> List<N>) -> List<N>
+        ensures result.at(0) == start
+        intent "The nodes reachable from start, in depth-first pre-order, each node's edges taken in order. Iterative: no recursion limit. O(V + E)."
+    do
+        var seen: Set<N> = Set.empty()
+        var stack: List<N> = [start]
+        var order: List<N> = List.empty()
+        while stack.len() > 0 do
+            let n = stack.last().unwrap()
+            stack = stack.remove_last()
+            if seen.contains(n) then
+                continue
+            end if
+            seen = seen.insert(n)
+            order = order.push(n)
+            let next = edges(n)
+            var i = next.len() - 1
+            while i >= 0
+                decreases i + 1
+            do
+                if not seen.contains(next.at(i)) then
+                    stack = stack.push(next.at(i))
+                end if
+                i = i - 1
+            end while
+        end while
+        order
+    end dfs
+
+    pub fn dijkstra<N: Eq + Hash, C: Num + Ord>(
+        start: N,
+        is_goal: fn(N) -> Bool,
+        edges: fn(N) -> List<Edge<N, C>>
+    ) -> Option<Path<N, C>>
+        intent "The cheapest path from start to a goal, by Dijkstra's algorithm. Edge costs must not be negative. O(E log V)."
+    do
+        let none: C = num_zero()
+        Graph.search(start: start, is_goal: is_goal, edges: edges, estimate: fn(node) do none end fn)
+    end dijkstra
+
+    pub fn a_star<N: Eq + Hash, C: Num + Ord>(
+        start: N,
+        is_goal: fn(N) -> Bool,
+        edges: fn(N) -> List<Edge<N, C>>,
+        estimate: fn(N) -> C
+    ) -> Option<Path<N, C>>
+        intent "The cheapest path from start to a goal, by A*. Optimal when estimate never overestimates the cost left (admissible). Edge costs must not be negative. O(E log V)."
+    do
+        Graph.search(start: start, is_goal: is_goal, edges: edges, estimate: estimate)
+    end a_star
+
+    pub fn distances<N: Eq + Hash, C: Num + Ord>(start: N, edges: fn(N) -> List<Edge<N, C>>) -> Map<N, C>
+        intent "The cost of the cheapest path from start to every reachable node, start included at zero, by Dijkstra's algorithm. O(E log V)."
+    do
+        let none: C = num_zero()
+        var nodes: List<N> = [start]
+        var index: Map<N, Int> = Map.empty().insert(key: start, value: 0)
+        var best: List<C> = [none]
+        var done: List<Bool> = [false]
+        var open: Heap<Visit<C>> = Heap.empty()
+        open.push(Visit { priority: none, order: 0, node: 0, cost: none })
+        var pushes = 1
+        while open.len() > 0 do
+            let v = open.pop().unwrap()
+            if done.at(v.node) or v.cost > best.at(v.node) then
+                continue
+            end if
+            done = done.set(index: v.node, item: true)
+            for e in edges(nodes.at(v.node)) do
+                assert e.cost >= none
+                let c = v.cost + e.cost
+                let found = index.get(e.to)
+                if found.is_none() then
+                    index = index.insert(key: e.to, value: nodes.len())
+                    open.push(Visit { priority: c, order: pushes, node: nodes.len(), cost: c })
+                    nodes = nodes.push(e.to)
+                    best = best.push(c)
+                    done = done.push(false)
+                    pushes = pushes + 1
+                else if not done.at(found.unwrap()) and c < best.at(found.unwrap()) then
+                    best = best.set(index: found.unwrap(), item: c)
+                    open.push(Visit { priority: c, order: pushes, node: found.unwrap(), cost: c })
+                    pushes = pushes + 1
+                end if
+            end for
+        end while
+        var out: Map<N, C> = Map.empty()
+        for i in 0..nodes.len() do
+            out = out.insert(key: nodes.at(i), value: best.at(i))
+        end for
+        out
+    end distances
+
+    fn search<N: Eq + Hash, C: Num + Ord>(
+        start: N,
+        is_goal: fn(N) -> Bool,
+        edges: fn(N) -> List<Edge<N, C>>,
+        estimate: fn(N) -> C
+    ) -> Option<Path<N, C>>
+        intent "A* from start, Dijkstra's algorithm when estimate is zero everywhere."
+    do
+        let none: C = num_zero()
+        var nodes: List<N> = [start]
+        var index: Map<N, Int> = Map.empty().insert(key: start, value: 0)
+        var best: List<C> = [none]
+        var parent: List<Int> = [-1]
+        var done: List<Bool> = [false]
+        var open: Heap<Visit<C>> = Heap.empty()
+        open.push(Visit { priority: estimate(start), order: 0, node: 0, cost: none })
+        var pushes = 1
+        while open.len() > 0 do
+            let v = open.pop().unwrap()
+            if done.at(v.node) or v.cost > best.at(v.node) then
+                continue
+            end if
+            done = done.set(index: v.node, item: true)
+            if is_goal(nodes.at(v.node)) then
+                var path: List<N> = List.empty()
+                var at = v.node
+                while at >= 0 do
+                    path = path.push(nodes.at(at))
+                    at = parent.at(at)
+                end while
+                var forward: List<N> = List.empty()
+                var i = path.len() - 1
+                while i >= 0
+                    decreases i + 1
+                do
+                    forward = forward.push(path.at(i))
+                    i = i - 1
+                end while
+                return Some(Path { nodes: forward, cost: v.cost })
+            end if
+            for e in edges(nodes.at(v.node)) do
+                assert e.cost >= none
+                let c = v.cost + e.cost
+                let found = index.get(e.to)
+                if found.is_none() then
+                    index = index.insert(key: e.to, value: nodes.len())
+                    open.push(Visit { priority: c + estimate(e.to), order: pushes, node: nodes.len(), cost: c })
+                    nodes = nodes.push(e.to)
+                    best = best.push(c)
+                    parent = parent.push(v.node)
+                    done = done.push(false)
+                    pushes = pushes + 1
+                else if not done.at(found.unwrap()) and c < best.at(found.unwrap()) then
+                    best = best.set(index: found.unwrap(), item: c)
+                    parent = parent.set(index: found.unwrap(), item: v.node)
+                    open.push(Visit { priority: c + estimate(e.to), order: pushes, node: found.unwrap(), cost: c })
+                    pushes = pushes + 1
+                end if
+            end for
+        end while
+        None
+    end search
+end impl

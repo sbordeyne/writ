@@ -82,6 +82,9 @@ pub(crate) struct Lowering<'e, 'a> {
     types: Vec<ObjType>,
     /// Heap types by the checked type they come from.
     type_ids: HashMap<String, usize>,
+    /// The generic parameters of each record or enum type, by type id, for
+    /// lowering its declaration's checks (`Path<N, C>`'s invariant).
+    data_substs: HashMap<usize, Subst>,
 }
 
 /// The state of the function being lowered.
@@ -205,6 +208,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             failed: HashMap::new(),
             types: Vec::new(),
             type_ids: HashMap::new(),
+            data_substs: HashMap::new(),
         }
     }
 
@@ -568,6 +572,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             },
         );
         let map = self.env.subst_for(def, args);
+        self.data_substs.insert(id, map.clone());
         let mut variants = Vec::new();
         for (vname, fields) in self.declared_variants(def) {
             let mut out = Vec::new();
@@ -1266,6 +1271,21 @@ impl<'e, 'a> Lowering<'e, 'a> {
             return Ok(());
         };
         let (module, decl) = (*module, *decl);
+        let subst = self.data_substs.get(&ty).cloned().unwrap_or_default();
+        let saved_subst = std::mem::replace(&mut cx.subst, subst);
+        let outcome = self.refined_fields(cx, obj, ty, module, decl);
+        cx.subst = saved_subst;
+        outcome
+    }
+
+    fn refined_fields(
+        &mut self,
+        cx: &mut Cx,
+        obj: Operand,
+        ty: usize,
+        module: usize,
+        decl: &'a RecordDecl,
+    ) -> R<()> {
         for (i, fd) in decl.fields.iter().enumerate() {
             if !self.refined(module, &fd.ty) {
                 continue;
@@ -1296,6 +1316,11 @@ impl<'e, 'a> Lowering<'e, 'a> {
         }
         let saved_module = std::mem::replace(&mut cx.module, module);
         let saved_self = cx.self_value.replace(obj.clone());
+        let subst = match ty {
+            Ty::Obj(t) => self.data_substs.get(&t).cloned().unwrap_or_default(),
+            _ => Subst::new(),
+        };
+        let saved_subst = std::mem::replace(&mut cx.subst, subst);
         let mut outcome = Ok(());
         for inv in &decl.invariants {
             let ok = match self.expr(cx, inv) {
@@ -1318,6 +1343,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         }
         cx.module = saved_module;
         cx.self_value = saved_self;
+        cx.subst = saved_subst;
         outcome
     }
 
@@ -3777,6 +3803,12 @@ impl<'e, 'a> Lowering<'e, 'a> {
             return Err(self.unsupported(m, span, "a call of something other than a function"));
         };
         let (cm, sig) = (*cm, *sig);
+        if def.0 == "std.prelude::num_zero" {
+            return Ok(match ret {
+                Ty::Float => Operand::Float(0.0),
+                _ => Operand::Int(0),
+            });
+        }
         if [SORTED, NONEMPTY].contains(&def.0.as_str()) {
             let bound = self.checks(cx, cm, sig, None, values, span, subst)?;
             let list = bound
@@ -5420,9 +5452,15 @@ impl<'e, 'a> Lowering<'e, 'a> {
         for inv in invariants {
             let saved_module = std::mem::replace(&mut cx.module, module);
             let saved_self = cx.self_value.replace(v.clone());
+            let subst = match t {
+                Ty::Obj(o) => self.data_substs.get(&o).cloned().unwrap_or_default(),
+                _ => Subst::new(),
+            };
+            let saved_subst = std::mem::replace(&mut cx.subst, subst);
             let ok = self.expr(cx, inv);
             cx.module = saved_module;
             cx.self_value = saved_self;
+            cx.subst = saved_subst;
             let ok = ok?;
             let (els, ()) = cx.nested(|cx| {
                 let found = self.display(cx, v.clone(), t);

@@ -194,6 +194,9 @@ pub interface Num
         intent "The zero of this value's type."
 end Num
 
+pub extern fn num_zero<T: Num>() -> T
+    intent "The zero of the number type expected here: `let total: C = num_zero()` in generic code."
+
 impl Num for Int
     extern fn zero(self) -> Int
 end impl

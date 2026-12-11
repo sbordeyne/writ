@@ -1,0 +1,93 @@
+use std.collections.Map
+use std.graph.Edge
+use std.graph.Graph
+
+pub record Cell
+    intent "A cell of a grid."
+    x: Int
+    y: Int
+end Cell
+
+pub fn neighbours(n: Int) -> List<Int>
+    intent "A small directed graph."
+do
+    match n
+    case 1 then
+        [2, 3]
+    case 2 then
+        [4]
+    case 3 then
+        [4, 5]
+    case 4 then
+        [6]
+    case _ then
+        []
+    end match
+end neighbours
+
+pub fn roads(n: String) -> List<Edge<String, Int>>
+    intent "Weighted roads between towns."
+do
+    match n
+    case "a" then
+        [Edge { to: "b", cost: 7 }, Edge { to: "c", cost: 9 }, Edge { to: "f", cost: 14 }]
+    case "b" then
+        [Edge { to: "c", cost: 10 }, Edge { to: "d", cost: 15 }]
+    case "c" then
+        [Edge { to: "d", cost: 11 }, Edge { to: "f", cost: 2 }]
+    case "d" then
+        [Edge { to: "e", cost: 6 }]
+    case "f" then
+        [Edge { to: "e", cost: 9 }]
+    case _ then
+        []
+    end match
+end roads
+
+pub fn grid(c: Cell) -> List<Edge<Cell, Int>>
+    intent "Moves on a 20 by 20 grid with a wall at x = 10, open at y = 19."
+do
+    var out: List<Edge<Cell, Int>> = List.empty()
+    for d in [Cell { x: 1, y: 0 }, Cell { x: -1, y: 0 }, Cell { x: 0, y: 1 }, Cell { x: 0, y: -1 }] do
+        let n = Cell { x: c.x + d.x, y: c.y + d.y }
+        if n.x >= 0 and n.x < 20 and n.y >= 0 and n.y < 20 and (n.x != 10 or n.y == 19) then
+            out = out.push(Edge { to: n, cost: 1 })
+        end if
+    end for
+    out
+end grid
+
+pub fn manhattan(c: Cell) -> Int
+    intent "Distance to the corner (19, 0), never more than the path."
+do
+    let dx = 19 - c.x
+    let dy = if c.y < 0 then -c.y else c.y end if
+    dx + dy
+end manhattan
+
+test "traversals" do
+    assert Graph.bfs(start: 1, edges: neighbours) == [1, 2, 3, 4, 5, 6]
+    assert Graph.dfs(start: 1, edges: neighbours) == [1, 2, 4, 6, 3, 5]
+    assert Graph.bfs(start: 9, edges: neighbours) == [9]
+end test
+
+test "shortest paths" do
+    let p = Graph.dijkstra(start: "a", is_goal: fn(t) do t == "e" end fn, edges: roads).unwrap()
+    assert p.nodes == ["a", "c", "f", "e"] and p.cost == 20
+    assert Graph.dijkstra(start: "e", is_goal: fn(t) do t == "a" end fn, edges: roads) == None
+    let d = Graph.distances(start: "a", edges: roads)
+    assert d.get("d") == Some(20) and d.get("a") == Some(0) and d.len() == 6
+    let corner = Cell { x: 19, y: 0 }
+    let q = Graph.a_star(start: Cell { x: 0, y: 0 }, is_goal: fn(c) do c == corner end fn, edges: grid, estimate: manhattan).unwrap(
+    )
+    assert q.cost == 57 and q.nodes.len() == 58
+    let r = Graph.dijkstra(start: Cell { x: 0, y: 0 }, is_goal: fn(c) do c == corner end fn, edges: grid).unwrap()
+    assert r.cost == q.cost
+end test
+
+test "a negative edge" do
+    let bad = fn(n: Int) do
+        if n == 0 then [Edge { to: 1, cost: -1 }] else [] end if
+    end fn
+    assert Graph.dijkstra(start: 0, is_goal: fn(n) do n == 1 end fn, edges: bad).is_some()
+end test

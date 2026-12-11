@@ -2433,6 +2433,18 @@ impl<'e, 'a> Interp<'e, 'a> {
                 }
             }
             (ty::INT, "zero", Some(_)) => Int(0),
+            (_, "num_zero", None) => {
+                let id = self
+                    .env
+                    .generic_ids(c.module, &c.sig.generics)
+                    .pop()
+                    .unwrap_or_default();
+                match self.substs.last().and_then(|s| s.get(&id)) {
+                    Some(t) if t.is(ty::FLOAT) => Float(0.0),
+                    Some(t) if t.is(ty::INT) => Int(0),
+                    _ => return fail("`num_zero` needs to know its number type", caller, span),
+                }
+            }
             (ty::FLOAT, "zero", Some(_)) => Float(0.0),
             (ty::MAP, "remove", Some(Map(entries))) => {
                 let key = arg(0).unwrap_or_else(unit);
