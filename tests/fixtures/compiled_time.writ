@@ -1,0 +1,78 @@
+use std.time.Clock
+use std.time.Time
+
+fn date(year: Int, month: Int, day: Int) -> Time.Date
+    intent "A date, checked by its invariant."
+do
+    Time.Date { year, month, day }
+end date
+
+fn parsed(text: String) -> String
+    intent "The parsed date and time written back, or the error."
+do
+    match Time.parse_rfc3339(text)
+    case Ok(dt) then
+        dt.to_rfc3339()
+    case Err(e) then
+        f"{e}"
+    end match
+end parsed
+
+test "calendar" do
+    assert date(year: 1970, month: 1, day: 1).days() == 0
+    assert date(year: 2000, month: 3, day: 1).days() == 11_017
+    assert date(year: 1969, month: 12, day: 31).days() == -1
+    assert Time.from_days(19_723) == date(year: 2024, month: 1, day: 1)
+    assert Time.from_days(-719_528) == date(year: 0, month: 1, day: 1)
+    assert date(year: 2024, month: 2, day: 28).add_days(1) == date(year: 2024, month: 2, day: 29)
+    assert date(year: 2023, month: 12, day: 31).add_days(1) == date(year: 2024, month: 1, day: 1)
+    assert Time.is_leap(2000) and not Time.is_leap(1900) and Time.is_leap(2024)
+    assert date(year: 2024, month: 1, day: 1).weekday() == Time.Weekday.Monday
+    assert date(year: 1970, month: 1, day: 1).weekday() == Time.Weekday.Thursday
+    assert date(year: 1969, month: 12, day: 28).weekday() == Time.Weekday.Sunday
+    assert date(year: 2024, month: 1, day: 1).days_until(date(year: 2024, month: 12, day: 25)) == 359
+end test
+
+test "months" do
+    let jan31 = date(year: 2023, month: 1, day: 31)
+    assert jan31.add_months(months: 1, overflow: Time.Overflow.Clamp) == date(year: 2023, month: 2, day: 28)
+    assert jan31.add_months(months: 1, overflow: Time.Overflow.Roll) == date(year: 2023, month: 3, day: 3)
+    assert jan31.add_months(months: -2, overflow: Time.Overflow.Clamp) == date(year: 2022, month: 11, day: 30)
+    assert jan31.add_months(months: 13, overflow: Time.Overflow.Clamp) == date(year: 2024, month: 2, day: 29)
+end test
+
+test "a bad date breaks the invariant" do
+    let d = date(year: 2023, month: 2, day: 29)
+    assert d.day == 29
+end test
+
+test "instants and offsets" do
+    let t = Time.Instant { nanos: 1_704_067_200_000_000_000 }
+    assert t.utc().to_rfc3339() == "2024-01-01T00:00:00Z"
+    assert t.at_offset(-480).to_rfc3339() == "2023-12-31T16:00:00-08:00"
+    assert t.at_offset(330).instant() == t
+    let later = t.plus(Time.ms(1_500))
+    assert later.utc().to_rfc3339() == "2024-01-01T00:00:01.5Z"
+    assert later.since(t) == Time.ms(1_500) and later.since(t).whole_seconds() == 1
+    let before = Time.Instant { nanos: -1 }
+    assert before.utc().to_rfc3339() == "1969-12-31T23:59:59.999999999Z"
+    assert Time.hours(1).plus(Time.minutes(30)) == Time.seconds(5_400)
+end test
+
+test "RFC 3339" do
+    assert parsed("1985-04-12T23:20:50.52Z") == "1985-04-12T23:20:50.52Z"
+    assert parsed("1996-12-19t16:39:57-08:00") == "1996-12-19T16:39:57-08:00"
+    assert parsed("1990-12-31 23:59:59+05:30") == "1990-12-31T23:59:59+05:30"
+    assert parsed("1990-12-31T23:59:60Z") == "Error { at: 17, message: leap seconds are not supported }"
+    assert parsed("2023-02-29T00:00:00Z") == "Error { at: 8, message: the day is out of range }"
+    assert parsed("2023-01-01") == "Error { at: 10, message: expected T and a time }"
+    assert parsed("2023-01-01T00:00:00") == "Error { at: 19, message: expected Z or an offset }"
+    assert parsed("2023-01-01T00:00:00Zx") == "Error { at: 20, message: unexpected text after the time }"
+end test
+
+test "the clock"(clock: Clock) do
+    let a = clock.instant()
+    let b = clock.instant()
+    assert a.utc().date == date(year: 2024, month: 1, day: 1)
+    assert b.since(a) == Time.ms(1)
+end test

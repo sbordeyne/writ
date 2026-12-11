@@ -8,3 +8,402 @@ impl Clock
     pub extern fn now(self) -> Int
         intent "Milliseconds since 1970-01-01 UTC. Test fakes start at a fixed instant and advance 1 ms per reading."
 end impl
+
+impl Clock
+    pub fn instant(self) -> Time.Instant
+        intent "The current instant."
+    do
+        Time.Instant { nanos: self.now() * 1_000_000 }
+    end instant
+end impl
+
+pub extern type Time
+    intent "Dates, times of day, instants and durations, in the proleptic Gregorian calendar. A date and time carries a fixed offset from UTC; named zones (IANA tzdata) come later."
+
+pub record Time.Duration
+    intent "A signed span of time, in nanoseconds."
+    nanos: Int
+end Duration
+
+pub record Time.Instant
+    intent "A point in time: nanoseconds since 1970-01-01T00:00:00Z, without leap seconds, as Unix time counts."
+    nanos: Int
+end Instant
+
+pub record Time.Date
+    intent "A calendar date in the proleptic Gregorian calendar."
+    year: Int where -9_999..10_000
+    month: Int where 1..13
+    day: Int where 1..32
+    invariant self.day <= Time.days_in_month(year: self.year, month: self.month)
+end Date
+
+pub record Time.TimeOfDay
+    intent "A time of day, to the nanosecond."
+    hour: Int where 0..24
+    minute: Int where 0..60
+    second: Int where 0..60
+    nano: Int where 0..1_000_000_000
+end TimeOfDay
+
+pub record Time.DateTime
+    intent "A date and time at a fixed offset from UTC, in minutes: 0 is UTC, 60 is one hour ahead of it."
+    date: Time.Date
+    time: Time.TimeOfDay
+    offset: Int where -1_439..1_440
+end DateTime
+
+pub enum Time.Weekday
+    intent "A day of the week, from Monday (ISO 8601)."
+    Monday
+    Tuesday
+    Wednesday
+    Thursday
+    Friday
+    Saturday
+    Sunday
+end Weekday
+
+pub enum Time.Overflow
+    intent "What add_months does when the day does not exist in the target month: keep to its last day, or roll into the next month."
+    Clamp
+    Roll
+end Overflow
+
+pub record Time.Error
+    intent "Why text is not a date and time: the position of the first character that does not fit."
+    at: Int where >= 0
+    message: String
+end Error
+
+impl Time
+    pub fn is_leap(year: Int) -> Bool
+        intent "True for leap years of the Gregorian calendar."
+    do
+        year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    end is_leap
+
+    pub fn days_in_month(year: Int, month: Int where 1..13) -> Int where 28..32
+        intent "The number of days in a month of a year."
+    do
+        if month == 2 then
+            if Time.is_leap(year) then 29 else 28 end if
+        else if month == 4 or month == 6 or month == 9 or month == 11 then
+            30
+        else
+            31
+        end if
+    end days_in_month
+
+    pub fn nanos(n: Int) -> Time.Duration
+        intent "n nanoseconds."
+    do
+        Time.Duration { nanos: n }
+    end nanos
+
+    pub fn ms(n: Int) -> Time.Duration
+        intent "n milliseconds."
+    do
+        Time.Duration { nanos: n * 1_000_000 }
+    end ms
+
+    pub fn seconds(n: Int) -> Time.Duration
+        intent "n seconds."
+    do
+        Time.Duration { nanos: n * 1_000_000_000 }
+    end seconds
+
+    pub fn minutes(n: Int) -> Time.Duration
+        intent "n minutes."
+    do
+        Time.Duration { nanos: n * 60_000_000_000 }
+    end minutes
+
+    pub fn hours(n: Int) -> Time.Duration
+        intent "n hours."
+    do
+        Time.Duration { nanos: n * 3_600_000_000_000 }
+    end hours
+
+    pub fn from_days(days: Int where -4_371_587..2_932_897) -> Time.Date
+        intent "The date days after 1970-01-01 (before it when negative), by Howard Hinnant's civil_from_days."
+    do
+        let z = days + 719_468
+        let era = if z >= 0 then z else z - 146_096 end if / 146_097
+        let doe = z - era * 146_097
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let day = doy - (153 * mp + 2) / 5 + 1
+        let month = if mp < 10 then mp + 3 else mp - 9 end if
+        let year = yoe + era * 400 + if month <= 2 then 1 else 0 end if
+        Time.Date { year, month, day }
+    end from_days
+
+    pub fn parse_rfc3339(text: String) -> Result<Time.DateTime, Time.Error>
+        intent "A date and time written as RFC 3339 says: 1985-04-12T23:20:50.52Z or 1996-12-19T16:39:57-08:00; T may be t or a space, Z may be z. Fractions beyond nanoseconds are cut off; leap seconds are not accepted."
+    do
+        let cs = text.codes()
+        let year = Time.number(codes: cs, at: 0, count: 4)?
+        Time.literal(codes: cs, at: 4, code: 45)?
+        let month = Time.number(codes: cs, at: 5, count: 2)?
+        Time.literal(codes: cs, at: 7, code: 45)?
+        let day = Time.number(codes: cs, at: 8, count: 2)?
+        if cs.len() <= 10 or not (cs.at(10) == 84 or cs.at(10) == 116 or cs.at(10) == 32) then
+            return Err(Time.Error { at: 10, message: "expected T and a time" })
+        end if
+        let hour = Time.number(codes: cs, at: 11, count: 2)?
+        Time.literal(codes: cs, at: 13, code: 58)?
+        let minute = Time.number(codes: cs, at: 14, count: 2)?
+        Time.literal(codes: cs, at: 16, code: 58)?
+        let second = Time.number(codes: cs, at: 17, count: 2)?
+        var at = 19
+        var nano = 0
+        if at < cs.len() and cs.at(at) == 46 then
+            at = at + 1
+            let start = at
+            var scale = 100_000_000
+            while at < cs.len() and cs.at(at) >= 48 and cs.at(at) <= 57 do
+                nano = nano + (cs.at(at) - 48) * scale
+                scale = scale / 10
+                at = at + 1
+            end while
+            if at == start then
+                return Err(Time.Error { at, message: "expected digits after the point" })
+            end if
+        end if
+        if at >= cs.len() then
+            return Err(Time.Error { at, message: "expected Z or an offset" })
+        end if
+        var offset = 0
+        let c = cs.at(at)
+        if c == 90 or c == 122 then
+            at = at + 1
+        else if c == 43 or c == 45 then
+            let oh = Time.number(codes: cs, at: at + 1, count: 2)?
+            Time.literal(codes: cs, at: at + 3, code: 58)?
+            let om = Time.number(codes: cs, at: at + 4, count: 2)?
+            if oh > 23 or om > 59 then
+                return Err(Time.Error { at, message: "the offset is out of range" })
+            end if
+            offset = if c == 45 then -(oh * 60 + om) else oh * 60 + om end if
+            at = at + 6
+        else
+            return Err(Time.Error { at, message: "expected Z or an offset" })
+        end if
+        if at != cs.len() then
+            return Err(Time.Error { at, message: "unexpected text after the time" })
+        end if
+        if month < 1 or month > 12 then
+            return Err(Time.Error { at: 5, message: "the month is out of range" })
+        end if
+        if day < 1 or day > Time.days_in_month(year: year, month: month) then
+            return Err(Time.Error { at: 8, message: "the day is out of range" })
+        end if
+        if hour > 23 or minute > 59 then
+            return Err(Time.Error { at: 11, message: "the time is out of range" })
+        end if
+        if second > 59 then
+            return Err(Time.Error { at: 17, message: "leap seconds are not supported" })
+        end if
+        Ok(Time.DateTime { date: Time.Date { year, month, day }, time: Time.TimeOfDay { hour, minute, second, nano }, offset })
+    end parse_rfc3339
+
+    fn number(codes: List<Int>, at: Int, count: Int) -> Result<Int, Time.Error>
+        intent "The count decimal digits at at."
+    do
+        var n = 0
+        for i in at..at + count do
+            if i >= codes.len() or codes.at(i) < 48 or codes.at(i) > 57 then
+                return Err(Time.Error { at: if i < codes.len() then i else codes.len() end if, message: "expected a digit" })
+            end if
+            n = n * 10 + codes.at(i) - 48
+        end for
+        Ok(n)
+    end number
+
+    fn literal(codes: List<Int>, at: Int, code: Int) -> Result<Unit, Time.Error>
+        intent "Checks that the character at at is code."
+    do
+        if at < codes.len() and codes.at(at) == code then
+            Ok(Unit)
+        else
+            let shown = String.from_codes([code]).unwrap()
+            Err(Time.Error { at: if at < codes.len() then at else codes.len() end if, message: f"expected {shown}" })
+        end if
+    end literal
+
+    fn padded(n: Int, width: Int) -> String
+        intent "n in decimal, with zeros in front up to width digits; a minus sign goes first."
+    do
+        var digits = f"{if n < 0 then -n else n end if}"
+        while digits.len() < width do
+            digits = "0" + digits
+        end while
+        if n < 0 then "-" + digits else digits end if
+    end padded
+
+    fn floor_div(a: Int, b: Int where > 0) -> Int
+        intent "a / b rounded down, also for negative a."
+    do
+        if a % b < 0 then a / b - 1 else a / b end if
+    end floor_div
+end impl
+
+impl Time.Date
+    pub fn days(self) -> Int
+        intent "The number of days since 1970-01-01, negative before it, by Howard Hinnant's days_from_civil."
+    do
+        let y = self.year - if self.month <= 2 then 1 else 0 end if
+        let era = if y >= 0 then y else y - 399 end if / 400
+        let yoe = y - era * 400
+        let doy = (153 * (self.month + if self.month > 2 then -3 else 9 end if) + 2) / 5 + self.day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        era * 146_097 + doe - 719_468
+    end days
+
+    pub fn add_days(self, days: Int) -> Time.Date
+        intent "The date days later (earlier when negative)."
+    do
+        Time.from_days(self.days() + days)
+    end add_days
+
+    pub fn add_months(self, months: Int, overflow: Time.Overflow) -> Time.Date
+        intent "The same day months later (earlier when negative); a day the target month lacks is clamped to its last day, or rolls over into the next month, as overflow says."
+    do
+        let index = self.year * 12 + self.month - 1 + months
+        let year = Time.floor_div(a: index, b: 12)
+        let month = index - year * 12 + 1
+        let last = Time.days_in_month(year: year, month: month)
+        if self.day <= last then
+            Time.Date { year, month, day: self.day }
+        else if overflow == Time.Overflow.Clamp then
+            Time.Date { year, month, day: last }
+        else
+            Time.Date { year, month, day: last }.add_days(self.day - last)
+        end if
+    end add_months
+
+    pub fn weekday(self) -> Time.Weekday
+        intent "The day of the week."
+    do
+        let k = self.days() + 3
+        let n = k - Time.floor_div(a: k, b: 7) * 7
+        if n == 0 then
+            Time.Weekday.Monday
+        else if n == 1 then
+            Time.Weekday.Tuesday
+        else if n == 2 then
+            Time.Weekday.Wednesday
+        else if n == 3 then
+            Time.Weekday.Thursday
+        else if n == 4 then
+            Time.Weekday.Friday
+        else if n == 5 then
+            Time.Weekday.Saturday
+        else
+            Time.Weekday.Sunday
+        end if
+    end weekday
+
+    pub fn days_until(self, other: Time.Date) -> Int
+        intent "The number of days from this date to other, negative when other comes first."
+    do
+        other.days() - self.days()
+    end days_until
+
+    pub fn to_text(self) -> String
+        intent "The date as ISO 8601 writes it: YYYY-MM-DD."
+    do
+        f"{Time.padded(n: self.year, width: 4)}-{Time.padded(n: self.month, width: 2)}-{Time.padded(n: self.day, width: 2)}"
+    end to_text
+end impl
+
+impl Time.TimeOfDay
+    pub fn to_text(self) -> String
+        intent "HH:MM:SS, then a point and the fraction's digits when there is one (no trailing zeros)."
+    do
+        var text = f"{Time.padded(n: self.hour, width: 2)}:{Time.padded(n: self.minute, width: 2)}:{Time.padded(n: self.second, width: 2)}"
+        if self.nano > 0 then
+            var digits = Time.padded(n: self.nano, width: 9).codes()
+            while digits.last() == Some(48) do
+                digits = digits.remove_last()
+            end while
+            text = text + "." + String.from_codes(digits).unwrap()
+        end if
+        text
+    end to_text
+end impl
+
+impl Time.Duration
+    pub fn plus(self, other: Time.Duration) -> Time.Duration
+        intent "The sum of two durations."
+    do
+        Time.Duration { nanos: self.nanos + other.nanos }
+    end plus
+
+    pub fn whole_seconds(self) -> Int
+        intent "The duration in whole seconds, rounded toward zero."
+    do
+        self.nanos / 1_000_000_000
+    end whole_seconds
+
+    pub fn whole_ms(self) -> Int
+        intent "The duration in whole milliseconds, rounded toward zero."
+    do
+        self.nanos / 1_000_000
+    end whole_ms
+end impl
+
+impl Time.Instant
+    pub fn plus(self, d: Time.Duration) -> Time.Instant
+        intent "The instant d later."
+    do
+        Time.Instant { nanos: self.nanos + d.nanos }
+    end plus
+
+    pub fn since(self, earlier: Time.Instant) -> Time.Duration
+        intent "The time from earlier to this instant."
+    do
+        Time.Duration { nanos: self.nanos - earlier.nanos }
+    end since
+
+    pub fn at_offset(self, offset: Int where -1_439..1_440) -> Time.DateTime
+        intent "The date and time this instant is at a fixed offset from UTC, in minutes."
+    do
+        let day = 86_400_000_000_000
+        let local = self.nanos + offset * 60_000_000_000
+        let days = Time.floor_div(a: local, b: day)
+        let rest = local - days * day
+        let seconds = rest / 1_000_000_000
+        Time.DateTime { date: Time.from_days(days), time: Time.TimeOfDay { hour: seconds / 3_600, minute: seconds / 60 % 60, second: seconds % 60, nano: rest % 1_000_000_000 }, offset }
+    end at_offset
+
+    pub fn utc(self) -> Time.DateTime
+        intent "The date and time in UTC."
+    do
+        self.at_offset(0)
+    end utc
+end impl
+
+impl Time.DateTime
+    pub fn instant(self) -> Time.Instant
+        intent "The instant this date and time names."
+    do
+        let t = self.time
+        let seconds = self.date.days() * 86_400 + t.hour * 3_600 + t.minute * 60 + t.second - self.offset * 60
+        Time.Instant { nanos: seconds * 1_000_000_000 + t.nano }
+    end instant
+
+    pub fn to_rfc3339(self) -> String
+        intent "The date and time as RFC 3339 writes it: 1996-12-19T16:39:57-08:00, with Z for UTC."
+    do
+        let zone = if self.offset == 0 then
+            "Z"
+        else
+            let m = if self.offset < 0 then -self.offset else self.offset end if
+            f"{if self.offset < 0 then "-" else "+" end if}{Time.padded(n: m / 60, width: 2)}:{Time.padded(n: m % 60, width: 2)}"
+        end if
+        f"{self.date.to_text()}T{self.time.to_text()}{zone}"
+    end to_rfc3339
+end impl

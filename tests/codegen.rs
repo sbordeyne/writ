@@ -98,6 +98,7 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
         "tests/fixtures/compiled_encoding.writ",
         "tests/fixtures/compiled_csv.writ",
         "tests/fixtures/compiled_toml.writ",
+        "tests/fixtures/compiled_time.writ",
     ] {
         let src = std::fs::read_to_string(fixture).expect("the fixture");
         let interpreted = outcomes(&src, None);
