@@ -48,6 +48,7 @@ const STD: &[(&str, &str)] = &[
     ("std.toml", include_str!("../std/toml.writ")),
     ("std.url", include_str!("../std/url.writ")),
     ("std.uuid", include_str!("../std/uuid.writ")),
+    ("std.yaml", include_str!("../std/yaml.writ")),
     // Empty since its capabilities moved; `use std.sys.X` gets a fix (Q31).
     ("std.sys", include_str!("../std/sys.writ")),
 ];

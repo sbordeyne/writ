@@ -1,0 +1,761 @@
+use std.data.Data
+use std.data.FromData
+use std.data.ToData
+use std.encoding.Base64
+use std.json.Json
+
+pub extern type Yaml
+    intent "A safe subset of YAML 1.2: block and flow mappings and sequences, plain, quoted and block (| and >) scalars, comments, one document. Scalars resolve by the core schema (null, booleans, integers, floats, else text). Anchors, aliases, tags and several documents are refused, so a document cannot expand without bound or build arbitrary values."
+
+pub enum Yaml.Error
+    intent "Why text is not supported YAML, and where (line and column from 1), or why the document does not fit the type."
+    Syntax { line: Int where >= 1, column: Int where >= 1, message: String }
+    Shape(Data.Error)
+end Error
+
+record Line
+    intent "A line of the document: its number, the column its content starts at, its content without a comment, and the line as written."
+    number: Int
+    indent: Int
+    text: String
+    raw: String
+end Line
+
+impl Yaml
+    pub fn parse(text: String) -> Result<Data, Yaml.Error>
+        intent "The document in text. An empty document is null."
+    do
+        var lines: List<Line> = List.empty()
+        var number = 0
+        var started = false
+        for raw in text.lines() do
+            number = number + 1
+            let content = Yaml.strip_comment(raw).trim_end()
+            let body = content.trim_start()
+            if body == "---" or body.starts_with("--- ") then
+                if started then
+                    return Err(Yaml.Error.Syntax { line: number, column: 1, message: "only one document is supported" })
+                end if
+                started = true
+                continue
+            end if
+            if body == "..." then
+                break
+            end if
+            if raw.trim_start().starts_with("%") then
+                return Err(Yaml.Error.Syntax { line: number, column: 1, message: "directives are not supported" })
+            end if
+            if raw.starts_with("\t") then
+                return Err(Yaml.Error.Syntax { line: number, column: 1, message: "tabs cannot indent YAML" })
+            end if
+            if not body.is_empty() then
+                started = true
+            end if
+            lines = lines.push(Line { number, indent: content.len() - body.len(), text: body, raw })
+        end for
+        var at = Yaml.skip_blank(lines: lines, at: 0)
+        if at >= lines.len() then
+            return Ok(Data.Null)
+        end if
+        let value = Yaml.block(lines: lines, at: at, indent: lines.at(at).indent)?
+        let rest = Yaml.skip_blank(lines: lines, at: at)
+        if rest < lines.len() then
+            return Err(Yaml.error(line: lines.at(rest), message: "unexpected content after the document"))
+        end if
+        Ok(value)
+    end parse
+
+    pub fn decode<T: FromData>(text: String) -> Result<T, Yaml.Error>
+        intent "The value of type T that text holds, checked as Data.decode checks it."
+    do
+        let data = Yaml.parse(text)?
+        match data.decode()
+        case Ok(v) then
+            Ok(v)
+        case Err(e) then
+            Err(Yaml.Error.Shape(e))
+        end match
+    end decode
+
+    pub fn encode<T: ToData>(value: T) -> String
+        intent "The value as YAML, as write lays it out."
+    do
+        Yaml.write(value.to_data())
+    end encode
+
+    pub fn write(data: Data) -> String
+        intent "The document as block YAML, two spaces per level: text quoted (JSON style) only when it would otherwise read as something else, empty collections as [] and {}."
+    do
+        match data
+        case Table(entries) then
+            if entries.len() == 0 then
+                "{}\n"
+            else
+                Yaml.mapping(entries: entries, indent: 0)
+            end if
+        case List(items) then
+            if items.len() == 0 then
+                "[]\n"
+            else
+                Yaml.sequence(items: items, indent: 0)
+            end if
+        case d then
+            Yaml.scalar_text(d) + "\n"
+        end match
+    end write
+
+    fn error(line: Line, message: String) -> Yaml.Error
+        intent "A syntax error at the start of a line's content."
+    do
+        Yaml.Error.Syntax { line: line.number, column: line.indent + 1, message }
+    end error
+
+    fn strip_comment(line: String) -> String
+        intent "The line without a # comment (a # at the start or after a space, outside quotes)."
+    do
+        let cs = line.codes()
+        var quote = 0
+        for i in 0..cs.len() do
+            let c = cs.at(i)
+            if quote == 0 and (c == 34 or c == 39) and (i == 0 or cs.at(i - 1) == 32 or cs.at(i - 1) == 58 or cs.at(i - 1) == 45 or cs.at(i - 1) == 91 or cs.at(i - 1) == 123 or cs.at(i - 1) == 44) then
+                quote = c
+            else if quote == c and (c == 39 or cs.at(i - 1) != 92) then
+                quote = 0
+            else if quote == 0 and c == 35 and (i == 0 or cs.at(i - 1) == 32) then
+                return line.slice(from: 0, to: i)
+            end if
+        end for
+        line
+    end strip_comment
+
+    fn skip_blank(lines: List<Line>, at: Int) -> Int
+        intent "The first line at or after at with content."
+    do
+        var i = at
+        while i < lines.len() and lines.at(i).text.is_empty() do
+            i = i + 1
+        end while
+        i
+    end skip_blank
+
+    fn block(var lines: List<Line>, var at: Int, indent: Int) -> Result<Data, Yaml.Error>
+        intent "The block node starting at line at, whose content is at column indent."
+    do
+        let line = lines.at(at)
+        if line.text == "-" or line.text.starts_with("- ") then
+            Yaml.block_sequence(lines: lines, at: at, indent: indent)
+        else if Yaml.key_split(line.text).is_some() then
+            Yaml.block_mapping(lines: lines, at: at, indent: indent)
+        else
+            at = at + 1
+            Yaml.inline(text: Yaml.continued(lines: lines, at: at, indent: indent - 1, first: line.text), line: line)
+        end if
+    end block
+
+    fn block_sequence(var lines: List<Line>, var at: Int, indent: Int) -> Result<Data, Yaml.Error>
+        intent "The items of a block sequence at column indent."
+    do
+        var items: List<Data> = List.empty()
+        while at < lines.len() do
+            at = Yaml.skip_blank(lines: lines, at: at)
+            if at >= lines.len() then
+                break
+            end if
+            let line = lines.at(at)
+            if line.indent < indent then
+                break
+            end if
+            if line.indent > indent then
+                return Err(Yaml.error(line: line, message: "expected another - item at this indentation"))
+            end if
+            if not (line.text == "-" or line.text.starts_with("- ")) then
+                break
+            end if
+            let rest = if line.text == "-" then
+                ""
+            else
+                line.text.slice(from: 2, to: line.text.len())
+            end if
+            let inner = rest.trim_start()
+            if inner.is_empty() then
+                let next = Yaml.skip_blank(lines: lines, at: at + 1)
+                if next < lines.len() and lines.at(next).indent > indent then
+                    at = next
+                    items = items.push(Yaml.block(lines: lines, at: at, indent: lines.at(next).indent)?)
+                else
+                    items = items.push(Data.Null)
+                    at = at + 1
+                end if
+            else
+                let column = indent + 2 + rest.len() - inner.len()
+                lines = lines.set(index: at, item: line with { indent: column, text: inner })
+                items = items.push(Yaml.block(lines: lines, at: at, indent: column)?)
+            end if
+        end while
+        Ok(Data.List(items))
+    end block_sequence
+
+    fn block_mapping(var lines: List<Line>, var at: Int, indent: Int) -> Result<Data, Yaml.Error>
+        intent "The entries of a block mapping at column indent."
+    do
+        var entries: List<Data.Entry> = List.empty()
+        while at < lines.len() do
+            at = Yaml.skip_blank(lines: lines, at: at)
+            if at >= lines.len() then
+                break
+            end if
+            let line = lines.at(at)
+            if line.indent < indent then
+                break
+            end if
+            if line.indent > indent then
+                return Err(Yaml.error(line: line, message: "this line is indented more than the keys before it"))
+            end if
+            let parts = match Yaml.key_split(line.text)
+            case Some(p) then
+                p
+            case None then
+                return Err(Yaml.error(line: line, message: "expected key: value"))
+            end match
+            let key = Yaml.key_text(text: parts.at(0), line: line)?
+            for e in entries do
+                if e.key == key then
+                    return Err(Yaml.error(line: line, message: f"the key {key} is given twice"))
+                end if
+            end for
+            let value_text = parts.at(1)
+            at = at + 1
+            var value = Data.Null
+            if value_text.is_empty() then
+                let next = Yaml.skip_blank(lines: lines, at: at)
+                if next < lines.len() and lines.at(next).indent > indent then
+                    at = next
+                    value = Yaml.block(lines: lines, at: at, indent: lines.at(next).indent)?
+                else if next < lines.len() and lines.at(next).indent == indent and (lines.at(next).text == "-" or lines.at(next).text.starts_with("- ")) then
+                    at = next
+                    value = Yaml.block_sequence(lines: lines, at: at, indent: indent)?
+                end if
+            else if value_text.starts_with("|") or value_text.starts_with(">") then
+                value = Data.Text(Yaml.block_scalar(lines: lines, at: at, indent: indent, header: value_text, line: line)?)
+            else
+                let at_value = line with { indent: line.indent + line.text.len() - value_text.len() }
+                value = Yaml.inline(text: Yaml.continued(lines: lines, at: at, indent: indent, first: value_text), line: at_value)?
+            end if
+            entries = entries.push(Data.Entry { key, value })
+        end while
+        Ok(Data.Table(entries))
+    end block_mapping
+
+    fn continued(lines: List<Line>, var at: Int, indent: Int, first: String) -> String
+        intent "A plain scalar and its continuation lines (indented more than indent, not keys or items), folded with spaces."
+    do
+        if first.starts_with("\"") or first.starts_with("'") or first.starts_with("[") or first.starts_with("{") then
+            return first
+        end if
+        var out = first
+        while at < lines.len() and not lines.at(at).text.is_empty() and lines.at(at).indent > indent and Yaml.key_split(lines.at(at).text).is_none() and not lines.at(at).text.starts_with("- ") do
+            out = out + " " + lines.at(at).text
+            at = at + 1
+        end while
+        out
+    end continued
+
+    fn block_scalar(lines: List<Line>, var at: Int, indent: Int, header: String, line: Line) -> Result<String, Yaml.Error>
+        intent "A literal (|) or folded (>) block scalar: the lines indented more than its key, with the header's chomping (- strips the final line breaks, + keeps them, default keeps one)."
+    do
+        let literal = header.starts_with("|")
+        let chomp = if header.contains("-") then
+            "strip"
+        else if header.contains("+") then
+            "keep"
+        else
+            "clip"
+        end if
+        var body: List<String> = List.empty()
+        var column = -1
+        while at < lines.len() and (lines.at(at).text.is_empty() or lines.at(at).indent > indent) do
+            let raw = lines.at(at).raw
+            if lines.at(at).text.is_empty() and Yaml.leading(raw) <= indent then
+                body = body.push("")
+            else
+                if column < 0 then
+                    column = Yaml.leading(raw)
+                end if
+                body = body.push(if raw.len() >= column then
+                    raw.slice(from: column, to: raw.len())
+                else
+                    raw.trim()
+                end if)
+            end if
+            at = at + 1
+        end while
+        var trailing = 0
+        while body.len() > 0 and body.last() == Some("") do
+            body = body.remove_last()
+            trailing = trailing + 1
+        end while
+        var out = ""
+        for i in 0..body.len() do
+            let b = body.at(i)
+            if i == 0 then
+                out = b
+            else if literal then
+                out = out + "\n" + b
+            else if b.is_empty() then
+                out = out + "\n"
+            else if body.at(i - 1).is_empty() then
+                out = out + b
+            else if b.starts_with(" ") or body.at(i - 1).starts_with(" ") then
+                out = out + "\n" + b
+            else
+                out = out + " " + b
+            end if
+        end for
+        if body.len() == 0 then
+            return Ok("")
+        end if
+        if chomp == "strip" then
+            Ok(out)
+        else if chomp == "keep" then
+            Ok(out + "\n".repeat(trailing + 1))
+        else
+            Ok(out + "\n")
+        end if
+    end block_scalar
+
+    fn leading(raw: String) -> Int
+        intent "The number of spaces a raw line starts with."
+    do
+        raw.len() - raw.trim_start().len()
+    end leading
+
+    fn key_split(text: String) -> Option<List<String>>
+        intent "The key and the value text of a key: value line, if text is one: the first : followed by a space or the end, outside quotes and brackets."
+    do
+        let cs = text.codes()
+        if cs.len() == 0 or cs.at(0) == 91 or cs.at(0) == 123 then
+            return None
+        end if
+        var quote = 0
+        var i = 0
+        if cs.at(0) == 34 or cs.at(0) == 39 then
+            quote = cs.at(0)
+            i = 1
+            while i < cs.len() and quote != 0 do
+                if cs.at(i) == quote and (quote == 39 or cs.at(i - 1) != 92) then
+                    quote = 0
+                end if
+                i = i + 1
+            end while
+        end if
+        while i < cs.len() do
+            if cs.at(i) == 58 and (i + 1 == cs.len() or cs.at(i + 1) == 32) then
+                return Some([text.slice(from: 0, to: i).trim(), text.slice(from: i + 1, to: text.len()).trim()])
+            end if
+            i = i + 1
+        end while
+        None
+    end key_split
+
+    fn key_text(text: String, line: Line) -> Result<String, Yaml.Error>
+        intent "A mapping key as text: quoted keys unquoted; complex keys refused."
+    do
+        if text.starts_with("? ") or text.starts_with("[") or text.starts_with("{") then
+            return Err(Yaml.error(line: line, message: "complex keys are not supported"))
+        end if
+        match Yaml.inline(text: text, line: line)?
+        case Text(s) then
+            Ok(s)
+        case Null then
+            Ok(if text.is_empty() then "" else text end if)
+        case _ then
+            Ok(text)
+        end match
+    end key_text
+
+    fn inline(text: String, line: Line) -> Result<Data, Yaml.Error>
+        intent "A scalar or flow collection written on one line."
+    do
+        let cs = text.codes()
+        var at = 0
+        let value = Yaml.flow(codes: cs, at: at, line: line, depth: 0)?
+        Yaml.space(codes: cs, at: at)
+        if at < cs.len() then
+            return Err(Yaml.Error.Syntax { line: line.number, column: line.indent + at + 1, message: "unexpected text after a value" })
+        end if
+        Ok(value)
+    end inline
+
+    fn space(codes: List<Int>, var at: Int)
+        intent "Skips spaces."
+    do
+        while at < codes.len() and codes.at(at) == 32 do
+            at = at + 1
+        end while
+    end space
+
+    fn flow(codes: List<Int>, var at: Int, line: Line, depth: Int) -> Result<Data, Yaml.Error>
+        intent "A flow node: [sequence], {mapping}, quoted or plain scalar."
+    do
+        Yaml.space(codes: codes, at: at)
+        let fail = Yaml.flow_error(line: line, at: at, message: "an unterminated or malformed double-quoted string")
+        if depth > 100 then
+            return Err(Yaml.flow_error(line: line, at: at, message: "nested too deep"))
+        end if
+        if at >= codes.len() then
+            return Ok(Data.Null)
+        end if
+        let c = codes.at(at)
+        if c == 38 or c == 42 or c == 33 then
+            return Err(Yaml.flow_error(line: line, at: at, message: "anchors, aliases and tags are not supported"))
+        end if
+        if c == 91 then
+            at = at + 1
+            var items: List<Data> = List.empty()
+            while true do
+                Yaml.space(codes: codes, at: at)
+                if at < codes.len() and codes.at(at) == 93 then
+                    at = at + 1
+                    return Ok(Data.List(items))
+                end if
+                items = items.push(Yaml.flow(codes: codes, at: at, line: line, depth: depth + 1)?)
+                Yaml.space(codes: codes, at: at)
+                if at < codes.len() and codes.at(at) == 44 then
+                    at = at + 1
+                else if at >= codes.len() or codes.at(at) != 93 then
+                    return Err(Yaml.flow_error(line: line, at: at, message: "expected , or ] in a flow sequence"))
+                end if
+            end while
+        end if
+        if c == 123 then
+            at = at + 1
+            var entries: List<Data.Entry> = List.empty()
+            while true do
+                Yaml.space(codes: codes, at: at)
+                if at < codes.len() and codes.at(at) == 125 then
+                    at = at + 1
+                    return Ok(Data.Table(entries))
+                end if
+                let key = match Yaml.flow(codes: codes, at: at, line: line, depth: depth + 1)?
+                case Text(s) then
+                    s
+                case Null then
+                    ""
+                case other then
+                    Yaml.scalar_text(other)
+                end match
+                Yaml.space(codes: codes, at: at)
+                var value = Data.Null
+                if at < codes.len() and codes.at(at) == 58 then
+                    at = at + 1
+                    value = Yaml.flow(codes: codes, at: at, line: line, depth: depth + 1)?
+                end if
+                entries = entries.push(Data.Entry { key, value })
+                Yaml.space(codes: codes, at: at)
+                if at < codes.len() and codes.at(at) == 44 then
+                    at = at + 1
+                else if at >= codes.len() or codes.at(at) != 125 then
+                    return Err(Yaml.flow_error(line: line, at: at, message: "expected , or } in a flow mapping"))
+                end if
+            end while
+        end if
+        if c == 34 then
+            return Yaml.double_quoted(codes: codes, at: at, fail: fail)
+        end if
+        if c == 39 then
+            at = at + 1
+            var out: List<Int> = List.empty()
+            while true do
+                if at >= codes.len() then
+                    return Err(Yaml.flow_error(line: line, at: at, message: "an unterminated single-quoted string"))
+                end if
+                if codes.at(at) == 39 then
+                    if at + 1 < codes.len() and codes.at(at + 1) == 39 then
+                        out = out.push(39)
+                        at = at + 2
+                    else
+                        at = at + 1
+                        return Ok(Data.Text(String.from_codes(out).unwrap()))
+                    end if
+                else
+                    out = out.push(codes.at(at))
+                    at = at + 1
+                end if
+            end while
+        end if
+        let start = at
+        var stop = at
+        while at < codes.len() and not ((depth > 0 and (codes.at(at) == 44 or codes.at(at) == 93 or codes.at(at) == 125)) or (depth > 0 and codes.at(at) == 58 and (at + 1 == codes.len() or codes.at(at + 1) == 32 or codes.at(at + 1) == 44))) do
+            at = at + 1
+            if codes.at(at - 1) != 32 then
+                stop = at
+            end if
+        end while
+        var plain: List<Int> = List.empty()
+        for i in start..stop do
+            plain = plain.push(codes.at(i))
+        end for
+        Ok(Yaml.resolve(String.from_codes(plain).unwrap()))
+    end flow
+
+    fn flow_error(line: Line, at: Int, message: String) -> Yaml.Error
+        intent "A syntax error at position at of a line's content."
+    do
+        Yaml.Error.Syntax { line: line.number, column: line.indent + at + 1, message }
+    end flow_error
+
+    fn double_quoted(codes: List<Int>, var at: Int, fail: Yaml.Error) -> Result<Data, Yaml.Error>
+        intent "A double-quoted string, with JSON's escapes and \\0, \\a, \\e, \\x.."
+    do
+        at = at + 1
+        var out: List<Int> = List.empty()
+        while true do
+            if at >= codes.len() then
+                return Err(fail)
+            end if
+            let c = codes.at(at)
+            if c == 34 then
+                at = at + 1
+                return Ok(Data.Text(String.from_codes(out).unwrap()))
+            end if
+            if c == 92 and at + 1 < codes.len() then
+                let e = codes.at(at + 1)
+                at = at + 2
+                let simple = [48, 97, 98, 116, 110, 118, 102, 114, 101, 32, 34, 47, 92]
+                let means = [0, 7, 8, 9, 10, 11, 12, 13, 27, 32, 34, 47, 92]
+                var done = false
+                for k in 0..simple.len() do
+                    if simple.at(k) == e then
+                        out = out.push(means.at(k))
+                        done = true
+                    end if
+                end for
+                if not done then
+                    let size = if e == 120 then
+                        2
+                    else if e == 117 then
+                        4
+                    else if e == 85 then
+                        8
+                    else
+                        0
+                    end if
+                    if size == 0 or at + size > codes.len() then
+                        return Err(fail)
+                    end if
+                    var n = 0
+                    for k in 0..size do
+                        let h = codes.at(at + k)
+                        let d = if h >= 48 and h <= 57 then
+                            h - 48
+                        else if h >= 97 and h <= 102 then
+                            h - 87
+                        else if h >= 65 and h <= 70 then
+                            h - 55
+                        else
+                            -1
+                        end if
+                        if d < 0 then
+                            return Err(fail)
+                        end if
+                        n = n * 16 + d
+                    end for
+                    out = out.push(n)
+                    at = at + size
+                end if
+            else
+                out = out.push(c)
+                at = at + 1
+            end if
+        end while
+        Err(fail)
+    end double_quoted
+
+    fn resolve(text: String) -> Data
+        intent "A plain scalar by the core schema: null, a boolean, an integer, a float, else text."
+    do
+        if text.is_empty() or text == "~" or text == "null" or text == "Null" or text == "NULL" then
+            return Data.Null
+        end if
+        if text == "true" or text == "True" or text == "TRUE" then
+            return Data.Bool(true)
+        end if
+        if text == "false" or text == "False" or text == "FALSE" then
+            return Data.Bool(false)
+        end if
+        let body = if text.starts_with("-") or text.starts_with("+") then
+            text.slice(from: 1, to: text.len())
+        else
+            text
+        end if
+        let negative = text.starts_with("-")
+        if body == ".inf" or body == ".Inf" or body == ".INF" then
+            return Data.Float(if negative then -1.0 / 0.0 else 1.0 / 0.0 end if)
+        end if
+        if text == ".nan" or text == ".NaN" or text == ".NAN" then
+            return Data.Float(0.0 / 0.0)
+        end if
+        if text.starts_with("0x") or text.starts_with("0o") then
+            let base = if text.starts_with("0x") then 16 else 8 end if
+            var n = 0
+            for c in text.slice(from: 2, to: text.len()).codes() do
+                let d = if c >= 48 and c <= 57 then
+                    c - 48
+                else if c >= 97 and c <= 102 then
+                    c - 87
+                else if c >= 65 and c <= 70 then
+                    c - 55
+                else
+                    99
+                end if
+                if d >= base then
+                    return Data.Text(text)
+                end if
+                n = n * base + d
+            end for
+            return if text.len() > 2 then
+                Data.Int(n)
+            else
+                Data.Text(text)
+            end if
+        end if
+        var digits = 0
+        var dots = 0
+        var exponent = false
+        var ok = body.len() > 0
+        let bs = body.codes()
+        for i in 0..bs.len() do
+            let c = bs.at(i)
+            if c >= 48 and c <= 57 then
+                digits = digits + 1
+            else if c == 46 and not exponent then
+                dots = dots + 1
+            else if (c == 101 or c == 69) and digits > 0 and not exponent then
+                exponent = true
+            else if (c == 45 or c == 43) and i > 0 and (bs.at(i - 1) == 101 or bs.at(i - 1) == 69) then
+                ok = ok
+            else
+                ok = false
+            end if
+        end for
+        if ok and digits > 0 and dots == 0 and not exponent then
+            return Data.Int(text.to_int().unwrap())
+        end if
+        if ok and digits > 0 and dots <= 1 then
+            match text.to_float()
+            case Ok(x) then
+                return Data.Float(x)
+            case Err(_) then
+                return Data.Text(text)
+            end match
+        end if
+        Data.Text(text)
+    end resolve
+
+    fn mapping(entries: List<Data.Entry>, indent: Int) -> String
+        intent "A block mapping at indent."
+    do
+        let pad = " ".repeat(indent)
+        var out = ""
+        for e in entries do
+            let key = Yaml.text(e.key)
+            match e.value
+            case Table(sub) then
+                out = out + pad + key + if sub.len() == 0 then
+                    ": {}\n"
+                else
+                    ":\n" + Yaml.mapping(entries: sub, indent: indent + 2)
+                end if
+            case List(items) then
+                out = out + pad + key + if items.len() == 0 then
+                    ": []\n"
+                else
+                    ":\n" + Yaml.sequence(items: items, indent: indent + 2)
+                end if
+            case d then
+                out = out + pad + key + ": " + Yaml.scalar_text(d) + "\n"
+            end match
+        end for
+        out
+    end mapping
+
+    fn sequence(items: List<Data>, indent: Int) -> String
+        intent "A block sequence at indent; a table item starts on the dash's line."
+    do
+        let pad = " ".repeat(indent)
+        var out = ""
+        for item in items do
+            match item
+            case Table(sub) then
+                if sub.len() == 0 then
+                    out = out + pad + "- {}\n"
+                else
+                    let inner = Yaml.mapping(entries: sub, indent: indent + 2)
+                    out = out + pad + "- " + inner.slice(from: indent + 2, to: inner.len())
+                end if
+            case List(sub) then
+                out = out + pad + if sub.len() == 0 then
+                    "- []\n"
+                else
+                    "-\n" + Yaml.sequence(items: sub, indent: indent + 2)
+                end if
+            case d then
+                out = out + pad + "- " + Yaml.scalar_text(d) + "\n"
+            end match
+        end for
+        out
+    end sequence
+
+    fn scalar_text(d: Data) -> String
+        intent "A scalar as YAML writes it."
+    do
+        match d
+        case Null then
+            "null"
+        case Bool(b) then
+            f"{b}"
+        case Int(n) then
+            f"{n}"
+        case Float(x) then
+            if x != x then
+                ".nan"
+            else if x - x != 0.0 then
+                if x > 0.0 then ".inf" else "-.inf" end if
+            else
+                let s = f"{x}"
+                if s.contains(".") or s.contains("e") then
+                    s
+                else
+                    s + ".0"
+                end if
+            end if
+        case Text(s) then
+            Yaml.text(s)
+        case Bytes(b) then
+            Yaml.text(Base64.encode(b))
+        case Time(t) then
+            t.to_rfc3339()
+        case _ then
+            Json.write(data: d, style: Json.Style.Compact)
+        end match
+    end scalar_text
+
+    fn text(s: String) -> String
+        intent "Text as a plain scalar when it would read back as the same text, else double-quoted."
+    do
+        var control = false
+        for c in s.codes() do
+            if c < 32 or c == 127 then
+                control = true
+            end if
+        end for
+        let plain_ok = not control and not s.is_empty() and s == s.trim() and Yaml.resolve(s) == Data.Text(s) and not s.contains(": ") and not s.contains(" #") and not s.ends_with(":") and not s.contains("\n")
+        let first = if s.is_empty() then "" else s.slice(from: 0, to: 1) end if
+        let indicator = "-?:,[]{}#&*!|>'\"%@`".contains(first)
+        if plain_ok and not indicator then
+            s
+        else
+            Json.write(data: Data.Text(s), style: Json.Style.Compact)
+        end if
+    end text
+end impl

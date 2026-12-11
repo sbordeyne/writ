@@ -1,0 +1,59 @@
+use std.data.Data
+use std.json.Json
+use std.yaml.Yaml
+
+pub record Step
+    intent "A step of a job."
+    name: Option<String>
+    run: String
+end Step
+
+pub record Job
+    intent "A job of a workflow."
+    image: String
+    retries: Int where 0..10
+    steps: List<Step>
+end Job
+
+fn json(text: String) -> String
+    intent "The YAML document as compact JSON, or the error."
+do
+    match Yaml.parse(text)
+    case Ok(d) then
+        Json.write(data: d, style: Json.Style.Compact)
+    case Err(e) then
+        f"{e}"
+    end match
+end json
+
+test "documents" do
+    assert json("a: 1\nb: [x, 'y''s', \"z\\n\"]\nc:\n  d: true\n  e: ~\n") == "{\"a\":1,\"b\":[\"x\",\"y's\",\"z\\n\"],\"c\":{\"d\":true,\"e\":null}}"
+    assert json("- a\n- b: 1\n  c: 2\n- - x\n  - y\n") == "[\"a\",{\"b\":1,\"c\":2},[\"x\",\"y\"]]"
+    assert json("k:\n- 1\n- 2\nn: 0x1f\nf: -1.5e2\ns: 1.2.3\n") == "{\"k\":[1,2],\"n\":31,\"f\":-150.0,\"s\":\"1.2.3\"}"
+    assert json("text: |\n  line 1\n  line 2\nfold: >-\n  a\n  b\n\n  c\n") == "{\"text\":\"line 1\\nline 2\\n\",\"fold\":\"a b\\nc\"}"
+    assert json("# only a comment\n") == "null"
+    assert json("long: one\n  two # comment\n") == "{\"long\":\"one two\"}"
+end test
+
+test "refused documents" do
+    assert json("a: &x 1\nb: *x\n") == "Syntax { line: 1, column: 4, message: anchors, aliases and tags are not supported }"
+    assert json("a: 1\na: 2\n") == "Syntax { line: 2, column: 1, message: the key a is given twice }"
+    assert json("a: 1\n---\nb: 2\n") == "Syntax { line: 2, column: 1, message: only one document is supported }"
+    assert json("a:\n\tb: 1\n") == "Syntax { line: 2, column: 1, message: tabs cannot indent YAML }"
+    assert json("a: [1, 2\n") == "Syntax { line: 1, column: 9, message: expected , or ] in a flow sequence }"
+end test
+
+test "typed documents and writing" do
+    let text = "image: rust:1\nretries: 2\nsteps:\n  - name: build\n    run: cargo build\n  - run: |\n      cargo test\n"
+    let job: Result<Job, Yaml.Error> = Yaml.decode(text)
+    assert job == Ok(
+        Job { image: "rust:1", retries: 2, steps: [Step { name: Some("build"), run: "cargo build" }, Step { name: None, run: "cargo test\n" }] }
+    )
+    let written = Yaml.encode(job.unwrap())
+    assert written == "image: rust:1\nretries: 2\nsteps:\n  - name: build\n    run: cargo build\n  - run: \"cargo test\\n\"\n"
+    let again: Result<Job, Yaml.Error> = Yaml.decode(written)
+    assert again == job
+    let bad: Result<Job, Yaml.Error> = Yaml.decode("image: x\nretries: 20\nsteps: []\n")
+    assert f"{bad}" == "Err(Shape(Error { path: retries, expected: Int where 0..10, found: 20 }))"
+    assert Yaml.write(Data.Table([])) == "{}\n" and Yaml.write(Data.Text("yes: no")) == "\"yes: no\"\n"
+end test
