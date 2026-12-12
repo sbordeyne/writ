@@ -434,7 +434,9 @@ of a program:
   past column 120, counting its indentation and what precedes it on the line, puts each parameter, argument,
   item or field on its own line, indented by 4, with no trailing comma, and the closing `)`, `]` or `}` on its
   own line. Empty lists never wrap, and nothing wraps inside an `f"..."` hole, which cannot span lines.
-  Operator chains are not broken.
+* An `and` or `or` chain, or a chain of `+` and `-`, that would end past column 120 is wrapped in parentheses
+  with one operand per line, each after its operator, indented by 4, and `)` on its own line. A nested
+  parenthesised chain wraps the same way when it alone is too long.
 * Function headers: signature on one line, then one clause per line indented by 4 in the order
   `requires`, `ensures`, `decreases`, `intent`, then `do` alone on its own line. Adding a clause therefore never moves
   `do`, which keeps diffs minimal.

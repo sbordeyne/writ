@@ -720,18 +720,26 @@ impl Toml
     do
         let start = at
         var token: List<Int> = List.empty()
-        while at < codes.len() and (Toml.bare(codes.at(at)) or codes.at(at) == 43 or codes.at(at) == 46 or codes.at(at) == 58) do
+        while (
+            at < codes.len()
+            and (Toml.bare(codes.at(at)) or codes.at(at) == 43 or codes.at(at) == 46 or codes.at(at) == 58)
+        ) do
             token = token.push(codes.at(at))
             at = at + 1
         end while
-        if Toml.is_date(token) and at + 1 < codes.len() and codes.at(at) == 32 and codes.at(at + 1) >= 48 and codes.at(
-            at + 1
-        ) <= 57 then
+        if (
+            Toml.is_date(token)
+            and at + 1 < codes.len()
+            and codes.at(at) == 32
+            and codes.at(at + 1) >= 48
+            and codes.at(at + 1) <= 57
+        ) then
             token = token.push(84)
             at = at + 1
-            while at < codes.len() and (Toml.bare(codes.at(at)) or codes.at(at) == 43 or codes.at(at) == 46 or codes.at(
-                at
-            ) == 58) do
+            while (
+                at < codes.len()
+                and (Toml.bare(codes.at(at)) or codes.at(at) == 43 or codes.at(at) == 46 or codes.at(at) == 58)
+            ) do
                 token = token.push(codes.at(at))
                 at = at + 1
             end while
@@ -923,12 +931,25 @@ impl Toml
         intent "True for a TOML date, time or date and time: digits in the right places, separators from -, :, T, ., Z and an offset sign."
     do
         for c in t do
-            if not (Toml.digit(c) or c == 45 or c == 58 or c == 84 or c == 116 or c == 46 or c == 90 or c == 122 or c == 43) then
+            if not (
+                Toml.digit(c)
+                or c == 45
+                or c == 58
+                or c == 84
+                or c == 116
+                or c == 46
+                or c == 90
+                or c == 122
+                or c == 43
+            ) then
                 return false
             end if
         end for
         if Toml.is_date(t) then
-            t.len() == 10 or (t.len() >= 19 and (t.at(10) == 84 or t.at(10) == 116) and t.at(13) == 58 and t.at(16) == 58)
+            (
+                t.len() == 10
+                or (t.len() >= 19 and (t.at(10) == 84 or t.at(10) == 116) and t.at(13) == 58 and t.at(16) == 58)
+            )
         else
             t.len() >= 8 and t.at(2) == 58 and t.at(5) == 58
         end if

@@ -117,9 +117,19 @@ impl Yaml
         var quote = 0
         for i in 0..cs.len() do
             let c = cs.at(i)
-            if quote == 0 and (c == 34 or c == 39) and (i == 0 or cs.at(i - 1) == 32 or cs.at(i - 1) == 58 or cs.at(
-                i - 1
-            ) == 45 or cs.at(i - 1) == 91 or cs.at(i - 1) == 123 or cs.at(i - 1) == 44) then
+            if (
+                quote == 0
+                and (c == 34 or c == 39)
+                and (
+                    i == 0
+                    or cs.at(i - 1) == 32
+                    or cs.at(i - 1) == 58
+                    or cs.at(i - 1) == 45
+                    or cs.at(i - 1) == 91
+                    or cs.at(i - 1) == 123
+                    or cs.at(i - 1) == 44
+                )
+            ) then
                 quote = c
             else if quote == c and (c == 39 or cs.at(i - 1) != 92) then
                 quote = 0
@@ -233,11 +243,11 @@ impl Yaml
                 if next < lines.len() and lines.at(next).indent > indent then
                     at = next
                     value = Yaml.block(lines: lines, at: at, indent: lines.at(next).indent)?
-                else if next < lines.len() and lines.at(next).indent == indent and (lines.at(next).text == "-" or lines.at(
-                    next
-                ).text.starts_with(
-                    "- "
-                )) then
+                else if (
+                    next < lines.len()
+                    and lines.at(next).indent == indent
+                    and (lines.at(next).text == "-" or lines.at(next).text.starts_with("- "))
+                ) then
                     at = next
                     value = Yaml.block_sequence(lines: lines, at: at, indent: indent)?
                 end if
@@ -264,9 +274,13 @@ impl Yaml
             return first
         end if
         var out = first
-        while at < lines.len() and not lines.at(at).text.is_empty() and lines.at(at).indent > indent and Yaml.key_split(
-            lines.at(at).text
-        ).is_none() and not lines.at(at).text.starts_with("- ") do
+        while (
+            at < lines.len()
+            and not lines.at(at).text.is_empty()
+            and lines.at(at).indent > indent
+            and Yaml.key_split(lines.at(at).text).is_none()
+            and not lines.at(at).text.starts_with("- ")
+        ) do
             out = out + " " + lines.at(at).text
             at = at + 1
         end while
@@ -423,7 +437,11 @@ impl Yaml
         intent "A flow node: [sequence], {mapping}, quoted or plain scalar."
     do
         Yaml.space(codes: codes, at: at)
-        let fail = Yaml.flow_error(line: line, at: at, message: "an unterminated or malformed double-quoted string")
+        let malformed = Yaml.flow_error(
+            line: line,
+            at: at,
+            message: "an unterminated or malformed double-quoted string"
+        )
         if depth > 100 then
             return Err(Yaml.flow_error(line: line, at: at, message: "nested too deep"))
         end if
@@ -485,7 +503,7 @@ impl Yaml
             end while
         end if
         if c == 34 then
-            return Yaml.double_quoted(codes: codes, at: at, fail: fail)
+            return Yaml.double_quoted(codes: codes, at: at, malformed: malformed)
         end if
         if c == 39 then
             at = at + 1
@@ -510,9 +528,17 @@ impl Yaml
         end if
         let start = at
         var stop = at
-        while at < codes.len() and not ((depth > 0 and (codes.at(at) == 44 or codes.at(at) == 93 or codes.at(at) == 125)) or (depth > 0 and codes.at(
-            at
-        ) == 58 and (at + 1 == codes.len() or codes.at(at + 1) == 32 or codes.at(at + 1) == 44))) do
+        while (
+            at < codes.len()
+            and not (
+                (depth > 0 and (codes.at(at) == 44 or codes.at(at) == 93 or codes.at(at) == 125))
+                or (
+                    depth > 0
+                    and codes.at(at) == 58
+                    and (at + 1 == codes.len() or codes.at(at + 1) == 32 or codes.at(at + 1) == 44)
+                )
+            )
+        ) do
             at = at + 1
             if codes.at(at - 1) != 32 then
                 stop = at
@@ -531,14 +557,14 @@ impl Yaml
         Yaml.Error.Syntax { line: line.number, column: line.indent + at + 1, message }
     end flow_error
 
-    fn double_quoted(codes: List<Int>, var at: Int, fail: Yaml.Error) -> Result<Data, Yaml.Error>
+    fn double_quoted(codes: List<Int>, var at: Int, malformed: Yaml.Error) -> Result<Data, Yaml.Error>
         intent "A double-quoted string, with JSON's escapes and \\0, \\a, \\e, \\x.."
     do
         at = at + 1
         var out: List<Int> = List.empty()
         while true do
             if at >= codes.len() then
-                return Err(fail)
+                return Err(malformed)
             end if
             let c = codes.at(at)
             if c == 34 then
@@ -568,7 +594,7 @@ impl Yaml
                         0
                     end if
                     if size == 0 or at + size > codes.len() then
-                        return Err(fail)
+                        return Err(malformed)
                     end if
                     var n = 0
                     for k in 0..size do
@@ -583,7 +609,7 @@ impl Yaml
                             -1
                         end if
                         if d < 0 then
-                            return Err(fail)
+                            return Err(malformed)
                         end if
                         n = n * 16 + d
                     end for
@@ -595,7 +621,7 @@ impl Yaml
                 at = at + 1
             end if
         end while
-        Err(fail)
+        Err(malformed)
     end double_quoted
 
     fn resolve(text: String) -> Data
@@ -776,9 +802,16 @@ impl Yaml
                 control = true
             end if
         end for
-        let plain_ok = not control and not s.is_empty() and s == s.trim() and Yaml.resolve(s) == Data.Text(s) and not s.contains(
-            ": "
-        ) and not s.contains(" #") and not s.ends_with(":") and not s.contains("\n")
+        let plain_ok = (
+            not control
+            and not s.is_empty()
+            and s == s.trim()
+            and Yaml.resolve(s) == Data.Text(s)
+            and not s.contains(": ")
+            and not s.contains(" #")
+            and not s.ends_with(":")
+            and not s.contains("\n")
+        )
         let first = if s.is_empty() then "" else s.slice(from: 0, to: 1) end if
         let indicator = "-?:,[]{}#&*!|>'\"%@`".contains(first)
         if plain_ok and not indicator then

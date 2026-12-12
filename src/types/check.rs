@@ -149,6 +149,8 @@ struct Fcx<'e, 'a, 'o> {
     lambda_frames: Vec<usize>,
     /// Spans of calls whose callee only computes its result (W0202).
     pure_calls: std::collections::HashSet<Span>,
+    /// Result types of `fail` calls: `Unit` where nothing else fixes them.
+    fail_results: Vec<Ty>,
     holes: Vec<PendingHole>,
     /// Unannotated `let` bindings, checked for unsolved types at the end: (name, span, type).
     inferred_lets: Vec<(String, Span, Ty)>,
@@ -177,6 +179,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             frames: vec![Vec::new()],
             lambda_frames: Vec::new(),
             pure_calls: std::collections::HashSet::new(),
+            fail_results: Vec::new(),
             holes: Vec::new(),
             obligations: Vec::new(),
             inferred_lets: Vec::new(),
@@ -335,6 +338,11 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
     }
 
     fn finish(mut self) {
+        for t in std::mem::take(&mut self.fail_results) {
+            if matches!(self.infer.zonk(&t), Ty::Var(_)) {
+                self.infer.unify(&t, &Ty::prim(ty::UNIT));
+            }
+        }
         for (span, t) in std::mem::take(&mut self.types) {
             let t = self.infer.zonk(&t);
             self.out.types.entry(span).or_insert(t);
@@ -1188,14 +1196,18 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
                 };
             }
             if let Some(Item::Fn { module, sig }) = self.env.items.get(&def) {
-                if self.pure_sig(*module, sig) {
+                if def.0 != "std.prelude::fail" && self.pure_sig(*module, sig) {
                     self.pure_calls.insert(e.span);
                 }
                 let map = self.fresh_map(&self.env.generic_ids(*module, &sig.generics), e.span);
                 let params = self.sig_params(*module, sig, &map);
                 self.args(&params, args, e.span, &sig.name.name);
                 self.var_args(sig, &params, args);
-                return self.sig_ret(*module, sig, &map);
+                let ret = self.sig_ret(*module, sig, &map);
+                if def.0 == "std.prelude::fail" {
+                    self.fail_results.push(ret.clone());
+                }
+                return ret;
             }
         }
         if let ExprKind::Field { base, name } = &callee.kind

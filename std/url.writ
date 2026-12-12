@@ -218,7 +218,14 @@ impl Url
     fn special(scheme: String) -> Bool
         intent "True for the schemes WHATWG treats specially, which always have a host."
     do
-        scheme == "http" or scheme == "https" or scheme == "ws" or scheme == "wss" or scheme == "ftp" or scheme == "file"
+        (
+            scheme == "http"
+            or scheme == "https"
+            or scheme == "ws"
+            or scheme == "wss"
+            or scheme == "ftp"
+            or scheme == "file"
+        )
     end special
 
     fn default_port(scheme: String) -> Int
@@ -294,7 +301,18 @@ impl Url
         var out: List<Int> = List.empty()
         for i in 0..b.len() do
             let c = b.at(i)
-            if c <= 32 or c >= 127 or c == 34 or c == 35 or c == 60 or c == 62 or c == 63 or c == 96 or c == 123 or c == 125 then
+            if (
+                c <= 32
+                or c >= 127
+                or c == 34
+                or c == 35
+                or c == 60
+                or c == 62
+                or c == 63
+                or c == 96
+                or c == 123
+                or c == 125
+            ) then
                 out = out.push(37)
                 out = out.push(digits.at(c / 16))
                 out = out.push(digits.at(c % 16))

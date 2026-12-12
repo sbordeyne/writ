@@ -460,3 +460,24 @@ fn long_lines_wrap_where_they_end() {
     );
     assert!(out.contains("total.unwrap()\n"), "{out}");
 }
+
+#[test]
+fn long_operator_chains_wrap_in_parentheses() {
+    let long = "a_rather_long_condition_name";
+    let src = format!(
+        "fn f() -> Bool\ndo\n    let total = {long} + {long} - {long} + {long} + {long}\n    {long} and ({long} or {long} or {long}) and {long} and {long}\nend f\n"
+    );
+    let out = assert_round_trip(&src);
+    assert!(
+        out.contains(&format!(
+            "let total = (\n        {long}\n        + {long}\n        - {long}\n"
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "    (\n        {long}\n        and ({long} or {long} or {long})\n        and {long}\n"
+        )),
+        "{out}"
+    );
+}

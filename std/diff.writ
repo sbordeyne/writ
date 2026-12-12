@@ -156,7 +156,11 @@ impl Diff
                     body = body + "-" + t + "\n"
                 end match
             end for
-            out = out + f"@@ -{Diff.range(start: a_line, count: a_count)} +{Diff.range(start: b_line, count: b_count)} @@\n" + body
+            out = (
+                out
+                + f"@@ -{Diff.range(start: a_line, count: a_count)} +{Diff.range(start: b_line, count: b_count)} @@\n"
+                + body
+            )
             h = last + 1
         end while
         out

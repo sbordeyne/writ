@@ -120,7 +120,12 @@ impl Semver
                 if not Semver.holds(version: self, comparator: c) then
                     all = false
                 end if
-                if c.version.pre.len() > 0 and c.version.major == self.major and c.version.minor == self.minor and c.version.patch == self.patch then
+                if (
+                    c.version.pre.len() > 0
+                    and c.version.major == self.major
+                    and c.version.minor == self.minor
+                    and c.version.patch == self.patch
+                ) then
                     pre_allowed = true
                 end if
             end for

@@ -513,6 +513,14 @@ impl Printer {
 
     /// Prints `e`, parenthesised if its precedence is below `min`.
     fn expr(&mut self, e: &Expr, min: u8) {
+        if let ExprKind::Binary { op, .. } = &e.kind
+            && chain_class(*op).is_some()
+            && !self.flat
+            && self.too_wide(first_line_width(|p| p.expr(e, min)))
+        {
+            self.chain(e, *op);
+            return;
+        }
         let parens = precedence(e) < min;
         if parens {
             self.w("(");
@@ -697,6 +705,45 @@ impl Printer {
         }
     }
 
+    /// A long `and`, `or` or `+`/`-` chain, in parentheses with one operand
+    /// per line, each after its operator (D176).
+    fn chain(&mut self, e: &Expr, op: BinOp) {
+        let class = chain_class(op);
+        let mut rest: Vec<(BinOp, &Expr)> = Vec::new();
+        let mut first = e;
+        while let ExprKind::Binary { op: o, lhs, rhs } = &first.kind
+            && chain_class(*o) == class
+            && (class != Some(0) || *o == op)
+        {
+            rest.push((*o, rhs));
+            first = lhs;
+        }
+        rest.reverse();
+        let logic = matches!(op, BinOp::And | BinOp::Or);
+        let p = op.precedence();
+        self.w("(");
+        self.nl();
+        self.indent += 1;
+        if logic {
+            self.logic_operand(first, op, false);
+        } else {
+            self.expr(first, p);
+        }
+        for (o, operand) in rest {
+            self.nl();
+            self.w(o.as_str());
+            self.w(" ");
+            if logic {
+                self.logic_operand(operand, op, false);
+            } else {
+                self.expr(operand, p + 1);
+            }
+        }
+        self.nl();
+        self.indent -= 1;
+        self.w(")");
+    }
+
     /// `and`/`or` chains are left-associative and never mixed: a nested chain
     /// is printed bare only as the left operand of the same operator.
     fn logic_operand(&mut self, e: &Expr, parent: BinOp, is_left: bool) {
@@ -705,6 +752,14 @@ impl Printer {
         {
             if is_left && *op == parent {
                 self.expr_inner(e);
+            } else if !self.flat
+                && self.too_wide(first_line_width(|p| {
+                    p.w("(");
+                    p.expr_inner(e);
+                    p.w(")");
+                }))
+            {
+                self.chain(e, *op);
             } else {
                 self.w("(");
                 self.expr_inner(e);
@@ -1018,6 +1073,16 @@ fn fits_inline(render: impl FnOnce(&mut Printer)) -> bool {
     let mut probe = Printer::default();
     render(&mut probe);
     !probe.out.contains('\n') && probe.out.chars().count() <= INLINE_WIDTH
+}
+
+/// Operators whose long chains wrap: 0 for `and`/`or` (one operator per
+/// chain), 1 for `+` and `-`, which chain together.
+fn chain_class(op: BinOp) -> Option<u8> {
+    match op {
+        BinOp::And | BinOp::Or => Some(0),
+        BinOp::Add | BinOp::Sub => Some(1),
+        _ => None,
+    }
 }
 
 /// Binding strength of an expression; see GRAMMAR.md section 4.

@@ -130,14 +130,19 @@ test "middleware"(log: Log) do
     let big = served(
         raw(method: "GET", target: "/big", headers: "Accept-Encoding: gzip, br\r\nOrigin: https://ok.example\r\n")
     )
-    assert big.headers.get("Content-Encoding") == Some("gzip") and big.headers.get("Access-Control-Allow-Origin") == Some(
-        "https://ok.example"
+    assert (
+        big.headers.get("Content-Encoding") == Some("gzip")
+        and big.headers.get("Access-Control-Allow-Origin") == Some("https://ok.example")
     )
     assert Gzip.decompress(bytes: big.body, max_size: 2_000) == Ok("abc ".repeat(300).to_bytes())
     let small = served(
         raw(method: "GET", target: "/small", headers: "Accept-Encoding: gzip\r\nOrigin: https://evil.example\r\n")
     )
-    assert small.headers.get("Content-Encoding") == None and small.headers.get("Access-Control-Allow-Origin") == None and small.text_body() == "hi"
+    assert (
+        small.headers.get("Content-Encoding") == None
+        and small.headers.get("Access-Control-Allow-Origin") == None
+        and small.text_body() == "hi"
+    )
     let preflight = served(
         raw(
             method: "OPTIONS",
@@ -146,7 +151,10 @@ test "middleware"(log: Log) do
         )
     )
     assert preflight.status == 204 and preflight.headers.get("Access-Control-Allow-Headers") == Some("X-Token")
-    assert log.entries().len() == 3 and log.entries().at(0) == "{\"level\":\"INFO\",\"msg\":\"request\",\"method\":\"GET\",\"path\":\"/big\",\"status\":200}"
+    assert (
+        log.entries().len() == 3
+        and log.entries().at(0) == "{\"level\":\"INFO\",\"msg\":\"request\",\"method\":\"GET\",\"path\":\"/big\",\"status\":200}"
+    )
 end test
 
 test "cookies" do
@@ -169,8 +177,10 @@ test "static files"(fs: Fs) do
         handler: Http.files(fs.read_only().within("public"))
     ).handler()
     let page = served(raw(method: "GET", target: "/static/", headers: ""))
-    assert page.status == 200 and page.text_body() == "<h1>hi</h1>" and page.headers.get("Content-Type") == Some(
-        "text/html; charset=utf-8"
+    assert (
+        page.status == 200
+        and page.text_body() == "<h1>hi</h1>"
+        and page.headers.get("Content-Type") == Some("text/html; charset=utf-8")
     )
     assert served(raw(method: "GET", target: "/static/app.js", headers: "")).headers.get("Content-Type") == Some(
         "text/javascript; charset=utf-8"

@@ -63,7 +63,11 @@ impl Glob
                 let start = j
                 while j < cs.len() and (cs.at(j) != 93 or j == start) do
                     let k = cs.at(j)
-                    class = class + if k == 92 or k == 91 or k == 94 then "\\" else "" end if + String.from_codes([k]).unwrap()
+                    class = (
+                        class
+                        + if k == 92 or k == 91 or k == 94 then "\\" else "" end if
+                        + String.from_codes([k]).unwrap()
+                    )
                     j = j + 1
                 end while
                 if j >= cs.len() then

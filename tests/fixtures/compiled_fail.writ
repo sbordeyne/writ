@@ -1,0 +1,50 @@
+pub record Pair
+    intent "Two."
+    a: String
+    b: List<Int>
+end Pair
+
+fn pick(n: Int) -> Pair
+    intent "A pair, or a failure."
+do
+    if n > 0 then
+        Pair { a: "x", b: [n] }
+    else
+        fail(f"bad n: {n}")
+    end if
+end pick
+
+fn expect_equal(actual: Int, expected: Int)
+    intent "Fails unless equal."
+do
+    if actual != expected then
+        fail(f"expected {expected}, got {actual}")
+    end if
+end expect_equal
+
+test "fail in a value position" do
+    assert pick(1).b == [1]
+    let p = pick(0)
+    assert p.a == "never"
+end test
+
+test "fail as a statement" do
+    expect_equal(actual: 2, expected: 2)
+    expect_equal(actual: 1 + 1, expected: 3)
+end test
+
+test "fail as any type" do
+    let n: Int = if true then 4 else fail("no") end if
+    let s: String = match Some("x")
+    case Some(v) then
+        v
+    case None then
+        fail("none")
+    end match
+    assert n == 4 and s == "x"
+end test
+
+test "fail is not reached when all is well" do
+    expect_equal(actual: 2, expected: 2)
+    assert pick(3).b == [3]
+end test

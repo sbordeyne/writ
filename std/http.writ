@@ -970,7 +970,11 @@ impl Http
                 case None then
                     false
                 end match
-                if allowed and req.method == Http.Method.Options and req.headers.get("Access-Control-Request-Method").is_some() then
+                if (
+                    allowed
+                    and req.method == Http.Method.Options
+                    and req.headers.get("Access-Control-Request-Method").is_some()
+                ) then
                     let asked = match req.headers.get("Access-Control-Request-Headers")
                     case Some(h) then
                         h
@@ -1023,10 +1027,18 @@ impl Http
                 case None then
                     ""
                 end match
-                let textual = kind.starts_with("text/") or kind.contains("json") or kind.contains("xml") or kind.contains(
-                    "javascript"
+                let textual = (
+                    kind.starts_with("text/")
+                    or kind.contains("json")
+                    or kind.contains("xml")
+                    or kind.contains("javascript")
                 )
-                if accepts and textual and response.body.len() >= 512 and response.headers.get("Content-Encoding").is_none() then
+                if (
+                    accepts
+                    and textual
+                    and response.body.len() >= 512
+                    and response.headers.get("Content-Encoding").is_none()
+                ) then
                     let packed = Gzip.compress(bytes: response.body, level: 6)
                     response with {
                         body: packed,

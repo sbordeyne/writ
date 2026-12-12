@@ -10,7 +10,10 @@ test "bits" do
     assert Bits.bit_not(a: 0) == 18_446_744_073_709_551_615
     assert Bits.shift_left(a: 18_446_744_073_709_551_615, by: 4) == 18_446_744_073_709_551_600
     assert Bits.shift_right(a: 256, by: 4) == 16
-    assert Bits.rotate_left(a: 9_223_372_036_854_775_808, by: 1) == 1 and Bits.rotate_right(a: 1, by: 1) == 9_223_372_036_854_775_808
+    assert (
+        Bits.rotate_left(a: 9_223_372_036_854_775_808, by: 1) == 1
+        and Bits.rotate_right(a: 1, by: 1) == 9_223_372_036_854_775_808
+    )
     assert Bits.count_ones(a: 255) == 8 and Bits.count_ones(a: 0) == 0
 end test
 

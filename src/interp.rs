@@ -2550,6 +2550,13 @@ impl<'e, 'a> Interp<'e, 'a> {
                 ),
                 _ => return missing(),
             },
+            (_, "fail", None) => {
+                let message = match arg(0) {
+                    Some(Str(s)) => s.to_string(),
+                    _ => String::new(),
+                };
+                return fail(message, caller, span);
+            }
             (_, "nonempty", None) => match arg(0) {
                 Some(List(xs)) => Bool(!xs.is_empty()),
                 _ => return missing(),

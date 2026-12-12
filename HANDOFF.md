@@ -341,6 +341,10 @@ keep going. Simon will confirm or overturn them in batches.
 | Q18–Q22 | Code generation | Exact `Int` with an `i64` fast path (D099); non-atomic counts; a failed contract stops the program; monomorphisation; Cranelift first, LLVM later (D095). See `docs/design/codegen.md`. |
 | Q23–Q40 | Standard library | Accepted (D100–D103): see `docs/design/standard-library.md`. Notably everything in Writ, crypto included (D101), and attributes for format options (D102). |
 | Q41–Q54 | Algorithms and the package survey | Accepted (D105, D106): see `docs/design/standard-library-algorithms.md` and `standard-library.md`. Notably full autodiff tensors (CPU first) and Word/PowerPoint formats. |
+| Q55 | Should lambdas share captured `var`s? | No: lambdas copy; changing a captured variable is E0206 (D168, D177). |
+| Q56 | Labelled function types? | Not now: calls of function values need no labels (D169, D177). |
+| Q57 | A way to fail with a message? | Yes: `fail(message)` in the prelude (D175). |
+| Q58 | Break long operator chains? | Yes: in parentheses, one operand per line (D176). |
 | – | Termination, helper opacity, `binary_search` invariant | Optional `decreases`; contracts only; keep it (D104). |
 
 ## 7. Working agreement

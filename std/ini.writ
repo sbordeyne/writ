@@ -73,9 +73,13 @@ impl Ini
                 return Err(Ini.Error.Syntax { line: line_no, message: "a key cannot be empty" })
             end if
             var value = line.slice(from: at + 1, to: line.len()).trim()
-            if value.len() >= 2 and ((value.starts_with("\"") and value.ends_with("\"")) or (value.starts_with("'") and value.ends_with(
-                "'"
-            ))) then
+            if (
+                value.len() >= 2
+                and (
+                    (value.starts_with("\"") and value.ends_with("\""))
+                    or (value.starts_with("'") and value.ends_with("'"))
+                )
+            ) then
                 value = value.slice(from: 1, to: value.len() - 1)
             end if
             let existing = if current.is_empty() then root else inside end if

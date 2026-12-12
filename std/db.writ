@@ -120,7 +120,14 @@ impl<K: ToData + FromData, V: ToData + FromData> Db.Table<K, V>
         let cs = name.codes()
         var ok = cs.len() > 0 and cs.at(0) != 46
         for c in cs do
-            if not ((c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c == 45 or c == 46) then
+            if not (
+                (c >= 48 and c <= 57)
+                or (c >= 65 and c <= 90)
+                or (c >= 97 and c <= 122)
+                or c == 95
+                or c == 45
+                or c == 46
+            ) then
                 ok = false
             end if
         end for

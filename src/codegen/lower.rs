@@ -59,6 +59,7 @@ const BYTES: &str = "std.prelude::Bytes";
 const BITS: &str = "std.bits::Bits";
 const SORTED: &str = "std.prelude::sorted";
 const NONEMPTY: &str = "std.prelude::nonempty";
+const FAIL: &str = "std.prelude::fail";
 
 type Subst = HashMap<String, CheckedTy>;
 /// An evaluated argument: its label, value and type.
@@ -4295,6 +4296,18 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 Ty::Float => Operand::Float(0.0),
                 _ => Operand::Int(0),
             });
+        }
+        if def.0 == FAIL {
+            let Some((_, message, _)) = values.into_iter().next() else {
+                return Err(self.unsupported(m, span, "`fail` without a message"));
+            };
+            let site = self.site(m, span);
+            cx.emit(Stmt::Fail {
+                message: vec![Part::Value(message, Ty::Str)],
+                site,
+            });
+            // Never read: the failure above stops the program.
+            return Ok(Operand::Local(cx.local(ret)));
         }
         if [SORTED, NONEMPTY].contains(&def.0.as_str()) {
             let bound = self.checks(cx, cm, sig, None, values, span, subst)?;

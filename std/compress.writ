@@ -661,7 +661,12 @@ impl Gzip
         if stop + 8 > bytes.len() then
             return Err(Deflate.Error { at: stop, message: "the gzip trailer is missing" })
         end if
-        let crc = bytes.at(stop) + bytes.at(stop + 1) * 256 + bytes.at(stop + 2) * 65_536 + bytes.at(stop + 3) * 16_777_216
+        let crc = (
+            bytes.at(stop)
+            + bytes.at(stop + 1) * 256
+            + bytes.at(stop + 2) * 65_536
+            + bytes.at(stop + 3) * 16_777_216
+        )
         if crc != Checksum.crc32(out) then
             return Err(Deflate.Error { at: stop, message: "the CRC-32 does not match" })
         end if

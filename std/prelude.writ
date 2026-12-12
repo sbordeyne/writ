@@ -44,6 +44,9 @@ pub extern fn sorted(items: List<Int>) -> Bool
 pub extern fn nonempty<T>(items: List<T>) -> Bool
     intent "Refinement predicate: the list has at least one element."
 
+pub extern fn fail<T>(message: String) -> T
+    intent "Stops the program (or fails the test) with message, blaming this call. It never returns, so it fits wherever a value of any type is expected."
+
 pub extern type Range<T>
     intent "Half-open range of values, written lo..hi."
 
@@ -447,13 +450,30 @@ impl String
     fn space(c: Int) -> Bool
         intent "True for Unicode White_Space."
     do
-        (c >= 9 and c <= 13) or c == 32 or c == 133 or c == 160 or c == 5_760 or (c >= 8_192 and c <= 8_202) or c == 8_232 or c == 8_233 or c == 8_239 or c == 8_287 or c == 12_288
+        (
+            (c >= 9 and c <= 13)
+            or c == 32
+            or c == 133
+            or c == 160
+            or c == 5_760
+            or (c >= 8_192 and c <= 8_202)
+            or c == 8_232
+            or c == 8_233
+            or c == 8_239
+            or c == 8_287
+            or c == 12_288
+        )
     end space
 
     fn upper(c: Int) -> Int
         intent "The simple upper-case mapping of c for Latin, Greek and Cyrillic, else c."
     do
-        if (c >= 97 and c <= 122) or (c >= 224 and c <= 254 and c != 247) or (c >= 945 and c <= 969 and c != 962) or (c >= 1_072 and c <= 1_103) then
+        if (
+            (c >= 97 and c <= 122)
+            or (c >= 224 and c <= 254 and c != 247)
+            or (c >= 945 and c <= 969 and c != 962)
+            or (c >= 1_072 and c <= 1_103)
+        ) then
             c - 32
         else if c == 962 then
             931
@@ -475,7 +495,12 @@ impl String
     fn lower(c: Int) -> Int
         intent "The simple lower-case mapping of c for Latin, Greek and Cyrillic, else c."
     do
-        if (c >= 65 and c <= 90) or (c >= 192 and c <= 222 and c != 215) or (c >= 913 and c <= 937 and c != 930) or (c >= 1_040 and c <= 1_071) then
+        if (
+            (c >= 65 and c <= 90)
+            or (c >= 192 and c <= 222 and c != 215)
+            or (c >= 913 and c <= 937 and c != 930)
+            or (c >= 1_040 and c <= 1_071)
+        ) then
             c + 32
         else if c == 902 then
             940
