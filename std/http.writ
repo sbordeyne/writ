@@ -861,12 +861,14 @@ impl Http
     fn match_path(segments: List<String>, path: List<String>) -> Option<Map<String, String>>
         intent "The parameters when the path fits the pattern's segments."
     do
-        var params: Map<String, String> = Map.empty()
+        note "Parameters are gathered in lists and become a map only on a match: most routes do not match."
+        var keys: List<String> = List.empty()
+        var values: List<String> = List.empty()
         for k in 0..segments.len() do
             let s = segments.at(k)
             if s == "{$}" then
                 return if k == path.len() - 1 and path.at(k).is_empty() then
-                    Some(params)
+                    Some(Http.params(keys: keys, values: values))
                 else
                     None
                 end if
@@ -876,7 +878,9 @@ impl Http
                 for j in k..path.len() do
                     rest = rest.push(path.at(j))
                 end for
-                return Some(params.insert(key: s.slice(from: 1, to: s.len() - 4), value: rest.join("/")))
+                keys = keys.push(s.slice(from: 1, to: s.len() - 4))
+                values = values.push(rest.join("/"))
+                return Some(Http.params(keys: keys, values: values))
             end if
             if k >= path.len() then
                 return None
@@ -885,17 +889,29 @@ impl Http
                 if path.at(k).is_empty() then
                     return None
                 end if
-                params = params.insert(key: s.slice(from: 1, to: s.len() - 1), value: path.at(k))
+                keys = keys.push(s.slice(from: 1, to: s.len() - 1))
+                values = values.push(path.at(k))
             else if s != path.at(k) then
                 return None
             end if
         end for
         if segments.len() == path.len() then
-            Some(params)
+            Some(Http.params(keys: keys, values: values))
         else
             None
         end if
     end match_path
+
+    fn params(keys: List<String>, values: List<String>) -> Map<String, String>
+        requires keys.len() == values.len()
+        intent "The map of a route's parameters, later keys winning as insert does."
+    do
+        var out: Map<String, String> = Map.empty()
+        for i in 0..keys.len() do
+            out = out.insert(key: keys.at(i), value: values.at(i))
+        end for
+        out
+    end params
 
     fn score(segments: List<String>, method: Bool) -> List<Int>
         intent "How specific a pattern is, compared segment by segment: a literal beats {name}, which beats {name...}; a method breaks ties."

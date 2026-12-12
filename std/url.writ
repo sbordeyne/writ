@@ -34,17 +34,24 @@ impl Url
     pub fn parse(text: String) -> Result<Url, Url.Error>
         intent "The URL in text (WHATWG URL rules for the common cases): the scheme and host lower-cased, http, https, ws and wss default ports dropped, . and .. segments of the path resolved, characters a path cannot hold percent-encoded, backslashes read as slashes in special schemes, and spaces and control characters at either end ignored. International domain names are not supported yet."
     do
-        let cs = text.trim().codes()
+        let trimmed = text.trim()
+        let scheme_end = match trimmed.find(":")
+        case Some(k) then
+            k
+        case None then
+            trimmed.len()
+        end match
+        let cs = trimmed.slice(from: 0, to: scheme_end).codes()
         var i = 0
         while i < cs.len() and Url.scheme_char(code: cs.at(i), first: i == 0) do
             i = i + 1
         end while
-        if i == 0 or i >= cs.len() or cs.at(i) != 58 then
+        if i == 0 or i != scheme_end or scheme_end >= trimmed.len() then
             return Err(Url.Error { at: 0, message: "a URL starts with a scheme and a colon, like https:" })
         end if
-        let scheme = Url.span(codes: cs, from: 0, to: i).to_lower()
+        let scheme = trimmed.slice(from: 0, to: i).to_lower()
         let special = Url.special(scheme)
-        var rest = Url.span(codes: cs, from: i + 1, to: cs.len())
+        var rest = trimmed.slice(from: i + 1, to: trimmed.len())
         if special then
             rest = rest.replace(old: "\\", new: "/")
         end if
@@ -265,6 +272,10 @@ impl Url
         if path.is_empty() then
             return path
         end if
+        note "Without a dot segment there is nothing to resolve."
+        if not path.starts_with(".") and not path.contains("/.") and not path.contains("%2") then
+            return path
+        end if
         let parts = path.split("/")
         var kept: List<String> = List.empty()
         for i in 0..parts.len() do
@@ -293,11 +304,37 @@ impl Url
         end if
     end resolve_dots
 
+    fn needs_encoding(b: Bytes) -> Bool
+        intent "True if a byte of a path must be percent-encoded, as encode_path decides."
+    do
+        for i in 0..b.len() do
+            let c = b.at(i)
+            if (
+                c <= 32
+                or c >= 127
+                or c == 34
+                or c == 35
+                or c == 60
+                or c == 62
+                or c == 63
+                or c == 96
+                or c == 123
+                or c == 125
+            ) then
+                return true
+            end if
+        end for
+        false
+    end needs_encoding
+
     fn encode_path(path: String) -> String
         intent "The path with the characters a path cannot hold (controls, space, \" # < > ? ` { } and non-ASCII) percent-encoded; existing %XX are kept."
     do
-        let digits = "0123456789ABCDEF".codes()
         let b = path.to_bytes()
+        if not Url.needs_encoding(b) then
+            return path
+        end if
+        let digits = "0123456789ABCDEF".codes()
         var out: List<Int> = List.empty()
         for i in 0..b.len() do
             let c = b.at(i)
