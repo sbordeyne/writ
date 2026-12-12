@@ -4404,16 +4404,20 @@ impl Listening {
                 let got = if real {
                     self.accept_real(int(arg(0)))
                 } else {
-                    Ok(self.injected.pop_front().map(|b| (0, b)))
+                    Ok(self
+                        .injected
+                        .pop_front()
+                        .map(|b| (0, b, "127.0.0.1:0".to_string())))
                 };
                 match got {
-                    Ok(Some((id, b))) => {
+                    Ok(Some((id, b, peer))) => {
                         let incoming = Value::Data {
                             ctor: Rc::from("std.net::Net::Incoming"),
                             owner: Rc::from("std.net::Net::Incoming"),
                             fields: Rc::new(vec![
                                 ("id".to_string(), Value::Int(id)),
                                 ("bytes".to_string(), Value::Bytes(Rc::from(b.as_slice()))),
+                                ("peer".to_string(), Value::Str(Rc::from(peer.as_str()))),
                             ]),
                         };
                         wrap(
@@ -4452,7 +4456,7 @@ impl Listening {
     }
 
     /// The next request on `port`: its connection number and bytes.
-    fn accept_real(&mut self, port: i128) -> Result<Option<(i128, Vec<u8>)>, String> {
+    fn accept_real(&mut self, port: i128) -> Result<Option<(i128, Vec<u8>, String)>, String> {
         use std::io::Read;
         let listener = match self.sockets.entry(port) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
@@ -4462,7 +4466,7 @@ impl Listening {
             ),
         };
         loop {
-            let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
+            let (mut stream, addr) = listener.accept().map_err(|e| e.to_string())?;
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
             let mut data = Vec::new();
             let mut chunk = [0u8; 8192];
@@ -4487,7 +4491,7 @@ impl Listening {
             if complete {
                 self.next += 1;
                 self.connections.insert(self.next, stream);
-                return Ok(Some((self.next, data)));
+                return Ok(Some((self.next, data, addr.to_string())));
             }
         }
     }

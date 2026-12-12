@@ -11,6 +11,7 @@ use std.json.Json
 use std.log.Log
 use std.net.Net
 use std.path.Path
+use std.resilience.RateLimit
 use std.url.Url
 
 pub extern type Http
@@ -40,13 +41,29 @@ pub record Http.Headers
 end Headers
 
 pub record Http.Request
-    intent "An HTTP request as a handler receives it: method, URL, headers, body, and the parameters the route's pattern captured."
+    intent "An HTTP request as a handler receives it: method, URL, headers, body, the parameters the route's pattern captured, and the client's address (host:port, empty when not known)."
     method: Http.Method
     url: Url
     headers: Http.Headers
     body: Bytes
     params: Map<String, String>
+    peer: String
 end Request
+
+pub record Http.Step<S>
+    intent "What a stateful handler (Http.serve_state) returns: the response, and the state the next request sees."
+    state: S
+    response: Http.Response
+end Step
+
+pub record Http.Limiter
+    intent "Per-client rate limits for Http.serve_state: each client gets its own token bucket of capacity requests, refilled at per_second a second. Clients are told apart by address, or by the first X-Forwarded-For entry when trust_forwarded (only behind a proxy that sets it, since clients can forge it). At most max_clients buckets are kept: idle (full) ones are dropped first."
+    capacity: Int where >= 1
+    per_second: Int where >= 1
+    max_clients: Int where >= 1
+    trust_forwarded: Bool
+    buckets: Map<String, RateLimit.TokenBucket>
+end Limiter
 
 pub record Http.Response
     intent "An HTTP response: status, headers and body."
@@ -357,6 +374,98 @@ impl Http.Response
     end text_body
 end impl
 
+impl Http.Limiter
+    pub fn new(capacity: Int where >= 1, per_second: Int where >= 1) -> Http.Limiter
+        intent "Bursts of capacity requests per client, then per_second a second, for up to 10 000 clients, by address."
+    do
+        Http.Limiter { capacity, per_second, max_clients: 10_000, trust_forwarded: false, buckets: Map.empty() }
+    end new
+
+    pub fn behind_proxy(self) -> Http.Limiter
+        intent "The same limits, telling clients apart by the first X-Forwarded-For entry, which a proxy in front sets."
+    do
+        self with { trust_forwarded: true }
+    end behind_proxy
+
+    pub fn client(self, req: Http.Request) -> String
+        intent "The key a request is counted under: the first X-Forwarded-For entry when trusted and present, else the peer's host."
+    do
+        let forwarded = if self.trust_forwarded then
+            req.headers.get("X-Forwarded-For")
+        else
+            None
+        end if
+        match forwarded
+        case Some(list) then
+            list.split(",").at(0).trim()
+        case None then
+            Http.client_host(req.peer)
+        end match
+    end client
+
+    pub fn admit(var self, req: Http.Request, now: Int) -> Option<Http.Response>
+        intent "Counts req at now (milliseconds): None if it may go ahead, else a 429 problem with Retry-After in seconds."
+    do
+        let key = self.client(req)
+        var bucket = match self.buckets.get(key)
+        case Some(b) then
+            b
+        case None then
+            RateLimit.token_bucket(capacity: self.capacity, per_second: self.per_second, now: now)
+        end match
+        let allowed = bucket.allow(now)
+        self.buckets = self.buckets.insert(key: key, value: bucket)
+        if self.buckets.len() > self.max_clients then
+            self.prune(keep: key, now: now)
+        end if
+        if allowed then
+            None
+        else
+            let wait = (bucket.wait_ms(now) + 999) / 1_000
+            let p = Http.Problem {
+                status: 429,
+                title: "Too Many Requests",
+                detail: f"rate limit exceeded: retry in {wait} s"
+            }
+            Some(Http.Response.problem(p).with_header(name: "Retry-After", value: wait.to_string()))
+        end if
+    end admit
+
+    pub fn handle(self, req: Http.Request, now: Int, next: fn(Http.Request) -> Http.Response) -> Http.Step<Http.Limiter>
+        intent "A step of Http.serve_state with the limiter as state: next answers admitted requests, and the others get 429."
+    do
+        var limiter = self
+        let response = match limiter.admit(req: req, now: now)
+        case Some(refused) then
+            refused
+        case None then
+            next(req)
+        end match
+        Http.Step { state: limiter, response }
+    end handle
+
+    fn prune(var self, keep: String, now: Int)
+        intent "Drops buckets until at most max_clients remain: full ones first, then any but keep's."
+    do
+        for k in self.buckets.keys() do
+            if self.buckets.len() > self.max_clients and k != keep then
+                match self.buckets.get(k)
+                case Some(b) then
+                    if b.refilled(now) == b.capacity * 1_000 then
+                        self.buckets = self.buckets.remove(k)
+                    end if
+                case None then
+                end match
+            end if
+        end for
+        for k in self.buckets.keys() do
+            if self.buckets.len() > self.max_clients and k != keep then
+                self.buckets = self.buckets.remove(k)
+            end if
+        end for
+    end prune
+end impl
+
 impl Http.Problem
     pub fn bad_request(detail: String) -> Http.Problem
         intent "400 Bad Request."
@@ -396,17 +505,37 @@ impl Http
     ) -> Result<Unit, String>
         intent "Answers requests on port with handler (a router's handler(), maybe wrapped by chain) until the listener closes, one at a time: a request that does not parse gets its 400 problem, and HEAD responses have no body."
     do
+        Http.serve_state(
+            listen: listen,
+            port: port,
+            state: Unit,
+            handler: fn(s, req) do Http.Step { state: s, response: handler(req) } end fn
+        )?
+        Ok(Unit)
+    end serve
+
+    pub fn serve_state<S>(
+        listen: Net.Listen,
+        port: Int where 1..65_536,
+        state: S,
+        handler: fn(S, Http.Request) -> Http.Step<S>
+    ) -> Result<S, String>
+        intent "Http.serve for a server with state (counters, caches, rate limits): handler gets the state and the request, and returns the response and the next state. Returns the last state once the listener closes."
+    do
+        var current = state
         while true do
             match listen.accept(port)?
             case None then
-                return Ok(Unit)
+                return Ok(current)
             case Some(incoming) then
                 match Http.parse_request(incoming.bytes)
-                case Ok(req) then
-                    let r = handler(req)
+                case Ok(parsed) then
+                    let req = parsed with { peer: incoming.peer }
+                    let step = handler(current, req)
+                    current = step.state
                     listen.reply(
                         id: incoming.id,
-                        bytes: Http.write_response(response: r, head_only: req.method == Http.Method.Head)
+                        bytes: Http.write_response(response: step.response, head_only: req.method == Http.Method.Head)
                     )
                 case Err(p) then
                     listen.reply(
@@ -416,8 +545,23 @@ impl Http
                 end match
             end match
         end while
-        Ok(Unit)
-    end serve
+        Ok(current)
+    end serve_state
+
+    pub fn client_host(peer: String) -> String
+        intent "The host part of a host:port address, without the brackets of an IPv6 host."
+    do
+        if peer.starts_with("[") then
+            match peer.find("]")
+            case Some(i) then
+                peer.slice(from: 1, to: i)
+            case None then
+                peer
+            end match
+        else
+            peer.split(":").at(0)
+        end if
+    end client_host
 
     pub fn reason(status: Int) -> String
         intent "The reason phrase of a status code."
@@ -572,7 +716,8 @@ impl Http
                 url,
                 headers,
                 body: bytes.slice(from: split + 4, to: split + 4 + length),
-                params: Map.empty()
+                params: Map.empty(),
+                peer: ""
             }
         )
     end parse_request

@@ -6,6 +6,7 @@
 
 mod decl;
 mod expr;
+pub(crate) use expr::unlabelled_args;
 mod pattern;
 mod ty;
 

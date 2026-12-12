@@ -351,3 +351,11 @@ fn changing_a_captured_variable_through_var_self_is_an_error() {
     let src = "record C\n    n: Int\nend C\n\nimpl C\n    fn bump(var self)\n    do\n        self.n = self.n + 1\n    end bump\nend impl\n\nfn f() -> Int\ndo\n    var c = C { n: 0 }\n    let g = fn() do\n        c.bump()\n        var own = c\n        own.bump()\n        own.n\n    end fn\n    g() + c.n\nend f\n";
     assert_eq!(codes(src), vec!["E0206"], "{src}");
 }
+
+#[test]
+fn function_values_are_called_without_labels() {
+    let src = "fn add(a: Int, b: Int) -> Int\ndo\n    a + b\nend add\n\nfn f(combine: fn(Int, Int) -> Int) -> Int\ndo\n    let g = fn(x, y) do x * y end fn\n    combine(1, 2) + g(3, 4) + add(a: 1, b: 2)\nend f\n";
+    assert!(codes(src).is_empty(), "{:?}", codes(src));
+    let named = src.replace("add(a: 1, b: 2)", "add(1, 2)");
+    assert_eq!(codes(&named), vec!["E0102"]);
+}

@@ -30,7 +30,7 @@ the code checkable from a small window of context.
 | Statements end at a **newline**; a line continues only if it ends with an operator, `,`, `.` or an opening bracket. | No semicolons to forget, and no ambiguity about where a statement ends. |
 | **No comments.** Explanations are AST nodes: `intent "..."` on declarations, `note "..."` inside blocks. | Explanations survive formatting, attach to a definition, and can be queried. The codebase becomes the agent's long-term memory. |
 | **Case is syntax**: values are `lower_snake_case`, types and variants are `UpperCamelCase`. | Removes the binding-versus-constructor ambiguity in patterns and record literals without name resolution. |
-| Calls with two or more arguments must **label every argument**. | Prevents swapped-argument bugs (`transfer(a, b)`), and makes the call readable without the callee's signature. |
+| Calls with two or more arguments must **label every argument**, except calls of a function value held in a local (`combine(acc, x)`), whose type names no parameters. | Prevents swapped-argument bugs (`transfer(a, b)`), and makes the call readable without the callee's signature. |
 | **No precedence puzzles**: `and`/`or` never mix without parentheses; comparisons and ranges don't chain. | The meaning of an expression never depends on a precedence table the model half-remembers. |
 | Types are **mandatory at boundaries** (parameters, fields, constants) and inferred inside bodies. | A signature is a complete contract; bodies stay short. |
 | **No generic arguments in expressions** (`parse<Int>(s)` is not valid). | `<` is only ever a comparison in expressions, so there is no `a < b > c` ambiguity. Use a type annotation instead. |
@@ -405,7 +405,7 @@ machine-applicable fix.
 | `E0008` | Malformed f-string: a single `}`, or an empty `{}` | double the `}` |
 | `E0100` | Unexpected token (lists the expected tokens) | for `=` in a condition: replace with `==` |
 | `E0101` | `end` label missing or does not match the open block | insert or replace the label |
-| `E0102` | Unlabelled argument in a call with two or more arguments | – |
+| `E0102` | Unlabelled argument in a call with two or more arguments. Calls of a local function value are exempt (its parameters have no names); for a bare-name callee the resolver reports it, once it knows the name is not a local | – |
 | `E0103` | `and` and `or` mixed without parentheses | – |
 | `E0104` | Chained comparison (`a < b < c`) or range | – |
 | `E0105` | Assignment to something that is not a variable or a field | – |

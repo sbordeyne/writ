@@ -696,6 +696,7 @@ impl<'a> Walker<'a> {
             ExprKind::Call { callee, args } => {
                 self.expr(callee);
                 args.iter().for_each(|a| self.expr(&a.value));
+                self.call_labels(callee, args);
             }
             ExprKind::Try(inner) => self.expr(inner),
             ExprKind::Record { ctor, fields } => {
@@ -753,6 +754,21 @@ impl<'a> Walker<'a> {
                 self.lambda_frames.pop();
                 self.pop();
             }
+        }
+    }
+
+    /// E0102 for a call of a named function; a function value's parameters
+    /// have no names, so calling one needs no labels. Other callees were
+    /// checked by the parser.
+    fn call_labels(&mut self, callee: &Expr, args: &[Arg]) {
+        let ExprKind::Name(name) = &callee.kind else {
+            return;
+        };
+        if self.local_value(name).is_some() {
+            return;
+        }
+        if let Some(d) = crate::parser::unlabelled_args(args) {
+            self.diags.push(d);
         }
     }
 

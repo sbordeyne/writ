@@ -13,7 +13,9 @@
 #include <string.h>
 #include <time.h>
 #include <dirent.h>
+#include <arpa/inet.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -2955,10 +2957,26 @@ __attribute__((unused)) static size_t content_length(const char *head, size_t n)
     return 0;
 }
 
-static obj *accepted(int64_t id, obj *bytes, const writ_desc *ok, const writ_desc *some, const writ_desc *incoming) {
-    obj *inc = writ_alloc(incoming, 2);
+/* host:port as Rust's SocketAddr prints it: IPv4-mapped addresses as IPv4. */
+static obj *peer_text(const struct sockaddr_in6 *a) {
+    char host[INET6_ADDRSTRLEN], text[INET6_ADDRSTRLEN + 16];
+    int n;
+    if (IN6_IS_ADDR_V4MAPPED(&a->sin6_addr)) {
+        inet_ntop(AF_INET, &a->sin6_addr.s6_addr[12], host, sizeof host);
+        n = snprintf(text, sizeof text, "%s:%u", host, ntohs(a->sin6_port));
+    } else {
+        inet_ntop(AF_INET6, &a->sin6_addr, host, sizeof host);
+        n = snprintf(text, sizeof text, "[%s]:%u", host, ntohs(a->sin6_port));
+    }
+    return new_string(text, (size_t)n);
+}
+
+static obj *accepted(int64_t id, obj *bytes, obj *peer, const writ_desc *ok, const writ_desc *some,
+                     const writ_desc *incoming) {
+    obj *inc = writ_alloc(incoming, 3);
     inc->slots[0] = id << 1;
     inc->slots[1] = (int64_t)bytes;
+    inc->slots[2] = (int64_t)peer;
     obj *s = writ_alloc(some, 1);
     s->slots[0] = (int64_t)inc;
     obj *r = writ_alloc(ok, 1);
@@ -2972,7 +2990,7 @@ obj *writ_listen_accept(int64_t port_word, const writ_desc *ok, const writ_desc 
     (void)port_word, (void)err;
     if (listen_taken < listen_queued) {
         obj *b = listen_queue[listen_taken++];
-        return accepted(0, b, ok, some, incoming);
+        return accepted(0, b, new_string("127.0.0.1:0", 11), ok, some, incoming);
     }
     obj *r = writ_alloc(ok, 1);
     r->slots[0] = (int64_t)none;
@@ -3005,7 +3023,9 @@ obj *writ_listen_accept(int64_t port_word, const writ_desc *ok, const writ_desc 
         listen_fds[listen_open++] = fd;
     }
     for (;;) {
-        int c = accept(fd, NULL, NULL);
+        struct sockaddr_in6 from;
+        socklen_t from_len = sizeof from;
+        int c = accept(fd, (struct sockaddr *)&from, &from_len);
         if (c < 0) continue;
         struct timeval tv = {30, 0};
         setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
@@ -3040,7 +3060,7 @@ obj *writ_listen_accept(int64_t port_word, const writ_desc *ok, const writ_desc 
         conn_fds[id] = c;
         obj *b = new_bytes(data.data, data.len);
         free(data.data);
-        return accepted(id, b, ok, some, incoming);
+        return accepted(id, b, peer_text(&from), ok, some, incoming);
     }
 #endif
 }

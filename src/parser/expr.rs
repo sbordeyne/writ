@@ -443,7 +443,10 @@ impl<'a> Parser<'a> {
             let start = expr.span;
             let kind = match self.peek_kind() {
                 TokenKind::LParen => {
-                    let args = self.parse_args()?;
+                    // A bare name may be a function value, whose parameters
+                    // have no names: the resolver checks those labels.
+                    let checked = !matches!(expr.kind, ExprKind::Name(_));
+                    let args = self.parse_args_with(checked)?;
                     ExprKind::Call {
                         callee: Box::new(expr),
                         args,
@@ -490,6 +493,11 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn parse_args(&mut self) -> PResult<Vec<Arg>> {
+        self.parse_args_with(true)
+    }
+
+    /// `(args)`; with `check`, a call of two or more arguments must label them all (E0102).
+    fn parse_args_with(&mut self, check: bool) -> PResult<Vec<Arg>> {
         self.expect(&TokenKind::LParen)?;
         let args = self.with_newlines(false, |p| -> PResult<Vec<Arg>> {
             let mut args = Vec::new();
@@ -515,23 +523,8 @@ impl<'a> Parser<'a> {
             p.expect(&TokenKind::RParen)?;
             Ok(args)
         })?;
-        if args.len() >= 2 {
-            let unlabeled: Vec<&Arg> = args.iter().filter(|a| a.label.is_none()).collect();
-            if let Some(first) = unlabeled.first() {
-                let d = Diagnostic::error(
-                    codes::POSITIONAL_ARG,
-                    first.value.span,
-                    format!(
-                        "calls with {} arguments must label every argument ({} unlabelled)",
-                        args.len(),
-                        unlabeled.len()
-                    ),
-                )
-                .with_help(
-                    "write `name: value` for each argument, e.g. `transfer(from: a, to: b)`",
-                );
-                self.report(d);
-            }
+        if check && let Some(d) = unlabelled_args(&args) {
+            self.report(d);
         }
         Ok(args)
     }
@@ -869,4 +862,24 @@ fn is_place(expr: &Expr) -> bool {
         ExprKind::Field { base, name } => !starts_upper(&name.name) && is_place(base),
         _ => false,
     }
+}
+
+/// E0102 when a call of two or more arguments leaves some unlabelled.
+pub(crate) fn unlabelled_args(args: &[Arg]) -> Option<Diagnostic> {
+    if args.len() < 2 {
+        return None;
+    }
+    let unlabelled: Vec<&Arg> = args.iter().filter(|a| a.label.is_none()).collect();
+    let first = unlabelled.first()?;
+    let d = Diagnostic::error(
+        codes::POSITIONAL_ARG,
+        first.value.span,
+        format!(
+            "calls with {} arguments must label every argument ({} unlabelled)",
+            args.len(),
+            unlabelled.len()
+        ),
+    )
+    .with_help("write `name: value` for each argument, e.g. `transfer(from: a, to: b)`");
+    Some(d)
 }

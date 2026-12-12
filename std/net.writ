@@ -46,9 +46,10 @@ pub extern type Net.Listen
     intent "Capability to accept inbound HTTP requests on local ports. One request per connection, one connection at a time, for now."
 
 pub record Net.Incoming
-    intent "A request that arrived: the connection's number, to reply on, and the request's bytes (headers and a Content-Length body)."
+    intent "A request that arrived: the connection's number, to reply on, the request's bytes (headers and a Content-Length body), and the client's address as host:port (IPv6 hosts in brackets; injected test requests come from 127.0.0.1:0)."
     id: Int
     bytes: Bytes
+    peer: String
 end Incoming
 
 impl Capability for Net.Listen

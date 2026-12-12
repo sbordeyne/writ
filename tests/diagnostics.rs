@@ -30,8 +30,10 @@ fn missing_end_label_is_inserted() {
 
 #[test]
 fn multi_argument_calls_need_labels() {
-    assert_eq!(codes(&in_fn("transfer(a, b)")), vec!["E0102"]);
-    assert_eq!(codes(&in_fn("transfer(from: a, b)")), vec!["E0102"]);
+    // A bare-name callee may be a function value: the resolver checks it.
+    assert!(codes(&in_fn("transfer(a, b)")).is_empty());
+    assert_eq!(codes(&in_fn("bank.transfer(a, b)")), vec!["E0102"]);
+    assert_eq!(codes(&in_fn("Bank.transfer(from: a, b)")), vec!["E0102"]);
     assert!(codes(&in_fn("transfer(from: a, to: b)")).is_empty());
     assert!(codes(&in_fn("print(x)")).is_empty());
 }

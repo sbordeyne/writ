@@ -3,6 +3,7 @@ use std.fs.Fs
 use std.http.Http
 use std.log.Log
 use std.net.Net
+use std.time.Clock
 
 pub record UserPath
     intent "The path of a user."
@@ -176,4 +177,43 @@ test "static files"(fs: Fs) do
     )
     assert served(raw(method: "GET", target: "/static/missing.css", headers: "")).status == 404
     assert served(raw(method: "GET", target: "/static/%2E%2E/secret.txt", headers: "")).status == 404
+end test
+
+test "a stateful server counts requests and sees the client"(listen: Net.Listen) do
+    for _ in 0..3 do
+        listen.inject(port: 8_080, request: "GET / HTTP/1.1\r\nHost: x\r\n\r\n".to_bytes())
+    end for
+    let served = Http.serve_state(listen: listen, port: 8_080, state: 0, handler: fn(count, req) do
+        Http.Step { state: count + 1, response: Http.Response.text(status: 200, body: f"{count} {req.peer}") }
+    end fn)
+    assert served == Ok(3)
+    let replies = listen.replies().map(fn(b) do b.to_text().unwrap() end fn)
+    assert replies.at(2).ends_with("\r\n\r\n2 127.0.0.1:0")
+end test
+
+test "a limiter answers 429 per client"(listen: Net.Listen, clock: Clock) do
+    for client in ["1.1.1.1", "1.1.1.1", "1.1.1.1", "2.2.2.2"] do
+        listen.inject(
+            port: 8_080,
+            request: f"GET / HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: {client}, 10.0.0.1\r\n\r\n".to_bytes()
+        )
+    end for
+    let limiter = Http.Limiter.new(capacity: 2, per_second: 1).behind_proxy()
+    let served = Http.serve_state(listen: listen, port: 8_080, state: limiter, handler: fn(l, req) do
+        l.handle(req: req, now: clock.now(), next: fn(r) do Http.Response.text(status: 200, body: "hi") end fn)
+    end fn)
+    let statuses = listen.replies().map(fn(b) do b.to_text().unwrap().slice(from: 9, to: 12) end fn)
+    assert statuses == ["200", "200", "429", "200"]
+    assert listen.replies().at(2).to_text().unwrap().contains("Retry-After: 1\r\n")
+    match served
+    case Ok(l) then
+        assert l.buckets.len() == 2
+    case Err(e) then
+        assert e == ""
+    end match
+end test
+
+test "client hosts drop the port" do
+    assert Http.client_host("10.0.0.7:5123") == "10.0.0.7"
+    assert Http.client_host("[::1]:80") == "::1"
 end test
