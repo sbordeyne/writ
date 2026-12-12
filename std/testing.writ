@@ -1,0 +1,107 @@
+use std.data.Data
+use std.data.ToData
+use std.json.Json
+
+pub extern type Testing
+    intent "Helpers for test blocks. Testing.diff compares two values field by field, so a failed assert Testing.diff(actual, expected) == \"\" shows only what differs."
+
+impl Testing
+    pub fn diff<T: ToData>(actual: T, expected: T) -> String
+        intent "Empty when actual and expected are the same document; otherwise each difference as path: actual != expected (JSON values, $ for the root; missing and extra keys and items named), separated by \"; \"."
+    do
+        Testing.differences(actual: actual.to_data(), expected: expected.to_data(), path: "$").join("; ")
+    end diff
+
+    pub fn differences(actual: Data, expected: Data, path: String) -> List<String>
+        intent "The differences between two documents, below path, in document order."
+    do
+        match actual
+        case Data.Table(left) then
+            match expected
+            case Data.Table(right) then
+                return Testing.tables(left: left, right: right, path: path)
+            case _ then
+            end match
+        case Data.List(left) then
+            match expected
+            case Data.List(right) then
+                return Testing.lists(left: left, right: right, path: path)
+            case _ then
+            end match
+        case _ then
+        end match
+        if actual == expected then
+            List.empty()
+        else
+            [f"{path}: {Testing.shown(actual)} != {Testing.shown(expected)}"]
+        end if
+    end differences
+
+    fn tables(left: List<Data.Entry>, right: List<Data.Entry>, path: String) -> List<String>
+        intent "Differences between two tables, by key: keys of left first, then keys only right has."
+    do
+        var out: List<String> = List.empty()
+        for e in left do
+            let at = f"{path}.{e.key}"
+            match Testing.lookup(entries: right, key: e.key)
+            case Some(other) then
+                for d in Testing.differences(actual: e.value, expected: other, path: at) do
+                    out = out.push(d)
+                end for
+            case None then
+                out = out.push(f"{at}: {Testing.shown(e.value)} != (missing)")
+            end match
+        end for
+        for e in right do
+            if Testing.lookup(entries: left, key: e.key).is_none() then
+                out = out.push(f"{path}.{e.key}: (missing) != {Testing.shown(e.value)}")
+            end if
+        end for
+        out
+    end tables
+
+    fn lists(left: List<Data>, right: List<Data>, path: String) -> List<String>
+        intent "Differences between two lists, item by item, then the items only one of them has."
+    do
+        var out: List<String> = List.empty()
+        let common = left.len().min(right.len())
+        for i in 0..common do
+            for d in Testing.differences(actual: left.at(i), expected: right.at(i), path: f"{path}[{i}]") do
+                out = out.push(d)
+            end for
+        end for
+        for i in common..left.len() do
+            out = out.push(f"{path}[{i}]: {Testing.shown(left.at(i))} != (missing)")
+        end for
+        for i in common..right.len() do
+            out = out.push(f"{path}[{i}]: (missing) != {Testing.shown(right.at(i))}")
+        end for
+        out
+    end lists
+
+    fn lookup(entries: List<Data.Entry>, key: String) -> Option<Data>
+        intent "The value under key."
+    do
+        for e in entries do
+            if e.key == key then
+                return Some(e.value)
+            end if
+        end for
+        None
+    end lookup
+
+    fn shown(d: Data) -> String
+        intent "A document as compact JSON."
+    do
+        Json.write(data: d, style: Json.Style.Compact)
+    end shown
+end impl
+
+test "equal values have no differences" do
+    assert Testing.diff(actual: [1, 2], expected: [1, 2]) == ""
+end test
+
+test "differences name their path" do
+    assert Testing.diff(actual: [1, 2, 3], expected: [1, 5]) == "$[1]: 2 != 5; $[2]: 3 != (missing)"
+    assert Testing.diff(actual: Some("a"), expected: None) == "$: \"a\" != null"
+end test

@@ -1,0 +1,40 @@
+use std.testing.Testing
+
+pub record Address
+    intent "Where."
+    city: String
+    zip: String
+end Address
+
+pub record User
+    intent "Who."
+    name: String
+    age: Int
+    address: Address
+    tags: List<String>
+    nick: Option<String>
+end User
+
+fn alice() -> User
+    intent "A user."
+do
+    User { name: "Alice", age: 30, address: Address { city: "Lyon", zip: "69001" }, tags: ["a"], nick: None }
+end alice
+
+test "the same record has no differences" do
+    assert Testing.diff(actual: alice(), expected: alice()) == ""
+end test
+
+test "nested fields, list items and options are reported by path" do
+    let older = alice() with {
+        age: 31,
+        address: Address { city: "Lyon", zip: "69002" },
+        tags: ["a", "b"],
+        nick: Some("al")
+    }
+    assert Testing.diff(actual: older, expected: alice()) == "$.age: 31 != 30; $.address.zip: \"69002\" != \"69001\"; $.tags[1]: \"b\" != (missing); $.nick: \"al\" != (missing)"
+end test
+
+test "a failed diff shows what differs" do
+    assert Testing.diff(actual: alice() with { age: 2 }, expected: alice()) == ""
+end test
