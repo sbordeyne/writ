@@ -3012,6 +3012,16 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     },
                 ));
             }
+            if owner.0 == "std.json::Json" && name.name == "quoted" {
+                let ret = self.ty_of(cx, e)?;
+                let values = self.args(cx, args)?;
+                let args = values.into_iter().map(|(_, v, _)| v).collect();
+                let op = RtOp::Native {
+                    name: "writ_json_quote",
+                    list: None,
+                };
+                return Ok(cx.set(ret, Rvalue::Runtime { op, args }));
+            }
             if owner.0 == checked::STRING && name.name == "from_codes" {
                 let ret = self.ty_of(cx, e)?;
                 let Ty::Obj(opt) = ret else {
@@ -3915,6 +3925,13 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (BYTES, "len") => rt(RtOp::BytesLen, args),
             (BYTES, "at") => rt(RtOp::BytesAt, args),
             (BYTES, "slice") => rt(RtOp::BytesSlice, args),
+            (BYTES, "position") => rt(
+                RtOp::Native {
+                    name: "writ_bytes_position",
+                    list: None,
+                },
+                args,
+            ),
             (BYTES, "concat") => rt(RtOp::BytesConcat, args),
             (BYTES, "to_list") => rt(RtOp::BytesToList(obj(ret)), args),
             (BYTES, "to_text") => rt(RtOp::BytesToText(obj(ret)), args),
@@ -3923,6 +3940,13 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (checked::LIST, "len") => rt(RtOp::ListLen, args),
             (checked::LIST, "at") => rt(RtOp::ListAt, args),
             (checked::LIST, "push") => rt(RtOp::ListPush, args),
+            (checked::LIST, "join") => rt(
+                RtOp::Native {
+                    name: "writ_list_join",
+                    list: None,
+                },
+                args,
+            ),
             (MAP, "get") => rt(RtOp::MapGet(obj(ret)), args),
             (MAP, "insert") => rt(RtOp::MapInsert, args),
             (MAP | SET, "remove") => rt(RtOp::MapRemove, args),

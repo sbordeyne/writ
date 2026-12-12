@@ -74,6 +74,9 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_str_concat", &['p', 'p'], &['p']),
     ("writ_str_cmp", &['p', 'p'], &['i']),
     ("writ_str_position", &['p', 'p'], &['i']),
+    ("writ_bytes_position", &['p', 'p'], &['i']),
+    ("writ_list_join", &['p', 'p'], &['p']),
+    ("writ_json_quote", &['p'], &['p']),
     ("writ_str_starts_with", &['p', 'p'], &['i']),
     ("writ_str_ends_with", &['p', 'p'], &['i']),
     ("writ_str_slice", &['p', 'i', 'i'], &['p']),
@@ -765,9 +768,7 @@ impl Gen<'_, '_, '_> {
     fn retain(&mut self, v: Value, ty: Ty) {
         match ty {
             Ty::Int => self.if_big(v, "writ_int_retain"),
-            t if t.is_heap() => {
-                self.call("writ_retain", &[v]);
-            }
+            t if t.is_heap() => self.count(v, true),
             _ => {}
         }
     }
@@ -775,11 +776,49 @@ impl Gen<'_, '_, '_> {
     fn release(&mut self, v: Value, ty: Ty) {
         match ty {
             Ty::Int => self.if_big(v, "writ_int_release"),
-            t if t.is_heap() => {
-                self.call("writ_release", &[v]);
-            }
+            t if t.is_heap() => self.count(v, false),
             _ => {}
         }
+    }
+
+    /// Reference counting inline (the count is an object's first word):
+    /// null and static objects (count 0) are skipped, and only the last
+    /// release calls the runtime, which frees. Most calls were no-ops.
+    fn count(&mut self, v: Value, retain: bool) {
+        let flags = MemFlagsData::trusted();
+        let (check, change, done) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.ins().brif(v, check, &[], done, &[]);
+        self.b.switch_to_block(check);
+        let rc = self.b.ins().load(types::I64, flags, v, 0);
+        let threshold = if retain { 0 } else { 1 };
+        let counted = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThan, rc, threshold);
+        let last = self.b.create_block();
+        self.b
+            .ins()
+            .brif(counted, change, &[], if retain { done } else { last }, &[]);
+        self.b.switch_to_block(change);
+        let step = if retain { 1 } else { -1 };
+        let next = self.b.ins().iadd_imm_s(rc, step);
+        self.b.ins().store(flags, next, v, 0);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(last);
+        if !retain {
+            let (free, _) = (self.b.create_block(), ());
+            self.b.set_cold_block(free);
+            let one = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
+            self.b.ins().brif(one, free, &[], done, &[]);
+            self.b.switch_to_block(free);
+            self.call("writ_release", &[v]);
+        }
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
     }
 
     /// Calls the runtime's `name` on an `Int` word when it is a big integer.

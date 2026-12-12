@@ -1,3 +1,5 @@
+use std.json.Json
+
 test "positions count scalars" do
     let s = "héllo wörld"
     assert s.find("wö") == Some(6)
@@ -25,4 +27,10 @@ test "trim and case" do
     assert "  a ".trim_start() == "a " and "  a ".trim_end() == "  a"
     assert "Straße ΆΈ σς ЖЁ".to_upper() == "STRAßE ΆΈ ΣΣ ЖЁ"
     assert "ÀÉ ΑΣ ЖЁ".to_lower() == "àé ασ жё"
+end test
+
+test "join and JSON quoting" do
+    assert ["a", "", "βγ"].join(", ") == "a, , βγ"
+    assert [].join("-") == ""
+    assert Json.encode("q\"b\\s/\n\t\u{1}é") == "\"q\\\"b\\\\s/\\n\\t\\u0001é\""
 end test

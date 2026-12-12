@@ -2694,6 +2694,39 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Some(Int(i)) if i >= 0 && (i as usize) < b.len() => Int(i128::from(b[i as usize])),
                 _ => return fail("index out of range", caller, span),
             },
+            (ty::LIST, "join", Some(List(items))) => {
+                let sep = match arg(0) {
+                    Some(Str(s)) => s.to_string(),
+                    _ => String::new(),
+                };
+                let parts: Vec<String> = items
+                    .iter()
+                    .map(|v| match v {
+                        Str(s) => s.to_string(),
+                        other => other.to_string(),
+                    })
+                    .collect();
+                Str(Rc::from(parts.join(&sep).as_str()))
+            }
+            ("std.json::Json", "quoted", None) => {
+                let s = match arg(0) {
+                    Some(Str(s)) => s.to_string(),
+                    _ => String::new(),
+                };
+                Str(Rc::from(crate::text::json_quote(&s).as_str()))
+            }
+            (ty::BYTES, "position", Some(Bytes(b))) => {
+                let part = match arg(0) {
+                    Some(Bytes(p)) => p.to_vec(),
+                    _ => Vec::new(),
+                };
+                let at = if part.is_empty() {
+                    Some(0)
+                } else {
+                    b.windows(part.len()).position(|w| w == part.as_slice())
+                };
+                Int(at.map_or(-1, |i| i as i128))
+            }
             (ty::BYTES, "slice", Some(Bytes(b))) => match (arg(0), arg(1)) {
                 (Some(Int(lo)), Some(Int(hi)))
                     if 0 <= lo && lo <= hi && (hi as usize) <= b.len() =>

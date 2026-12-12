@@ -641,7 +641,7 @@ impl Gen<'_, '_> {
     fn retain(&mut self, v: V, ty: Ty) -> Result<(), String> {
         match ty {
             Ty::Int => self.if_big(v, "writ_int_retain"),
-            t if t.is_heap() => self.call("writ_retain", &[v]).map(|_| ()),
+            t if t.is_heap() => self.count(v, true),
             _ => Ok(()),
         }
     }
@@ -649,9 +649,40 @@ impl Gen<'_, '_> {
     fn release(&mut self, v: V, ty: Ty) -> Result<(), String> {
         match ty {
             Ty::Int => self.if_big(v, "writ_int_release"),
-            t if t.is_heap() => self.call("writ_release", &[v]).map(|_| ()),
+            t if t.is_heap() => self.count(v, false),
             _ => Ok(()),
         }
+    }
+
+    /// Reference counting inline (the count is an object's first word):
+    /// null and static objects (count 0) are skipped, and only the last
+    /// release calls the runtime, which frees. Most calls were no-ops.
+    fn count(&mut self, v: V, retain: bool) -> Result<(), String> {
+        let p = self.coerce(v.clone(), T::Ptr);
+        let (check, change, last, done) = (self.block(), self.block(), self.block(), self.block());
+        let present = self.val(T::Flag, &format!("icmp ne ptr {}, null", p.s));
+        self.cond_br(&present, &check, &done);
+        self.start(&check);
+        let rc = self.val(T::Word, &format!("load i64, ptr {}", p.s));
+        let threshold = if retain { 0 } else { 1 };
+        let counted = self.val(T::Flag, &format!("icmp sgt i64 {}, {threshold}", rc.s));
+        self.cond_br(&counted, &change, if retain { &done } else { &last });
+        self.start(&change);
+        let op = if retain { "add" } else { "sub" };
+        let next = self.val(T::Word, &format!("{op} i64 {}, 1", rc.s));
+        self.ins(&format!("store i64 {}, ptr {}", next.s, p.s));
+        self.br(&done);
+        self.start(&last);
+        if !retain {
+            let free = self.block();
+            let one = self.val(T::Flag, &format!("icmp eq i64 {}, 1", rc.s));
+            self.cond_br(&one, &free, &done);
+            self.start(&free);
+            self.call("writ_release", &[v])?;
+        }
+        self.br(&done);
+        self.start(&done);
+        Ok(())
     }
 
     /// Whether the low bit of word `v` is set: a big integer.

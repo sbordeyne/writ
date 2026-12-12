@@ -850,6 +850,49 @@ int64_t writ_str_position(const obj *s, const obj *p) {
     return (at < 0 ? -1 : scalars_before(s, at)) * 2;
 }
 
+int64_t writ_bytes_position(const obj *s, const obj *p) { return find_bytes(s, p, 0) * 2; }
+
+/* `parts.join(separator)` for a `List<String>`, in one allocation. */
+obj *writ_list_join(const obj *list, const obj *sep) {
+    int64_t n = list->slots[0], total = n > 1 ? (n - 1) * blen(sep) : 0;
+    for (int64_t i = 0; i < n; i++) total += blen((const obj *)list->slots[2 + i]);
+    obj *s = writ_alloc(&writ_string_desc, 1 + (total + 7) / 8);
+    s->slots[0] = total;
+    char *out = (char *)&s->slots[1];
+    for (int64_t i = 0; i < n; i++) {
+        if (i) memcpy(out, bytes(sep), (size_t)blen(sep)), out += blen(sep);
+        const obj *part = (const obj *)list->slots[2 + i];
+        memcpy(out, bytes(part), (size_t)blen(part));
+        out += blen(part);
+    }
+    return s;
+}
+
+/* `Json.quote(text)`: in quotes, with ", \ and control characters escaped. */
+obj *writ_json_quote(const obj *s) {
+    static const char hex[] = "0123456789abcdef";
+    buf out = {0};
+    put(&out, "\"", 1);
+    const char *b = bytes(s);
+    int64_t n = blen(s), from = 0;
+    for (int64_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)b[i];
+        if (c >= 32 && c != '"' && c != '\\') continue;
+        put(&out, b + from, (size_t)(i - from));
+        from = i + 1;
+        char esc[6] = {'\\', (char)c, 0, 0, 0, 0};
+        size_t len = 2;
+        if (c == '\n') esc[1] = 'n';
+        else if (c == '\r') esc[1] = 'r';
+        else if (c == '\t') esc[1] = 't';
+        else if (c < 32) esc[1] = 'u', esc[2] = '0', esc[3] = '0', esc[4] = hex[c >> 4], esc[5] = hex[c & 15], len = 6;
+        put(&out, esc, len);
+    }
+    put(&out, b + from, (size_t)(n - from));
+    put(&out, "\"", 1);
+    return finish(&out);
+}
+
 int64_t writ_str_starts_with(const obj *s, const obj *p) {
     return blen(p) <= blen(s) && memcmp(bytes(s), bytes(p), (size_t)blen(p)) == 0;
 }
@@ -1908,6 +1951,50 @@ static obj **sql_paths;
 static sqlite3 **sql_conns;
 static size_t sql_count;
 
+/* Prepared statements kept by their SQL text, so a program running the same
+ * statements over and over (a server) parses each once. Evicted round robin. */
+#define SQL_CACHE 64
+typedef struct sql_cached {
+    sqlite3 *db;
+    char *text;
+    int len;
+    sqlite3_stmt *st;
+} sql_cached;
+static sql_cached sql_cache[SQL_CACHE];
+static int sql_cache_next;
+
+static sqlite3_stmt *sql_cache_get(sqlite3 *db, const char *text, int len) {
+    for (int i = 0; i < SQL_CACHE; i++) {
+        sql_cached *c = &sql_cache[i];
+        if (c->st && c->db == db && c->len == len && memcmp(c->text, text, (size_t)len) == 0) return c->st;
+    }
+    return NULL;
+}
+
+static void sql_cache_put(sqlite3 *db, const char *text, int len, sqlite3_stmt *st) {
+    sql_cached *c = &sql_cache[sql_cache_next];
+    sql_cache_next = (sql_cache_next + 1) % SQL_CACHE;
+    if (c->st) {
+        sqlite3_finalize(c->st);
+        free(c->text);
+    }
+    c->text = malloc((size_t)len);
+    if (!c->text) out_of_memory();
+    memcpy(c->text, text, (size_t)len);
+    *c = (sql_cached){db, c->text, len, st};
+}
+
+/* Ends a run of a statement: cached ones are reset (which ends their read
+ * transaction) and keep their compiled form; others are finalized. */
+static void sql_done(sqlite3_stmt *st, int cached) {
+    if (cached) {
+        sqlite3_reset(st);
+        sqlite3_clear_bindings(st);
+    } else {
+        sqlite3_finalize(st);
+    }
+}
+
 static sqlite3 *sql_find(const obj *path) {
     for (size_t i = 0; i < sql_count; i++)
         if (!writ_str_cmp(sql_paths[i], path)) return sql_conns[i];
@@ -2111,25 +2198,31 @@ obj *writ_sql_run(const obj *path, const obj *sql, const obj *cells, int64_t mod
         return sql_raw(raw, 0, new_string("", 0), sqlite3_changes64(db), sqlite3_last_insert_rowid(db), &l);
     }
     const char *start = bytes(sql), *end = start + blen(sql), *tail = NULL;
-    sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db, start, (int)blen(sql), &st, &tail) != SQLITE_OK) return sql_error(d, db);
-    if (!st) return sql_failed(d, 1, "the SQL text holds no statement");
-    if (tail && tail < end) {
-        sqlite3_stmt *more = NULL;
-        if (sqlite3_prepare_v2(db, tail, (int)(end - tail), &more, NULL) != SQLITE_OK) {
-            obj *e = sql_error(d, db);
-            sqlite3_finalize(st);
-            return e;
+    sqlite3_stmt *st = sql_cache_get(db, start, (int)blen(sql));
+    int cached = st != NULL;
+    if (!cached) {
+        if (sqlite3_prepare_v3(db, start, (int)blen(sql), SQLITE_PREPARE_PERSISTENT, &st, &tail) != SQLITE_OK)
+            return sql_error(d, db);
+        if (!st) return sql_failed(d, 1, "the SQL text holds no statement");
+        if (tail && tail < end) {
+            sqlite3_stmt *more = NULL;
+            if (sqlite3_prepare_v2(db, tail, (int)(end - tail), &more, NULL) != SQLITE_OK) {
+                obj *e = sql_error(d, db);
+                sqlite3_finalize(st);
+                return e;
+            }
+            if (more) {
+                sqlite3_finalize(more);
+                sqlite3_finalize(st);
+                return sql_failed(d, 1, sql_several);
+            }
         }
-        if (more) {
-            sqlite3_finalize(more);
-            sqlite3_finalize(st);
-            return sql_failed(d, 1, sql_several);
-        }
+        sql_cache_put(db, start, (int)blen(sql), st);
+        cached = 1;
     }
     int writes = !sqlite3_stmt_readonly(st);
     if (read_only && writes) {
-        sqlite3_finalize(st);
+        sql_done(st, cached);
         return sql_failed(d, 8, "a read-only database cannot run a statement that writes");
     }
     int64_t given = ((const obj *)cells->slots[0])->slots[0], wanted = sqlite3_bind_parameter_count(st);
@@ -2137,12 +2230,12 @@ obj *writ_sql_run(const obj *path, const obj *sql, const obj *cells, int64_t mod
         char m[96];
         snprintf(m, sizeof m, "the statement takes %lld parameters, %lld given", (long long)wanted,
                  (long long)given);
-        sqlite3_finalize(st);
+        sql_done(st, cached);
         return sql_failed(d, 25, m);
     }
     if (sql_bind(st, cells) != SQLITE_OK) {
         obj *e = sql_error(d, db);
-        sqlite3_finalize(st);
+        sql_done(st, cached);
         return e;
     }
     sql_lists l;
@@ -2153,7 +2246,7 @@ obj *writ_sql_run(const obj *path, const obj *sql, const obj *cells, int64_t mod
     if (rc != SQLITE_DONE) {
         sql_drop(&l);
         obj *e = sql_error(d, db);
-        sqlite3_finalize(st);
+        sql_done(st, cached);
         return e;
     }
     if (mode == 1)
@@ -2161,8 +2254,9 @@ obj *writ_sql_run(const obj *path, const obj *sql, const obj *cells, int64_t mod
             const char *name = sqlite3_column_name(st, c);
             sql_add(&l.columns, (int64_t)new_string(name, strlen(name)));
         }
-    sqlite3_finalize(st);
-    return sql_raw(raw, 0, new_string("", 0), writes ? sqlite3_changes64(db) : 0, sqlite3_last_insert_rowid(db), &l);
+    int64_t changes = writes ? sqlite3_changes64(db) : 0, last = sqlite3_last_insert_rowid(db);
+    sql_done(st, cached);
+    return sql_raw(raw, 0, new_string("", 0), changes, last, &l);
 }
 #else
 static _Noreturn void no_sqlite(void) {
@@ -3721,6 +3815,11 @@ static void free_fakes(void) {
         writ_release(db_maps[i]);
     }
 #ifdef WRIT_SQLITE
+    for (int i = 0; i < SQL_CACHE; i++) {
+        if (sql_cache[i].st) sqlite3_finalize(sql_cache[i].st);
+        free(sql_cache[i].text);
+        sql_cache[i] = (sql_cached){0};
+    }
     for (size_t i = 0; i < sql_count; i++) {
         writ_release(sql_paths[i]);
         sqlite3_close(sql_conns[i]);

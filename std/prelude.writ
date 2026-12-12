@@ -326,23 +326,8 @@ impl String
 end impl
 
 impl List<String>
-    pub fn join(self, separator: String) -> String
+    pub extern fn join(self, separator: String) -> String
         intent "The strings with separator between each two."
-    do
-        var out: List<Int> = List.empty()
-        let sep = separator.codes()
-        for i in 0..self.len() do
-            if i > 0 then
-                for c in sep do
-                    out = out.push(c)
-                end for
-            end if
-            for c in self.at(i).codes() do
-                out = out.push(c)
-            end for
-        end for
-        String.from_codes(out).unwrap()
-    end join
 end impl
 
 impl Bytes
@@ -366,11 +351,21 @@ impl Bytes
     pub extern fn concat(self, other: Bytes) -> Bytes
         intent "These bytes, then other's."
 
+    extern fn position(self, part: Bytes) -> Int
+        intent "The position of the first occurrence of part, or -1."
+
     pub extern fn to_list(self) -> List<Int>
         intent "The byte values, in order."
 
     pub extern fn to_text(self) -> Result<String, Bytes.NotUtf8>
         intent "The text these bytes encode in UTF-8, or where they stop being UTF-8."
+
+    pub fn find(self, part: Bytes) -> Option<Int where >= 0>
+        intent "The position of the first occurrence of part; Some(0) for an empty part."
+    do
+        let at = self.position(part)
+        if at < 0 then None else Some(at) end if
+    end find
 end impl
 
 impl<T> List<T>

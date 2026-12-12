@@ -356,59 +356,64 @@ impl Json
     fn emit(data: Data, pretty: Bool, indent: Int) -> String
         intent "A value as text, its nested lines indented by indent levels when pretty."
     do
+        var out: List<String> = List.empty()
+        Json.parts(data: data, pretty: pretty, indent: indent, out: out)
+        out.join("")
+    end emit
+
+    fn parts(data: Data, pretty: Bool, indent: Int, var out: List<String>)
+        intent "Appends the text of a value to out, piece by piece, so nothing is copied twice."
+    do
         match data
         case Data.Null then
-            "null"
+            out = out.push("null")
         case Data.Bool(b) then
-            if b then "true" else "false" end if
+            out = out.push(if b then "true" else "false" end if)
         case Data.Int(n) then
-            n.to_string()
+            out = out.push(n.to_string())
         case Data.Float(x) then
-            Json.float(x)
+            out = out.push(Json.float(x))
         case Data.Text(s) then
-            Json.quote(s)
+            out = out.push(Json.quote(s))
         case Data.Time(t) then
-            Json.quote(t.to_rfc3339())
+            out = out.push(Json.quote(t.to_rfc3339()))
         case Data.Bytes(b) then
-            Json.quote(Base64.encode(b))
+            out = out.push(Json.quote(Base64.encode(b)))
         case Data.List(items) then
             if items.len() == 0 then
-                return "[]"
+                out = out.push("[]")
+                return
             end if
-            var out = "["
+            out = out.push("[")
             for i in 0..items.len() do
                 if i > 0 then
-                    out = out + ","
+                    out = out.push(",")
                 end if
-                out = (
-                    out
-                    + Json.newline(pretty: pretty, indent: indent + 1)
-                    + Json.emit(data: items.at(i), pretty: pretty, indent: indent + 1)
-                )
+                out = out.push(Json.newline(pretty: pretty, indent: indent + 1))
+                Json.parts(data: items.at(i), pretty: pretty, indent: indent + 1, out: out)
             end for
-            out + Json.newline(pretty: pretty, indent: indent) + "]"
+            out = out.push(Json.newline(pretty: pretty, indent: indent))
+            out = out.push("]")
         case Data.Table(entries) then
             if entries.len() == 0 then
-                return "{}"
+                out = out.push("{}")
+                return
             end if
-            var out = "{"
+            out = out.push("{")
             for i in 0..entries.len() do
                 if i > 0 then
-                    out = out + ","
+                    out = out.push(",")
                 end if
                 let e = entries.at(i)
-                let gap = if pretty then ": " else ":" end if
-                out = (
-                    out
-                    + Json.newline(pretty: pretty, indent: indent + 1)
-                    + Json.quote(e.key)
-                    + gap
-                    + Json.emit(data: e.value, pretty: pretty, indent: indent + 1)
-                )
+                out = out.push(Json.newline(pretty: pretty, indent: indent + 1))
+                out = out.push(Json.quote(e.key))
+                out = out.push(if pretty then ": " else ":" end if)
+                Json.parts(data: e.value, pretty: pretty, indent: indent + 1, out: out)
             end for
-            out + Json.newline(pretty: pretty, indent: indent) + "}"
+            out = out.push(Json.newline(pretty: pretty, indent: indent))
+            out = out.push("}")
         end match
-    end emit
+    end parts
 
     fn newline(pretty: Bool, indent: Int) -> String
         intent "A line break and indentation when pretty, else nothing."
@@ -439,35 +444,11 @@ impl Json
     end float
 
     fn quote(s: String) -> String
-        intent "A string in quotes, with the characters JSON requires escaped."
+        intent "A string in quotes, with the characters JSON requires escaped: quote, backslash, and control characters (\\n, \\r, \\t, else \\u00XX)."
     do
-        var out: List<Int> = [34]
-        for c in s.codes() do
-            if c == 34 or c == 92 then
-                out = out.push(92)
-                out = out.push(c)
-            else if c == 10 then
-                out = out.push(92)
-                out = out.push(110)
-            else if c == 13 then
-                out = out.push(92)
-                out = out.push(114)
-            else if c == 9 then
-                out = out.push(92)
-                out = out.push(116)
-            else if c < 32 then
-                let digits = "0123456789abcdef".codes()
-                out = out.push(92)
-                out = out.push(117)
-                out = out.push(48)
-                out = out.push(48)
-                out = out.push(digits.at(c / 16))
-                out = out.push(digits.at(c % 16))
-            else
-                out = out.push(c)
-            end if
-        end for
-        out = out.push(34)
-        String.from_codes(out).unwrap()
+        Json.quoted(s)
     end quote
+
+    extern fn quoted(s: String) -> String
+        intent "quote, natively: it runs for every string a server sends."
 end impl
