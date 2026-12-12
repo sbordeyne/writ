@@ -8,13 +8,7 @@
  * marks a static object (literals, unit variants) that is never freed. */
 
 #include <math.h>
-#ifdef __APPLE__
-#include <malloc/malloc.h>
-#define usable_size malloc_size
-#else
-#include <malloc.h>
-#define usable_size malloc_usable_size
-#endif
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,9 +79,24 @@ static _Noreturn void out_of_memory(void) {
 static void *pool[POOL_BUCKETS];
 static int pool_count[POOL_BUCKETS];
 
-static void pool_free(void *p) {
-    size_t k = usable_size(p) / 16;
-    if (k < POOL_BUCKETS && pool_count[k] < POOL_KEEP) {
+/* A lower bound on the bytes an object occupies, from its own fields (asking malloc is slow):
+ * data and closures have at least their fields, strings and bytes their length, lists their
+ * capacity. 0 for the rest, which go back to malloc. */
+static size_t object_size(const obj *o) {
+    const writ_desc *d = o->desc;
+    switch (d->kind) {
+    case KIND_DATA:
+    case KIND_FN: return sizeof(obj) + (size_t)d->nfields * sizeof(int64_t);
+    case KIND_STRING:
+    case KIND_BYTES: return sizeof(obj) + (size_t)(1 + (o->slots[0] + 7) / 8) * sizeof(int64_t);
+    case KIND_LIST: return sizeof(obj) + (size_t)(2 + o->slots[1]) * sizeof(int64_t);
+    default: return 0;
+    }
+}
+
+static void pool_free(obj *p) {
+    size_t k = object_size(p) / 16;
+    if (k > 0 && k < POOL_BUCKETS && pool_count[k] < POOL_KEEP) {
         *(void **)p = pool[k];
         pool[k] = p;
         pool_count[k]++;
@@ -938,9 +947,16 @@ int64_t writ_str_ends_with(const obj *s, const obj *p) {
     return blen(p) <= blen(s) && memcmp(bytes(s) + blen(s) - blen(p), bytes(p), (size_t)blen(p)) == 0;
 }
 
+/* `s` itself, one more reference: strings are immutable, so an unchanged result need not be a copy. */
+static obj *same(const obj *s) {
+    writ_retain((obj *)s);
+    return (obj *)s;
+}
+
 obj *writ_str_slice(const obj *s, int64_t from_word, int64_t to_word) {
     int64_t from = scalar_byte(s, small_word(from_word));
     int64_t to = scalar_byte(s, small_word(to_word));
+    if (from == 0 && to == blen(s)) return same(s);
     return new_string(bytes(s) + from, (size_t)(to - from));
 }
 
@@ -995,6 +1011,7 @@ static obj *trimmed(const obj *s, int front, int back) {
         if (!white(scalar_at(b, at, &len))) break;
         to = at;
     }
+    if (from == 0 && to == blen(s)) return same(s);
     return new_string((const char *)b + from, (size_t)(to - from));
 }
 
@@ -1003,6 +1020,7 @@ obj *writ_str_trim_start(const obj *s) { return trimmed(s, 1, 0); }
 obj *writ_str_trim_end(const obj *s) { return trimmed(s, 0, 1); }
 
 obj *writ_str_replace(const obj *s, const obj *old, const obj *new) {
+    if (find_bytes(s, old, 0) < 0) return same(s);
     buf out = {0};
     int64_t start = 0, at;
     while ((at = find_bytes(s, old, start)) >= 0) {
@@ -1058,6 +1076,13 @@ static obj *mapped(const obj *s, uint32_t (*f)(uint32_t)) {
     const unsigned char *b = (const unsigned char *)bytes(s);
     buf out = {0};
     int len;
+    int64_t i = 0;
+    while (i < blen(s)) {
+        uint32_t c = scalar_at(b, i, &len);
+        if (f(c) != c) break;
+        i += len;
+    }
+    if (i == blen(s)) return same(s);
     for (int64_t i = 0; i < blen(s); i += len) put_scalar(&out, f(scalar_at(b, i, &len)));
     return finish(&out);
 }

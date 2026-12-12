@@ -658,18 +658,22 @@ impl Http
         if first.len() != 3 or not first.at(2).starts_with("HTTP/1.") then
             return Err(Http.Problem.bad_request("a malformed request line"))
         end if
-        var headers = Http.Headers.none()
+        var items: List<Http.Header> = List.with_capacity(lines.len())
         for k in 1..lines.len() do
-            match lines.at(k).find(":")
+            let line = lines.at(k)
+            match line.find(":")
             case Some(c) then
-                headers = headers.add(
-                    name: lines.at(k).slice(from: 0, to: c).trim(),
-                    value: lines.at(k).slice(from: c + 1, to: lines.at(k).len()).trim()
+                items = items.push(
+                    Http.Header {
+                        name: line.slice(from: 0, to: c).trim(),
+                        value: line.slice(from: c + 1, to: line.len()).trim()
+                    }
                 )
             case None then
-                return Err(Http.Problem.bad_request(f"a malformed header line: {lines.at(k)}"))
+                return Err(Http.Problem.bad_request(f"a malformed header line: {line}"))
             end match
         end for
+        let headers = Http.Headers { items }
         let host = match headers.get("Host")
         case Some(h) then
             h
