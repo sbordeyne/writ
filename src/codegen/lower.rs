@@ -91,6 +91,26 @@ pub(crate) struct Lowering<'e, 'a> {
     /// Set while lowering a named function as a value: it checks its own
     /// preconditions, blaming the call that applies it (`Site::applied`).
     prologue: bool,
+    /// Dispatchers of interfaces implemented by generic types: their bodies
+    /// are built once every instance of those types is known.
+    dispatchers: Vec<Dispatcher>,
+}
+
+/// A function choosing the method of an interface value's type at run time,
+/// for an interface some generic type implements.
+struct Dispatcher {
+    iface: DefId,
+    method: String,
+    /// The receiver, then the arguments in the method's order.
+    params: Vec<Ty>,
+    ret: Ty,
+    func: usize,
+    /// The closure type the dispatcher is called as.
+    closure: usize,
+    module: usize,
+    span: Span,
+    /// How many types existed when the body was last built.
+    built: usize,
 }
 
 /// The state of the function being lowered.
@@ -213,6 +233,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             by_key: HashMap::new(),
             failed: HashMap::new(),
             prologue: false,
+            dispatchers: Vec::new(),
             types: Vec::new(),
             type_ids: HashMap::new(),
             data_substs: HashMap::new(),
@@ -229,6 +250,18 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 EntryPoint::Test { module, decl } => self.test(*module, decl),
             })
             .collect();
+        // Dispatchers may meet new instances, which may need new dispatchers.
+        loop {
+            let stale: Vec<usize> = (0..self.dispatchers.len())
+                .filter(|i| self.dispatchers[*i].built != self.types.len())
+                .collect();
+            if stale.is_empty() {
+                break;
+            }
+            for i in stale {
+                self.build_dispatcher(i);
+            }
+        }
         let mut keep: Vec<usize> = Vec::new();
         let mut results = Vec::new();
         let mut entry_funcs = Vec::new();
@@ -551,7 +584,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                         Some(Item::Record { .. } | Item::Enum { .. })
                     )
                 });
-                if !heap || !imp.decl.generics.is_empty() {
+                if !heap {
                     let by = imp.target.as_ref().map_or("?", |t| short(&t.0));
                     let what = format!("an interface implemented by `{by}`");
                     return Err(self.unsupported(module, span, &what));
@@ -3343,6 +3376,14 @@ impl<'e, 'a> Lowering<'e, 'a> {
         owner: &DefId,
     ) -> R<Operand> {
         let m = cx.module;
+        let generic = self
+            .env
+            .impls
+            .iter()
+            .any(|i| i.iface.as_ref() == Some(owner) && !i.decl.generics.is_empty());
+        if generic {
+            return self.dispatch_later(cx, e, name, args, recv, recv_ty, owner);
+        }
         let ret = self.ty_of(cx, e)?;
         let values = self.args(cx, args)?;
         let recv_local = cx.hold(recv_ty, recv);
@@ -3420,6 +3461,251 @@ impl<'e, 'a> Lowering<'e, 'a> {
             cx.emit(s);
         }
         Ok(Operand::Local(res))
+    }
+
+    /// A call of an interface method some generic type implements: through
+    /// a dispatcher whose body waits until every instance is known. It is
+    /// called as a closure, so a method's preconditions blame this call.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_later(
+        &mut self,
+        cx: &mut Cx,
+        e: &'a Expr,
+        name: &'a Ident,
+        args: &'a [Arg],
+        recv: Operand,
+        recv_ty: Ty,
+        owner: &DefId,
+    ) -> R<Operand> {
+        let m = cx.module;
+        let ret = self.ty_of(cx, e)?;
+        let Some(Item::Interface { decl, .. }) = self.env.items.get(owner) else {
+            return Err(self.unsupported(m, name.span, "this interface"));
+        };
+        let Some(sig) = decl.methods.iter().find(|s| s.name.name == name.name) else {
+            return Err(self.unsupported(m, name.span, "this interface method"));
+        };
+        if sig.params.iter().any(|p| matches!(p, Param::VarSelf(_))) {
+            return Err(self.unsupported(
+                m,
+                name.span,
+                "a `var self` method of an interface some generic type implements",
+            ));
+        }
+        let names: Vec<&str> = sig
+            .params
+            .iter()
+            .filter_map(|p| match p {
+                Param::Named { name, .. } => Some(name.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let values = self.args(cx, args)?;
+        let mut ordered: Vec<Option<(Operand, Ty)>> = vec![None; names.len()];
+        let mut next = 0;
+        for (label, v, t) in values {
+            let slot = match &label {
+                Some(l) => names.iter().position(|n| n == l),
+                None => {
+                    next += 1;
+                    Some(next - 1)
+                }
+            };
+            match slot {
+                Some(i) if i < ordered.len() => ordered[i] = Some((v, t)),
+                _ => return Err(self.unsupported(m, name.span, "an argument without a parameter")),
+            }
+        }
+        let ordered: Vec<(Operand, Ty)> = ordered
+            .into_iter()
+            .collect::<Option<_>>()
+            .ok_or_else(|| self.unsupported(m, name.span, "a call with a missing argument"))?;
+        let mut params = vec![recv_ty];
+        params.extend(ordered.iter().map(|(_, t)| *t));
+        let key = format!("dispatch#{}#{}#{params:?}#{ret:?}", owner.0, name.name);
+        let closure_ty = self.intern(
+            format!("{key} closure"),
+            ObjType::Closure {
+                captures: Vec::new(),
+            },
+        );
+        let func = match self.dispatchers.iter().find(|d| {
+            d.iface == *owner && d.method == name.name && d.params == params && d.ret == ret
+        }) {
+            Some(d) => d.func,
+            None => {
+                let func = self.funcs.len();
+                self.funcs.push(None);
+                self.calls.push(HashSet::new());
+                self.by_key.insert(key.clone(), func);
+                self.dispatchers.push(Dispatcher {
+                    iface: owner.clone(),
+                    method: name.name.clone(),
+                    params: params.clone(),
+                    ret,
+                    func,
+                    closure: closure_ty,
+                    module: m,
+                    span: name.span,
+                    built: usize::MAX,
+                });
+                func
+            }
+        };
+        let fn_ty = self.intern(
+            format!("{key} fn"),
+            ObjType::Fn {
+                params: params.clone(),
+                ret,
+            },
+        );
+        cx.callees.insert(func);
+        let f = cx.set(
+            Ty::Obj(fn_ty),
+            Rvalue::Closure {
+                ty: closure_ty,
+                func,
+                captures: Vec::new(),
+            },
+        );
+        let mut call_args = vec![recv];
+        call_args.extend(ordered.into_iter().map(|(v, _)| v));
+        let site = self.site(m, e.span);
+        self.call_closure(cx, f, call_args, ret, site)
+    }
+
+    /// Builds (again) the body of dispatcher `i`: a test of the receiver's
+    /// type number against every type implementing the interface so far.
+    fn build_dispatcher(&mut self, i: usize) {
+        let (iface, method, params, ret, func, module, span, closure_ty) = {
+            let d = &self.dispatchers[i];
+            (
+                d.iface.clone(),
+                d.method.clone(),
+                d.params.clone(),
+                d.ret,
+                d.func,
+                d.module,
+                d.span,
+                d.closure,
+            )
+        };
+        self.dispatchers[i].built = self.types.len();
+        let mut targets: Vec<(usize, usize, &'a FnSig, &'a Block, Subst)> = Vec::new();
+        let impls: Vec<_> = self
+            .env
+            .impls
+            .iter()
+            .filter(|imp| imp.iface.as_ref() == Some(&iface))
+            .filter_map(|imp| imp.target.clone().map(|t| (t, imp.module, imp.decl)))
+            .collect();
+        let mut problem = None;
+        for (target, imp_module, decl) in impls {
+            let Some(meth) = decl.methods.iter().find(|x| x.decl.sig.name.name == method) else {
+                continue;
+            };
+            if meth.external {
+                problem = Some(self.unsupported(module, span, "an `extern` interface method"));
+                continue;
+            }
+            let instances: Vec<usize> = (0..self.types.len())
+                .filter(
+                    |t| matches!(&self.types[*t], ObjType::Data { def, .. } if *def == target.0),
+                )
+                .collect();
+            for t in instances {
+                let mut subst = Subst::new();
+                if !decl.generics.is_empty() {
+                    let own = self.data_substs.get(&t).cloned().unwrap_or_default();
+                    let args = self
+                        .env
+                        .type_params(&target)
+                        .iter()
+                        .map(|p| p.subst(&own))
+                        .collect();
+                    let actual = CheckedTy::Named(target.clone(), args);
+                    bind_params(
+                        &self.env.lower(imp_module, &decl.target),
+                        &actual,
+                        &mut subst,
+                    );
+                }
+                targets.push((t, imp_module, &meth.decl.sig, &meth.decl.body, subst));
+            }
+        }
+        let mut cx = Cx::new(module);
+        cx.ret = ret;
+        let closure = cx.local(Ty::Obj(closure_ty));
+        let mut ps = vec![closure];
+        ps.extend(params.iter().map(|t| cx.local(*t)));
+        let result = cx.local(ret);
+        let recv = Operand::Local(ps[1]);
+        let tid = cx.set(Ty::Int, Rvalue::TypeId(recv.clone()));
+        let mut chain = vec![Stmt::Fail {
+            message: vec![
+                Part::Text(format!("no method `{method}` on ")),
+                Part::Value(recv.clone(), params[0]),
+            ],
+            site: Site::applied(),
+        }];
+        let site = self.site(module, span);
+        for (t, imp_module, sig, body, subst) in targets.into_iter().rev() {
+            let key = format!("{}#{method}{}#dispatched", t, subst_key(&subst));
+            self.prologue = true;
+            let callee = self.lower_fn(key, imp_module, sig, body, Some(Ty::Obj(t)), subst);
+            self.prologue = false;
+            cx.callees.insert(callee);
+            let (then, ()) = cx
+                .nested(|cx| {
+                    let r = cx.set(
+                        ret,
+                        Rvalue::Call {
+                            func: callee,
+                            args: ps[1..].iter().map(|l| Operand::Local(*l)).collect(),
+                            site: site.clone(),
+                            back: Vec::new(),
+                        },
+                    );
+                    cx.emit(Stmt::Return(r));
+                    Ok(())
+                })
+                .unwrap_or_default();
+            let is = cx.set(
+                Ty::Bool,
+                Rvalue::Binary {
+                    op: Op::Eq,
+                    ty: Ty::Int,
+                    lhs: tid.clone(),
+                    rhs: Operand::Int(t as i128),
+                    site: site.clone(),
+                },
+            );
+            chain = vec![Stmt::If {
+                cond: is,
+                then,
+                els: chain,
+            }];
+        }
+        for s in chain {
+            cx.emit(s);
+        }
+        cx.emit(Stmt::Return(Operand::Local(result)));
+        let body = cx.take();
+        if let Some(u) = problem {
+            self.failed.insert(func, u);
+            return;
+        }
+        self.funcs[func] = Some(Func {
+            name: format!("dispatch {method}"),
+            params: ps,
+            locals: cx.locals,
+            ret,
+            body,
+            result,
+            post: Vec::new(),
+            outs: Vec::new(),
+        });
+        self.calls[func] = cx.callees;
     }
 
     /// `value.f(args)` where `f` is a record field holding a function.

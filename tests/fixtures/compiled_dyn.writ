@@ -190,3 +190,65 @@ test "a var parameter breaks a refinement" do
     var log: List<Int> = List.empty()
     assert drain(n: n, log: log) == 0
 end test
+
+pub interface Labelled
+    intent "Has a name."
+
+    fn name(self) -> String
+        intent "The name."
+
+    fn scaled(self, by: Int where >= 1) -> Int
+        intent "A size times by."
+end Labelled
+
+pub record Crate<T>
+    intent "A value in a box."
+    value: T
+    size: Int
+end Crate
+
+pub record Flat
+    intent "Not generic."
+    label: String
+end Flat
+
+impl<T> Labelled for Crate<T>
+    fn name(self) -> String
+    do
+        f"box of {self.value}"
+    end name
+
+    fn scaled(self, by: Int where >= 1) -> Int
+    do
+        self.size * by
+    end scaled
+end impl
+
+impl Labelled for Flat
+    fn name(self) -> String
+    do
+        self.label
+    end name
+
+    fn scaled(self, by: Int where >= 1) -> Int
+    do
+        by
+    end scaled
+end impl
+
+fn labels_of(items: List<Labelled>) -> List<String>
+    intent "Every name."
+do
+    items.map(fn(i) do i.name() end fn)
+end labels_of
+
+test "generic implementors" do
+    let items: List<Labelled> = [Crate { value: 1, size: 2 }, Flat { label: "p" }, Crate { value: "s", size: 3 }]
+    assert labels_of(items) == ["box of 1", "p", "box of s"]
+    assert items.map(fn(i) do i.scaled(by: 10) end fn) == [20, 10, 30]
+end test
+
+test "a precondition through an interface" do
+    let item: Labelled = Crate { value: true, size: 1 }
+    assert item.scaled(by: 0) == 0
+end test
