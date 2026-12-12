@@ -73,6 +73,18 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_release", &['p'], &[]),
     ("writ_str_concat", &['p', 'p'], &['p']),
     ("writ_str_cmp", &['p', 'p'], &['i']),
+    ("writ_str_position", &['p', 'p'], &['i']),
+    ("writ_str_starts_with", &['p', 'p'], &['i']),
+    ("writ_str_ends_with", &['p', 'p'], &['i']),
+    ("writ_str_slice", &['p', 'i', 'i'], &['p']),
+    ("writ_str_split", &['p', 'p', 'p'], &['p']),
+    ("writ_str_lines", &['p', 'p'], &['p']),
+    ("writ_str_trim", &['p'], &['p']),
+    ("writ_str_trim_start", &['p'], &['p']),
+    ("writ_str_trim_end", &['p'], &['p']),
+    ("writ_str_replace", &['p', 'p', 'p'], &['p']),
+    ("writ_str_to_upper", &['p'], &['p']),
+    ("writ_str_to_lower", &['p'], &['p']),
     ("writ_str_len", &['p'], &['i']),
     ("writ_display", &['i', 'i'], &['p']),
     ("writ_compare", &['i', 'i', 'i'], &['i']),
@@ -1317,6 +1329,19 @@ impl Gen<'_, '_, '_> {
         let rest: Vec<Value> = values.get(1..).unwrap_or(&[]).to_vec();
         let unit = |g: &mut Self| g.b.ins().iconst(types::I8, 0);
         Ok(match op {
+            RtOp::Native { name, list } => {
+                let mut args = values.clone();
+                if let Some(list) = list {
+                    let id = self.backend.desc(list, 0)?;
+                    args.push(self.data_addr(id));
+                }
+                let r = self.call1(name, &args)?;
+                if want == Ty::Bool {
+                    self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0)
+                } else {
+                    r
+                }
+            }
             RtOp::StrLen => {
                 let n = self.call1("writ_str_len", &values)?;
                 self.b.ins().ishl_imm_u(n, 1)

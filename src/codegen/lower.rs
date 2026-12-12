@@ -3901,6 +3901,17 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 rt(RtOp::FloatMath(float_math(f).unwrap_or("sqrt")), args)
             }
             (checked::STRING, "codes") => rt(RtOp::StrCodes(obj(ret)), args),
+            (checked::STRING, name) if text_native(name).is_some() => {
+                let (runtime, builds_list) = text_native(name).unwrap_or(("", false));
+                let list = builds_list.then(|| obj(ret));
+                rt(
+                    RtOp::Native {
+                        name: runtime,
+                        list,
+                    },
+                    args,
+                )
+            }
             (BYTES, "len") => rt(RtOp::BytesLen, args),
             (BYTES, "at") => rt(RtOp::BytesAt, args),
             (BYTES, "slice") => rt(RtOp::BytesSlice, args),
@@ -6293,6 +6304,25 @@ fn float_math(name: &str) -> Option<&'static str> {
         "floor" => "floor",
         "ceil" => "ceil",
         "round" => "round",
+        _ => return None,
+    })
+}
+
+/// The runtime function of a native `String` method, and whether it builds a list.
+fn text_native(method: &str) -> Option<(&'static str, bool)> {
+    Some(match method {
+        "position" => ("writ_str_position", false),
+        "starts_with" => ("writ_str_starts_with", false),
+        "ends_with" => ("writ_str_ends_with", false),
+        "slice" => ("writ_str_slice", false),
+        "split" => ("writ_str_split", true),
+        "lines" => ("writ_str_lines", true),
+        "trim" => ("writ_str_trim", false),
+        "trim_start" => ("writ_str_trim_start", false),
+        "trim_end" => ("writ_str_trim_end", false),
+        "replace" => ("writ_str_replace", false),
+        "to_upper" => ("writ_str_to_upper", false),
+        "to_lower" => ("writ_str_to_lower", false),
         _ => return None,
     })
 }

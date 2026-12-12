@@ -1126,6 +1126,18 @@ impl Gen<'_, '_> {
         let unit = V::new(T::Flag, "false");
         let slot = |g: &mut Self, i: usize| g.coerce(values[i].clone(), T::Word);
         Ok(match op {
+            RtOp::Native { name, list } => {
+                let mut args = values.clone();
+                if let Some(list) = list {
+                    args.push(self.desc_value(list, 0));
+                }
+                let r = self.call1(name, &args)?;
+                if want == Ty::Bool {
+                    self.nonzero(&r)
+                } else {
+                    r
+                }
+            }
             RtOp::StrLen => {
                 let n = self.call1("writ_str_len", &values)?;
                 self.small_int(&n)

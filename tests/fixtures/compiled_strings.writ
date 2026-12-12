@@ -1,0 +1,28 @@
+test "positions count scalars" do
+    let s = "héllo wörld"
+    assert s.find("wö") == Some(6)
+    assert s.find("") == Some(0)
+    assert s.find("z") == None
+    assert s.contains("llo") and not s.contains("Llo")
+    assert s.slice(from: 1, to: 4) == "éll"
+    assert s.slice(from: 3, to: 3) == ""
+    assert s.starts_with("hé") and s.ends_with("rld") and not s.ends_with("héllo wörld!")
+end test
+
+test "split, lines and replace" do
+    assert "a,,b,".split(",") == ["a", "", "b", ""]
+    assert "αβγ".split("β") == ["α", "γ"]
+    assert "x::y::z".split("::") == ["x", "y", "z"]
+    assert "a\r\nb\n\nc\n".lines() == ["a", "b", "", "c"]
+    assert "".lines() == []
+    assert "a\rb".lines() == ["a\rb"]
+    assert "aaa".replace(old: "aa", new: "b") == "ba"
+    assert "é-é".replace(old: "é", new: "ee") == "ee-ee"
+end test
+
+test "trim and case" do
+    assert "　 \tpadded\n ".trim() == "padded"
+    assert "  a ".trim_start() == "a " and "  a ".trim_end() == "  a"
+    assert "Straße ΆΈ σς ЖЁ".to_upper() == "STRAßE ΆΈ ΣΣ ЖЁ"
+    assert "ÀÉ ΑΣ ЖЁ".to_lower() == "àé ασ жё"
+end test

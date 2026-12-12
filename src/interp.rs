@@ -2620,6 +2620,35 @@ impl<'e, 'a> Interp<'e, 'a> {
             (ty::STRING, "codes", Some(Str(s))) => List(Rc::new(
                 s.chars().map(|c| Int(i128::from(u32::from(c)))).collect(),
             )),
+            (ty::STRING, method, Some(Str(s))) if crate::text::is_native(method) => {
+                let text = |v: Option<Value<'a>>| match v {
+                    Some(Str(t)) => t.to_string(),
+                    _ => String::new(),
+                };
+                let int = |v: Option<Value<'a>>| match v {
+                    Some(Int(n)) => usize::try_from(n).unwrap_or(0),
+                    _ => 0,
+                };
+                let string = |t: String| Str(Rc::from(t.as_str()));
+                let strings = |ts: Vec<String>| List(Rc::new(ts.into_iter().map(string).collect()));
+                use crate::text;
+                match method {
+                    "position" => Int(text::position(&s, &text(arg(0)))),
+                    "starts_with" => Bool(s.starts_with(text(arg(0)).as_str())),
+                    "ends_with" => Bool(s.ends_with(text(arg(0)).as_str())),
+                    "slice" => string(text::slice(&s, int(arg(0)), int(arg(1)))),
+                    "split" => {
+                        strings(s.split(text(arg(0)).as_str()).map(str::to_string).collect())
+                    }
+                    "lines" => strings(text::lines(&s)),
+                    "trim" => string(s.trim_matches(text::white).to_string()),
+                    "trim_start" => string(s.trim_start_matches(text::white).to_string()),
+                    "trim_end" => string(s.trim_end_matches(text::white).to_string()),
+                    "replace" => string(s.replace(text(arg(0)).as_str(), &text(arg(1)))),
+                    "to_upper" => string(s.chars().map(text::upper).collect()),
+                    _ => string(s.chars().map(text::lower).collect()),
+                }
+            }
             (BITS, op, None) => {
                 let word = |v: Option<Value<'a>>| match v {
                     Some(Int(n)) => n as u64,

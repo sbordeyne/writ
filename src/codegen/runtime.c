@@ -808,6 +808,182 @@ obj *writ_float_to_int(double x, const writ_desc *ok, const writ_desc *err) {
     return r;
 }
 
+/* ------------------------------------------------------------ text primitives
+ * Native versions of the prelude's `String` methods. Positions count Unicode scalars, as in Writ; a
+ * valid UTF-8 needle can only match at a scalar boundary, so searching bytes is enough. */
+
+static int64_t small_word(int64_t w) { return w >> 1; }
+
+/* The byte offset of scalar `k` (clamped to the end). */
+static int64_t scalar_byte(const obj *s, int64_t k) {
+    const char *b = bytes(s);
+    int64_t n = blen(s), i = 0;
+    for (; i < n && k > 0; i++)
+        if (i + 1 >= n || (b[i + 1] & 0xC0) != 0x80) k--;
+    return i;
+}
+
+static int64_t scalars_before(const obj *s, int64_t byte) {
+    int64_t count = 0;
+    for (int64_t i = 0; i < byte; i++)
+        if ((bytes(s)[i] & 0xC0) != 0x80) count++;
+    return count;
+}
+
+/* The byte offset of the first occurrence of `p` in `s` at or after `from`, or -1. */
+static int64_t find_bytes(const obj *s, const obj *p, int64_t from) {
+    int64_t n = blen(s), m = blen(p);
+    if (m == 0) return from <= n ? from : -1;
+    const char *b = bytes(s), *q = bytes(p);
+    for (int64_t i = from; i + m <= n; i++) {
+        const char *hit = memchr(b + i, q[0], (size_t)(n - m - i + 1));
+        if (!hit) return -1;
+        i = hit - b;
+        if (memcmp(hit, q, (size_t)m) == 0) return i;
+    }
+    return -1;
+}
+
+int64_t writ_str_position(const obj *s, const obj *p) {
+    int64_t at = find_bytes(s, p, 0);
+    return (at < 0 ? -1 : scalars_before(s, at)) * 2;
+}
+
+int64_t writ_str_starts_with(const obj *s, const obj *p) {
+    return blen(p) <= blen(s) && memcmp(bytes(s), bytes(p), (size_t)blen(p)) == 0;
+}
+
+int64_t writ_str_ends_with(const obj *s, const obj *p) {
+    return blen(p) <= blen(s) && memcmp(bytes(s) + blen(s) - blen(p), bytes(p), (size_t)blen(p)) == 0;
+}
+
+obj *writ_str_slice(const obj *s, int64_t from_word, int64_t to_word) {
+    int64_t from = scalar_byte(s, small_word(from_word));
+    int64_t to = scalar_byte(s, small_word(to_word));
+    return new_string(bytes(s) + from, (size_t)(to - from));
+}
+
+static obj *push_text(obj *l, const char *b, int64_t n);
+
+obj *writ_str_split(const obj *s, const obj *sep, const writ_desc *list) {
+    obj *l = writ_list_new(list, 4);
+    int64_t start = 0, at;
+    while ((at = find_bytes(s, sep, start)) >= 0) {
+        l = push_text(l, bytes(s) + start, at - start);
+        start = at + blen(sep);
+    }
+    return push_text(l, bytes(s) + start, blen(s) - start);
+}
+
+obj *writ_str_lines(const obj *s, const writ_desc *list) {
+    obj *l = writ_list_new(list, 4);
+    const char *b = bytes(s);
+    int64_t n = blen(s), start = 0;
+    for (int64_t i = 0; i < n; i++) {
+        if (b[i] != '\n') continue;
+        int64_t stop = i > start && b[i - 1] == '\r' ? i - 1 : i;
+        l = push_text(l, b + start, stop - start);
+        start = i + 1;
+    }
+    return start < n ? push_text(l, b + start, n - start) : l;
+}
+
+/* The scalar starting at byte `i`, and its length in `len`. */
+static uint32_t scalar_at(const unsigned char *b, int64_t i, int *len) {
+    uint32_t c = b[i];
+    *len = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+    if (*len > 1) c &= 0x7F >> *len;
+    for (int k = 1; k < *len; k++) c = (c << 6) | (b[i + k] & 0x3F);
+    return c;
+}
+
+/* Unicode White_Space, as the prelude defines it. */
+static int white(uint32_t c) {
+    return (c >= 9 && c <= 13) || c == 32 || c == 133 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) ||
+           c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288;
+}
+
+static obj *trimmed(const obj *s, int front, int back) {
+    const unsigned char *b = (const unsigned char *)bytes(s);
+    int64_t from = 0, to = blen(s);
+    int len;
+    while (front && from < to && white(scalar_at(b, from, &len))) from += len;
+    while (back && to > from) {
+        int64_t at = to - 1;
+        while (at > from && (b[at] & 0xC0) == 0x80) at--;
+        if (!white(scalar_at(b, at, &len))) break;
+        to = at;
+    }
+    return new_string((const char *)b + from, (size_t)(to - from));
+}
+
+obj *writ_str_trim(const obj *s) { return trimmed(s, 1, 1); }
+obj *writ_str_trim_start(const obj *s) { return trimmed(s, 1, 0); }
+obj *writ_str_trim_end(const obj *s) { return trimmed(s, 0, 1); }
+
+obj *writ_str_replace(const obj *s, const obj *old, const obj *new) {
+    buf out = {0};
+    int64_t start = 0, at;
+    while ((at = find_bytes(s, old, start)) >= 0) {
+        put(&out, bytes(s) + start, (size_t)(at - start));
+        put(&out, bytes(new), (size_t)blen(new));
+        start = at + blen(old);
+    }
+    put(&out, bytes(s) + start, (size_t)(blen(s) - start));
+    return finish(&out);
+}
+
+/* The prelude's simple case mappings: Latin-1, Greek (with tonos) and Cyrillic. */
+static uint32_t upper(uint32_t c) {
+    if ((c >= 97 && c <= 122) || (c >= 224 && c <= 254 && c != 247) || (c >= 945 && c <= 969 && c != 962) ||
+        (c >= 1072 && c <= 1103))
+        return c - 32;
+    if (c == 962) return 931;
+    if (c == 940) return 902;
+    if (c >= 941 && c <= 943) return c - 37;
+    if (c == 972) return 908;
+    if (c == 973 || c == 974) return c - 63;
+    if (c >= 1104 && c <= 1119) return c - 80;
+    return c;
+}
+
+static uint32_t lower(uint32_t c) {
+    if ((c >= 65 && c <= 90) || (c >= 192 && c <= 222 && c != 215) || (c >= 913 && c <= 937 && c != 930) ||
+        (c >= 1040 && c <= 1071))
+        return c + 32;
+    if (c == 902) return 940;
+    if (c >= 904 && c <= 906) return c + 37;
+    if (c == 908) return 972;
+    if (c == 910 || c == 911) return c + 63;
+    if (c >= 1024 && c <= 1039) return c + 80;
+    return c;
+}
+
+static void put_scalar(buf *b, uint32_t c) {
+    unsigned char u[4];
+    int len;
+    if (c < 0x80) u[0] = (unsigned char)c, len = 1;
+    else if (c < 0x800) u[0] = (unsigned char)(0xC0 | c >> 6), u[1] = (unsigned char)(0x80 | (c & 0x3F)), len = 2;
+    else if (c < 0x10000)
+        u[0] = (unsigned char)(0xE0 | c >> 12), u[1] = (unsigned char)(0x80 | ((c >> 6) & 0x3F)),
+        u[2] = (unsigned char)(0x80 | (c & 0x3F)), len = 3;
+    else
+        u[0] = (unsigned char)(0xF0 | c >> 18), u[1] = (unsigned char)(0x80 | ((c >> 12) & 0x3F)),
+        u[2] = (unsigned char)(0x80 | ((c >> 6) & 0x3F)), u[3] = (unsigned char)(0x80 | (c & 0x3F)), len = 4;
+    put(b, (const char *)u, (size_t)len);
+}
+
+static obj *mapped(const obj *s, uint32_t (*f)(uint32_t)) {
+    const unsigned char *b = (const unsigned char *)bytes(s);
+    buf out = {0};
+    int len;
+    for (int64_t i = 0; i < blen(s); i += len) put_scalar(&out, f(scalar_at(b, i, &len)));
+    return finish(&out);
+}
+
+obj *writ_str_to_upper(const obj *s) { return mapped(s, upper); }
+obj *writ_str_to_lower(const obj *s) { return mapped(s, lower); }
+
 /* `text.codes()`: the scalar values, as Int words. */
 obj *writ_str_codes(const obj *s, const writ_desc *list) {
     obj *l = writ_list_new(list, writ_str_len(s));
@@ -835,17 +1011,7 @@ obj *writ_str_from_codes(const obj *list, const writ_desc *some, obj *none) {
             free(b.data);
             return none;
         }
-        unsigned char u[4];
-        int len;
-        if (c < 0x80) u[0] = (unsigned char)c, len = 1;
-        else if (c < 0x800) u[0] = (unsigned char)(0xC0 | c >> 6), u[1] = (unsigned char)(0x80 | (c & 0x3F)), len = 2;
-        else if (c < 0x10000)
-            u[0] = (unsigned char)(0xE0 | c >> 12), u[1] = (unsigned char)(0x80 | ((c >> 6) & 0x3F)),
-            u[2] = (unsigned char)(0x80 | (c & 0x3F)), len = 3;
-        else
-            u[0] = (unsigned char)(0xF0 | c >> 18), u[1] = (unsigned char)(0x80 | ((c >> 12) & 0x3F)),
-            u[2] = (unsigned char)(0x80 | ((c >> 6) & 0x3F)), u[3] = (unsigned char)(0x80 | (c & 0x3F)), len = 4;
-        put(&b, (const char *)u, (size_t)len);
+        put_scalar(&b, (uint32_t)c);
     }
     obj *o = writ_alloc(some, 1);
     o->slots[0] = (int64_t)finish(&b);
@@ -1356,6 +1522,20 @@ obj *writ_list_push(const obj *l, int64_t item) {
     m->slots[2 + n] = item;
     m->slots[0] = n + 1;
     return m;
+}
+
+/* Appends a new string to a fresh list the caller owns; the list takes the string's only reference. */
+static obj *push_text(obj *l, const char *b, int64_t n) {
+    int64_t len = l->slots[0];
+    if (len == l->slots[1]) {
+        int64_t cap = len < 4 ? 4 : len * 2;
+        l = realloc(l, sizeof(obj) + (size_t)(2 + cap) * sizeof(int64_t));
+        if (!l) out_of_memory();
+        l->slots[1] = cap;
+    }
+    l->slots[2 + len] = (int64_t)new_string(b, (size_t)n);
+    l->slots[0] = len + 1;
+    return l;
 }
 
 /* `list.push(item)` where the caller gives up `list`: when no one else holds

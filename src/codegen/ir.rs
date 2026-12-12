@@ -174,6 +174,13 @@ impl Site {
 /// result is owned by the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RtOp {
+    /// A runtime function taking the arguments as they are (plus, when `list`
+    /// is set, the descriptor of the list it builds): it returns an object, an
+    /// `Int` word, or a `Bool` as 0 or 1.
+    Native {
+        name: &'static str,
+        list: Option<usize>,
+    },
     /// Unicode scalar values in a string.
     StrLen,
     /// `text.to_int()`, a `Result<Int, String>` of type `n`.

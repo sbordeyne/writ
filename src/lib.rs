@@ -23,6 +23,7 @@ pub mod resolve;
 pub mod review;
 pub mod span;
 pub mod suggest;
+pub(crate) mod text;
 pub mod token;
 pub mod types;
 pub mod verify;
