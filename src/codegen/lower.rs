@@ -5506,6 +5506,22 @@ impl<'e, 'a> Lowering<'e, 'a> {
         x: Operand,
         path: Operand,
     ) -> R<Operand> {
+        // A scalar is decoded in place: a call returning a `Result` would
+        // allocate one per field; a failure returns from this decoder alike.
+        if let CheckedTy::Named(def, args) = checked
+            && args.is_empty()
+            && matches!(
+                def.0.as_str(),
+                checked::INT | checked::FLOAT | checked::BOOL | checked::STRING
+            )
+        {
+            let inner = Decoding {
+                d: x,
+                path,
+                ..dec.clone()
+            };
+            return self.decode_body(cx, &inner, t, checked);
+        }
         let f = self.data_decoder(dec.at, t, checked, dec.text)?;
         let Ty::Obj(rt) = self.ir_ty(
             dec.at.module,
