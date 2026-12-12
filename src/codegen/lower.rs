@@ -6150,6 +6150,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let site = self.site(at.module, at.span);
         let mut values = Vec::new();
         let mut paths = Vec::new();
+        let in_order = self.entries_in_order(cx, dec, module, fields, entries.clone(), &site);
         for (i, f) in fields.iter().enumerate() {
             let key = crate::interp::document_name(f);
             let fc = self.env.lower(module, &f.ty).subst(map);
@@ -6157,53 +6158,81 @@ impl<'e, 'a> Lowering<'e, 'a> {
             let here = self.join_path(cx, path.clone(), Operand::Str(key.clone()), at)?;
             let found = cx.local(Ty::Obj(dec.doc.data));
             let has = cx.hold(Ty::Bool, Operand::Bool(false));
-            self.each(
-                cx,
-                entries.clone(),
-                Ty::Obj(dec.doc.entry),
-                &site,
-                |this, cx, e| {
-                    let k = cx.set(
-                        Ty::Str,
-                        Rvalue::Field {
-                            obj: e.clone(),
-                            ty: dec.doc.entry,
-                            variant: 0,
-                            index: 0,
-                        },
-                    );
-                    let site = this.site(at.module, at.span);
-                    let same = cx.set(
-                        Ty::Bool,
-                        Rvalue::Binary {
-                            op: Op::Eq,
-                            ty: Ty::Str,
-                            lhs: k,
-                            rhs: Operand::Str(key.clone()),
-                            site,
-                        },
-                    );
-                    let first = cx.set(Ty::Bool, Rvalue::Not(Operand::Local(has)));
-                    let both = this.both(cx, same, first);
-                    cx.emit(Stmt::If {
-                        cond: both,
-                        then: vec![
-                            Stmt::Set(
-                                found,
-                                Rvalue::Field {
-                                    obj: e,
-                                    ty: dec.doc.entry,
-                                    variant: 0,
-                                    index: 1,
-                                },
-                            ),
-                            Stmt::Set(has, Rvalue::Use(Operand::Bool(true))),
-                        ],
-                        els: Vec::new(),
-                    });
-                    Ok(())
-                },
-            )?;
+            // When the keys are the fields in order, field i is entry i: no search.
+            let (direct, ()) = cx.nested(|cx| {
+                let e = cx.set(
+                    Ty::Obj(dec.doc.entry),
+                    Rvalue::Runtime {
+                        op: RtOp::ListAt,
+                        args: vec![entries.clone(), Operand::Int(i as i128)],
+                    },
+                );
+                cx.emit(Stmt::Set(
+                    found,
+                    Rvalue::Field {
+                        obj: e,
+                        ty: dec.doc.entry,
+                        variant: 0,
+                        index: 1,
+                    },
+                ));
+                cx.emit(Stmt::Set(has, Rvalue::Use(Operand::Bool(true))));
+                Ok(())
+            })?;
+            let (search, ()) = cx.nested(|cx| {
+                self.each(
+                    cx,
+                    entries.clone(),
+                    Ty::Obj(dec.doc.entry),
+                    &site,
+                    |this, cx, e| {
+                        let k = cx.set(
+                            Ty::Str,
+                            Rvalue::Field {
+                                obj: e.clone(),
+                                ty: dec.doc.entry,
+                                variant: 0,
+                                index: 0,
+                            },
+                        );
+                        let site = this.site(at.module, at.span);
+                        let same = cx.set(
+                            Ty::Bool,
+                            Rvalue::Binary {
+                                op: Op::Eq,
+                                ty: Ty::Str,
+                                lhs: k,
+                                rhs: Operand::Str(key.clone()),
+                                site,
+                            },
+                        );
+                        let first = cx.set(Ty::Bool, Rvalue::Not(Operand::Local(has)));
+                        let both = this.both(cx, same, first);
+                        cx.emit(Stmt::If {
+                            cond: both,
+                            then: vec![
+                                Stmt::Set(
+                                    found,
+                                    Rvalue::Field {
+                                        obj: e,
+                                        ty: dec.doc.entry,
+                                        variant: 0,
+                                        index: 1,
+                                    },
+                                ),
+                                Stmt::Set(has, Rvalue::Use(Operand::Bool(true))),
+                            ],
+                            els: Vec::new(),
+                        });
+                        Ok(())
+                    },
+                )
+            })?;
+            cx.emit(Stmt::If {
+                cond: Operand::Local(in_order),
+                then: direct,
+                els: search,
+            });
             let value = cx.local(ft);
             let (then, ()) = cx.nested(|cx| {
                 let y = self.doc_try(cx, dec, ft, &fc, Operand::Local(found), here.clone())?;
@@ -6266,6 +6295,78 @@ impl<'e, 'a> Lowering<'e, 'a> {
             }
         }
         Ok(v)
+    }
+
+    /// Whether a table's first entries are the record's fields, in order: the
+    /// common case (SQL rows, documents written by Writ), checked once per table.
+    fn entries_in_order(
+        &mut self,
+        cx: &mut Cx,
+        dec: &Decoding,
+        _module: usize,
+        fields: &'a [FieldDecl],
+        entries: Operand,
+        site: &Site,
+    ) -> Local {
+        let n = cx.set(
+            Ty::Int,
+            Rvalue::Runtime {
+                op: RtOp::ListLen,
+                args: vec![entries.clone()],
+            },
+        );
+        let enough = cx.set(
+            Ty::Bool,
+            Rvalue::Binary {
+                op: Op::Ge,
+                ty: Ty::Int,
+                lhs: n,
+                rhs: Operand::Int(fields.len() as i128),
+                site: site.clone(),
+            },
+        );
+        let ok = cx.hold(Ty::Bool, enough);
+        for (i, f) in fields.iter().enumerate() {
+            let key = crate::interp::document_name(f);
+            let (then, ()) = cx
+                .nested(|cx| {
+                    let e = cx.set(
+                        Ty::Obj(dec.doc.entry),
+                        Rvalue::Runtime {
+                            op: RtOp::ListAt,
+                            args: vec![entries.clone(), Operand::Int(i as i128)],
+                        },
+                    );
+                    let k = cx.set(
+                        Ty::Str,
+                        Rvalue::Field {
+                            obj: e,
+                            ty: dec.doc.entry,
+                            variant: 0,
+                            index: 0,
+                        },
+                    );
+                    let same = cx.set(
+                        Ty::Bool,
+                        Rvalue::Binary {
+                            op: Op::Eq,
+                            ty: Ty::Str,
+                            lhs: k,
+                            rhs: Operand::Str(key),
+                            site: site.clone(),
+                        },
+                    );
+                    cx.emit(Stmt::Set(ok, Rvalue::Use(same)));
+                    Ok(())
+                })
+                .unwrap_or_default();
+            cx.emit(Stmt::If {
+                cond: Operand::Local(ok),
+                then,
+                els: Vec::new(),
+            });
+        }
+        ok
     }
 
     /// A decoded record's invariants: a failure becomes a `Data.Error` at the record.

@@ -112,3 +112,22 @@ test "data stays data" do
     let d: Result<Data, Json.Error> = Json.decode("[1, {\"a\": null}]")
     assert d.unwrap() == Data.List([Data.Int(1), Data.Table([Data.Entry { key: "a", value: Data.Null }])])
 end test
+
+pub record Pair
+    intent "Two numbers and an optional label."
+    a: Int
+    b: Int
+    label: Option<String>
+end Pair
+
+test "fields found in any order, the first of duplicates winning" do
+    let in_order: Result<Pair, Json.Error> = Json.decode("{\"a\": 1, \"b\": 2, \"label\": \"x\", \"extra\": 0}")
+    assert in_order == Ok(Pair { a: 1, b: 2, label: Some("x") })
+    let shuffled: Result<Pair, Json.Error> = Json.decode("{\"b\": 2, \"a\": 1}")
+    assert shuffled == Ok(Pair { a: 1, b: 2, label: None })
+    let entry = fn(k: String, v: Int) -> Data.Entry do Data.Entry { key: k, value: Data.Int(v) } end fn
+    let twice: Result<Pair, Data.Error> = Data.Table([entry("a", 1), entry("b", 2), entry("a", 9)]).decode()
+    assert twice == Ok(Pair { a: 1, b: 2, label: None })
+    let dup_first: Result<Pair, Data.Error> = Data.Table([entry("a", 1), entry("a", 9), entry("b", 2)]).decode()
+    assert dup_first == Ok(Pair { a: 1, b: 2, label: None })
+end test
