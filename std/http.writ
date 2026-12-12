@@ -202,10 +202,9 @@ impl Http.Headers
     pub fn without(self, name: String) -> Http.Headers
         intent "The headers without any of this name."
     do
-        let wanted = name.to_lower()
         var out: List<Http.Header> = List.empty()
         for h in self.items do
-            if h.name.to_lower() != wanted then
+            if not h.name.eq_ignore_case(name) then
                 out = out.push(h)
             end if
         end for
@@ -565,67 +564,67 @@ impl Http
     pub fn reason(status: Int) -> String
         intent "The reason phrase of a status code."
     do
-        let known = [
-            200,
-            201,
-            202,
-            204,
-            301,
-            302,
-            303,
-            304,
-            307,
-            308,
-            400,
-            401,
-            403,
-            404,
-            405,
-            409,
-            410,
-            413,
-            415,
-            422,
-            429,
-            500,
-            501,
-            502,
-            503,
-            504
-        ]
-        let names = [
-            "OK",
-            "Created",
-            "Accepted",
-            "No Content",
-            "Moved Permanently",
-            "Found",
-            "See Other",
-            "Not Modified",
-            "Temporary Redirect",
-            "Permanent Redirect",
-            "Bad Request",
-            "Unauthorized",
-            "Forbidden",
-            "Not Found",
-            "Method Not Allowed",
-            "Conflict",
-            "Gone",
-            "Content Too Large",
-            "Unsupported Media Type",
-            "Unprocessable Content",
-            "Too Many Requests",
-            "Internal Server Error",
-            "Not Implemented",
-            "Bad Gateway",
-            "Service Unavailable",
+        match status
+        case 200 then
+            "OK"
+        case 201 then
+            "Created"
+        case 202 then
+            "Accepted"
+        case 204 then
+            "No Content"
+        case 301 then
+            "Moved Permanently"
+        case 302 then
+            "Found"
+        case 303 then
+            "See Other"
+        case 304 then
+            "Not Modified"
+        case 307 then
+            "Temporary Redirect"
+        case 308 then
+            "Permanent Redirect"
+        case 400 then
+            "Bad Request"
+        case 401 then
+            "Unauthorized"
+        case 403 then
+            "Forbidden"
+        case 404 then
+            "Not Found"
+        case 405 then
+            "Method Not Allowed"
+        case 409 then
+            "Conflict"
+        case 410 then
+            "Gone"
+        case 413 then
+            "Content Too Large"
+        case 415 then
+            "Unsupported Media Type"
+        case 422 then
+            "Unprocessable Content"
+        case 429 then
+            "Too Many Requests"
+        case 500 then
+            "Internal Server Error"
+        case 501 then
+            "Not Implemented"
+        case 502 then
+            "Bad Gateway"
+        case 503 then
+            "Service Unavailable"
+        case 504 then
             "Gateway Timeout"
-        ]
-        for i in 0..known.len() do
-            if known.at(i) == status then
-                return names.at(i)
-            end if
-        end for
+        case _ then
+            Http.reason_class(status)
+        end match
+    end reason
+
+    fn reason_class(status: Int) -> String
+        intent "The class of a status code without a phrase of its own."
+    do
         if status < 200 then
             "Informational"
         else if status < 300 then
@@ -637,7 +636,7 @@ impl Http
         else
             "Server Error"
         end if
-    end reason
+    end reason_class
 
     pub fn parse_request(bytes: Bytes) -> Result<Http.Request, Http.Problem>
         intent "An HTTP/1.1 request as it arrives: request line, headers up to an empty line, and a body of Content-Length bytes. The URL is rebuilt from the Host header."
@@ -717,11 +716,17 @@ impl Http
     pub fn write_response(response: Http.Response, head_only: Bool) -> Bytes
         intent "The response as HTTP/1.1 sends it, with Content-Length; head_only leaves the body out (for HEAD). The connection stays open for the client's next request unless the request or a Connection: close header in response says otherwise."
     do
-        var text = f"HTTP/1.1 {response.status} {Http.reason(response.status)}\r\n"
-        for h in response.headers.without("Content-Length").items do
-            text = text + h.name + ": " + h.value + "\r\n"
+        var parts = [f"HTTP/1.1 {response.status} {Http.reason(response.status)}\r\n"]
+        for h in response.headers.items do
+            if not h.name.eq_ignore_case("Content-Length") then
+                parts = parts.push(h.name)
+                parts = parts.push(": ")
+                parts = parts.push(h.value)
+                parts = parts.push("\r\n")
+            end if
         end for
-        text = text + f"Content-Length: {response.body.len()}\r\n\r\n"
+        parts = parts.push(f"Content-Length: {response.body.len()}\r\n\r\n")
+        let text = parts.join("")
         if head_only then
             text.to_bytes()
         else
@@ -861,6 +866,12 @@ impl Http
         intent "The parameters when the path fits the pattern's segments."
     do
         note "Parameters are gathered in lists and become a map only on a match: most routes do not match."
+        if segments.len() != path.len() and segments.len() > 0 then
+            let last = segments.at(segments.len() - 1)
+            if last != "{$}" and not last.ends_with("...}") then
+                return None
+            end if
+        end if
         var keys: List<String> = List.empty()
         var values: List<String> = List.empty()
         for k in 0..segments.len() do
