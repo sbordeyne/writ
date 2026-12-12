@@ -3435,6 +3435,14 @@ impl<'e, 'a> Lowering<'e, 'a> {
             if let (true, Some(place)) = (*mutable, by_slot[slot]) {
                 places.push(place);
                 back.push(cx.local(cx.locals[bound[slot]]));
+                // As for `var self`: the argument is written back after the call, so until
+                // then the callee holds the only reference and can update it in place.
+                if matches!(place.kind, ExprKind::Name(_))
+                    && let Ok(l) = self.place(cx, place.span)
+                    && cx.locals[l].is_heap()
+                {
+                    cx.emit(Stmt::Set(l, Rvalue::Use(Operand::Null)));
+                }
             }
         }
         places
