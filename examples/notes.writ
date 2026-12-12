@@ -1,7 +1,11 @@
+use std.cli.Cli
+use std.console.Console
 use std.db.Db
+use std.env.Env
 use std.http.Http
 use std.log.Log
 use std.net.Net
+use std.time.Clock
 
 pub fn filled(text: String) -> Bool
     intent "True for text that is not empty or only spaces."
@@ -90,15 +94,42 @@ do
     )
 end api
 
-pub fn main(listen: Net.Listen, db: Db.Write, log: Log) -> Result<Unit, String>
-    intent "Serves the notes API on port 8080 until stopped."
+pub record Flags
+    intent "The command line: the port to listen on, and how many requests a client may make in a burst and then each second."
+    port: Int where 1..65_536
+    burst: Int where >= 1
+    per_second: Int where >= 1
+end Flags
+
+pub fn main(
+    env: Env,
+    console: Console,
+    clock: Clock,
+    listen: Net.Listen,
+    db: Db.Write,
+    log: Log
+) -> Result<Unit, String>
+    intent "Serves the notes API until stopped, limiting each client's request rate."
 do
-    log.info(message: "listening", fields: [Log.field(name: "port", value: 8_080)])
-    Http.serve(
+    let defaults = Flags { port: 8_080, burst: 20, per_second: 5 }
+    let flags = match Cli.parse(args: env.args(), defaults: defaults)
+    case Ok(f) then
+        f
+    case Err(Cli.Error.Help) then
+        console.print(Cli.help(usage: "notes [flags]", about: "A JSON API for notes.", defaults: defaults))
+        return Ok(Unit)
+    case Err(e) then
+        return Err(e.message())
+    end match
+    log.info(message: "listening", fields: [Log.field(name: "port", value: flags.port)])
+    let app = Http.chain(handler: api(db: db, log: log).handler(), middleware: [Http.logging(log), Http.compress()])
+    Http.serve_state(
         listen: listen,
-        port: 8_080,
-        handler: Http.chain(handler: api(db: db, log: log).handler(), middleware: [Http.logging(log), Http.compress()])
-    )
+        port: flags.port,
+        state: Http.Limiter.new(capacity: flags.burst, per_second: flags.per_second),
+        handler: fn(limiter, req) do limiter.handle(req: req, now: clock.now(), next: app) end fn
+    )?
+    Ok(Unit)
 end main
 
 fn call(app: Http.Router, method: String, target: String, body: String) -> Http.Response
