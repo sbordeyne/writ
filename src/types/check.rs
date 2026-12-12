@@ -145,6 +145,8 @@ struct Fcx<'e, 'a, 'o> {
     receiver: Option<(Span, bool)>,
     /// Locals in scope, innermost frame last: (name, id).
     frames: Vec<Vec<(String, String)>>,
+    /// Index in `frames` of the first frame of each enclosing lambda.
+    lambda_frames: Vec<usize>,
     holes: Vec<PendingHole>,
     /// Unannotated `let` bindings, checked for unsolved types at the end: (name, span, type).
     inferred_lets: Vec<(String, Span, Ty)>,
@@ -171,6 +173,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             in_test: false,
             receiver: None,
             frames: vec![Vec::new()],
+            lambda_frames: Vec::new(),
             holes: Vec::new(),
             obligations: Vec::new(),
             inferred_lets: Vec::new(),
@@ -207,6 +210,17 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         if let Some(frame) = self.frames.last_mut() {
             frame.push((name.to_string(), id));
         }
+    }
+
+    /// Whether local `id` was bound outside the innermost enclosing lambda.
+    fn captured(&self, id: &str) -> bool {
+        let Some(&lambda) = self.lambda_frames.last() else {
+            return false;
+        };
+        self.frames
+            .iter()
+            .rposition(|f| f.iter().any(|(_, i)| i == id))
+            .is_some_and(|i| i < lambda)
     }
 
     fn scoped<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
@@ -659,6 +673,19 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             }
         };
         let kind = self.env.modules[self.m].local_kinds.get(&def.0).copied();
+        if let Some(why) = &why
+            && self.captured(&def.0)
+        {
+            // Plain assignments are reported by the resolver.
+            let message = format!(
+                "{why}, but `{name}` is captured by this lambda, which gets its own copy: the change is lost outside, and the copy starts afresh at each call"
+            );
+            let d = Diagnostic::error(codes::CAPTURED_ASSIGNMENT, root.span, message).with_help(
+                "return the new value from the lambda instead, or keep the state in a capability (a `Clock`, a `Db` table)",
+            );
+            self.report(d);
+            return;
+        }
         if matches!(kind, Some("var" | "var_param")) {
             return;
         }
@@ -1058,6 +1085,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             }
         }
         self.scoped(|fx| {
+            fx.lambda_frames.push(fx.frames.len() - 1);
             let mut tys = Vec::new();
             for (i, p) in params.iter().enumerate() {
                 let t = match (&p.ty, &expected_params) {
@@ -1082,6 +1110,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             fx.rets.push(r.clone());
             fx.block(body, Some(&r));
             fx.rets.pop();
+            fx.lambda_frames.pop();
             Ty::Fn(tys, Box::new(r))
         })
     }

@@ -31,7 +31,7 @@ modules that import it.
 | `E0203` | error | Conflicting or ambiguous name: an import that clashes with a declaration or with another import, or an unqualified pattern constructor that is a variant of several enums in scope | – |
 | `E0204` | error | Unknown module, in a `use` or as a path prefix | replace with the closest module, when exactly one is close |
 | `E0205` | error | Duplicate definition in one scope: two items, two fields of a record or variant | – |
-| `E0206` | error | Assignment, inside a lambda, to a variable the lambda captured: the lambda has its own copy, so the change is lost | – |
+| `E0206` | error | Assignment, `var self` call or `var` argument, inside a lambda, changing a variable the lambda captured: the lambda has its own copy, so the change is lost | – |
 | `W0200` | warning | Unused import | remove the `use` line |
 | `W0201` | warning | Unused variable: `let`, `var`, a `for` variable or a pattern binding. Parameters are part of a signature and are never reported. | replace a pattern or loop binding with `_`; a `let` has no automatic fix, since removing it could drop a side effect |
 

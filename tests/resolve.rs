@@ -345,3 +345,9 @@ fn assigning_a_captured_variable_is_an_error() {
     let nested = "fn f() -> Int\ndo\n    let g = fn() do\n        var n = 0\n        let h = fn() do\n            n = 1\n            n\n        end fn\n        h()\n    end fn\n    g()\nend f\n";
     assert_eq!(codes(nested), vec!["E0206"]);
 }
+
+#[test]
+fn changing_a_captured_variable_through_var_self_is_an_error() {
+    let src = "record C\n    n: Int\nend C\n\nimpl C\n    fn bump(var self)\n    do\n        self.n = self.n + 1\n    end bump\nend impl\n\nfn f() -> Int\ndo\n    var c = C { n: 0 }\n    let g = fn() do\n        c.bump()\n        var own = c\n        own.bump()\n        own.n\n    end fn\n    g() + c.n\nend f\n";
+    assert_eq!(codes(src), vec!["E0206"], "{src}");
+}
