@@ -252,3 +252,55 @@ test "a precondition through an interface" do
     let item: Labelled = Crate { value: true, size: 1 }
     assert item.scaled(by: 0) == 0
 end test
+
+pub interface Glimpsed
+    intent "Can be glimpse."
+
+    fn glimpse(self) -> String
+        intent "A short form."
+end Glimpsed
+
+impl Glimpsed for Int
+    fn glimpse(self) -> String
+    do
+        f"#{self}"
+    end glimpse
+end impl
+
+impl Glimpsed for String
+    fn glimpse(self) -> String
+    do
+        f"'{self}'"
+    end glimpse
+end impl
+
+pub record Spot
+    intent "A point."
+    x: Int
+end Spot
+
+impl Glimpsed for Spot
+    fn glimpse(self) -> String
+    do
+        f"pt {self.x}"
+    end glimpse
+end impl
+
+fn all_glimpse(items: List<Glimpsed>) -> String
+    intent "Joined."
+do
+    items.map(fn(i) do i.glimpse() end fn).join(", ")
+end all_glimpse
+
+test "primitives as interface values" do
+    let one: Glimpsed = 3
+    assert one.glimpse() == "#3"
+    assert all_glimpse([1, "a", Spot { x: 2 }]) == "#1, 'a', pt 2"
+end test
+
+test "a boxed value shows as itself" do
+    let v: Glimpsed = 7
+    let w: Glimpsed = "x"
+    assert all_glimpse([v, w]) == "#7, 'x'"
+    assert v == w
+end test

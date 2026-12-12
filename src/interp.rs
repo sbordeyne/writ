@@ -601,11 +601,16 @@ impl<'e, 'a> Interp<'e, 'a> {
                     )
                 {
                     let (a, b) = (self.expr(f, lhs)?, self.expr(f, rhs)?);
-                    let show = |v: &Value| match v {
-                        Value::Str(s) => format!("\"{s}\""),
+                    let text = |side: &Expr| {
+                        self.env.modules[m].types.get(&side.span).is_some_and(
+                            |t| matches!(t, Ty::Named(d, _) if d.0 == crate::types::ty::STRING),
+                        )
+                    };
+                    let show = |v: &Value, quoted: bool| match v {
+                        Value::Str(s) if quoted => format!("\"{s}\""),
                         _ => v.to_string(),
                     };
-                    let shown = (show(&a), show(&b));
+                    let shown = (show(&a, text(lhs)), show(&b, text(rhs)));
                     if self.apply_binary(*op, a, b, m, e.span)? != Value::Bool(true) {
                         return fail(
                             format!(

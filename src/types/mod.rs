@@ -53,6 +53,9 @@ pub struct TypeOutput {
     pub types: HashMap<Span, Ty>,
     /// Method and field names after a `.`, and what each one names (`bank::Ledger::find`).
     pub method_refs: Vec<(Span, crate::resolve::DefId)>,
+    /// Expressions of a primitive type accepted as an interface value, by
+    /// span: compiled code boxes them there.
+    pub coercions: HashMap<Span, Ty>,
 }
 
 /// Type checks every module marked `check`; one output per input, in order.

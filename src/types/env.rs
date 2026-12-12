@@ -54,6 +54,8 @@ pub(crate) struct ModuleEnv<'a> {
     pub local_kinds: HashMap<String, &'static str>,
     /// The type of each expression, once the module is type checked.
     pub types: HashMap<Span, Ty>,
+    /// Primitive values accepted as interface values, by span.
+    pub coercions: HashMap<Span, Ty>,
 }
 
 pub(crate) struct ImplInfo<'a> {
@@ -127,6 +129,7 @@ impl<'a> Env<'a> {
                 refs,
                 local_kinds,
                 types: HashMap::new(),
+                coercions: HashMap::new(),
             });
         }
         for (i, m) in inputs.iter().enumerate() {
@@ -147,6 +150,7 @@ impl<'a> Env<'a> {
     pub(crate) fn with_types(mut self, typed: &mut [super::TypeOutput]) -> Self {
         for (m, out) in self.modules.iter_mut().zip(typed) {
             m.types = std::mem::take(&mut out.types);
+            m.coercions = std::mem::take(&mut out.coercions);
         }
         self
     }

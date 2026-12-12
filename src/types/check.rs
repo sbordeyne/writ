@@ -240,6 +240,10 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             && matches!(&a, Ty::Named(..) | Ty::Param(..))
             && self.env.satisfies(&a, xd)
         {
+            if matches!(&a, Ty::Named(ad, _) if [ty::INT, ty::FLOAT, ty::BOOL, ty::STRING].contains(&ad.0.as_str()))
+            {
+                self.out.coercions.insert(span, a.clone());
+            }
             if self.env.uses_self(xd) {
                 let name = ty::short_name(xd);
                 let message = format!(

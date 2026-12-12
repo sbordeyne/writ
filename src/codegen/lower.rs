@@ -96,6 +96,17 @@ pub(crate) struct Lowering<'e, 'a> {
     dispatchers: Vec<Dispatcher>,
 }
 
+/// One type a dispatcher tests for, and the method it calls for it.
+struct Target<'a> {
+    ty: usize,
+    module: usize,
+    sig: &'a FnSig,
+    body: &'a Block,
+    subst: Subst,
+    /// The primitive inside the box, when the type is a box.
+    primitive: Option<Ty>,
+}
+
 /// A function choosing the method of an interface value's type at run time,
 /// for an interface some generic type implements.
 struct Dispatcher {
@@ -582,7 +593,8 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     matches!(
                         self.env.items.get(t),
                         Some(Item::Record { .. } | Item::Enum { .. })
-                    )
+                    ) || [checked::INT, checked::FLOAT, checked::BOOL, checked::STRING]
+                        .contains(&t.0.as_str())
                 });
                 if !heap {
                     let by = imp.target.as_ref().map_or("?", |t| short(&t.0));
@@ -633,6 +645,14 @@ impl<'e, 'a> Lowering<'e, 'a> {
             variants,
         };
         Ok(Ty::Obj(id))
+    }
+
+    /// The type interned under `key`, interning `t` the first time.
+    fn interned(&mut self, key: String, t: ObjType) -> usize {
+        match self.type_ids.get(&key) {
+            Some(&id) => id,
+            None => self.intern(key, t),
+        }
     }
 
     fn intern(&mut self, key: String, t: ObjType) -> usize {
@@ -1952,7 +1972,52 @@ impl<'e, 'a> Lowering<'e, 'a> {
 
     // ------------------------------------------------------------ expressions
 
+    /// The value of `e`, boxed when the checker accepted a primitive there
+    /// as an interface value.
     fn expr(&mut self, cx: &mut Cx, e: &'a Expr) -> R<Operand> {
+        let v = self.expr_inner(cx, e)?;
+        let coerced = self.env.modules[cx.module].coercions.get(&e.span).cloned();
+        match coerced {
+            Some(CheckedTy::Named(def, _)) => {
+                let (bx, _) = self.box_type(&def.0);
+                Ok(cx.set(
+                    Ty::Obj(bx),
+                    Rvalue::New {
+                        ty: bx,
+                        variant: 0,
+                        fields: vec![v],
+                    },
+                ))
+            }
+            _ => Ok(v),
+        }
+    }
+
+    /// The box holding a primitive (`Int`, `Float`, `Bool`, `String`) as an
+    /// interface value, and the primitive's type.
+    fn box_type(&mut self, def: &str) -> (usize, Ty) {
+        let inner = match def {
+            checked::INT => Ty::Int,
+            checked::FLOAT => Ty::Float,
+            checked::BOOL => Ty::Bool,
+            _ => Ty::Str,
+        };
+        let id = self.interned(
+            format!("box {def}"),
+            ObjType::Data {
+                name: String::new(),
+                def: def.to_string(),
+                record: true,
+                variants: vec![Variant {
+                    name: String::new(),
+                    fields: vec![("0".to_string(), inner)],
+                }],
+            },
+        );
+        (id, inner)
+    }
+
+    fn expr_inner(&mut self, cx: &mut Cx, e: &'a Expr) -> R<Operand> {
         let m = cx.module;
         match &e.kind {
             ExprKind::Lit(Lit::Int(t)) => match crate::interp::parse_int(t) {
@@ -3418,11 +3483,24 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 body: (!meth.external).then_some(&meth.decl.body),
                 generics: Vec::new(),
             };
-            let Ty::Obj(t) =
-                self.ir_ty(m, e.span, &CheckedTy::Named(target.clone(), Vec::new()))?
-            else {
-                return Err(self.unsupported(m, e.span, "this interface"));
-            };
+            let (t, unboxed) =
+                match self.ir_ty(m, e.span, &CheckedTy::Named(target.clone(), Vec::new()))? {
+                    Ty::Obj(t) => (t, None),
+                    _ if meth
+                        .decl
+                        .sig
+                        .params
+                        .iter()
+                        .any(|p| matches!(p, Param::VarSelf(_))) =>
+                    {
+                        let what = "a `var self` method of a primitive through an interface";
+                        return Err(self.unsupported(m, e.span, what));
+                    }
+                    _ => {
+                        let (bx, inner) = self.box_type(&target.0);
+                        (bx, Some(inner))
+                    }
+                };
             let (stmts, ()) = cx.nested(|cx| {
                 let is = cx.set(
                     Ty::Bool,
@@ -3435,13 +3513,28 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     },
                 );
                 let (then, ()) = cx.nested(|cx| {
+                    let (recv, recv_ty) = match unboxed {
+                        Some(inner) => {
+                            let field = Rvalue::Field {
+                                obj: Operand::Local(recv_local),
+                                ty: t,
+                                variant: 0,
+                                index: 0,
+                            };
+                            let Operand::Local(u) = cx.set(inner, field) else {
+                                unreachable!("cx.set gives a local")
+                            };
+                            (u, inner)
+                        }
+                        None => (recv_local, Ty::Obj(t)),
+                    };
                     let call = MethodCall {
                         e,
                         base,
                         args,
                         owner: &target,
-                        recv: recv_local,
-                        recv_ty: Ty::Obj(t),
+                        recv,
+                        recv_ty,
                         ret,
                     };
                     let r = self.invoke_method(cx, &call, &method, values.clone(), Subst::new())?;
@@ -3523,7 +3616,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         let mut params = vec![recv_ty];
         params.extend(ordered.iter().map(|(_, t)| *t));
         let key = format!("dispatch#{}#{}#{params:?}#{ret:?}", owner.0, name.name);
-        let closure_ty = self.intern(
+        let closure_ty = self.interned(
             format!("{key} closure"),
             ObjType::Closure {
                 captures: Vec::new(),
@@ -3552,7 +3645,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 func
             }
         };
-        let fn_ty = self.intern(
+        let fn_ty = self.interned(
             format!("{key} fn"),
             ObjType::Fn {
                 params: params.clone(),
@@ -3591,7 +3684,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             )
         };
         self.dispatchers[i].built = self.types.len();
-        let mut targets: Vec<(usize, usize, &'a FnSig, &'a Block, Subst)> = Vec::new();
+        let mut targets: Vec<Target<'a>> = Vec::new();
         let impls: Vec<_> = self
             .env
             .impls
@@ -3608,6 +3701,9 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 problem = Some(self.unsupported(module, span, "an `extern` interface method"));
                 continue;
             }
+            let primitive = [checked::INT, checked::FLOAT, checked::BOOL, checked::STRING]
+                .contains(&target.0.as_str())
+                .then(|| self.box_type(&target.0).1);
             let instances: Vec<usize> = (0..self.types.len())
                 .filter(
                     |t| matches!(&self.types[*t], ObjType::Data { def, .. } if *def == target.0),
@@ -3630,7 +3726,14 @@ impl<'e, 'a> Lowering<'e, 'a> {
                         &mut subst,
                     );
                 }
-                targets.push((t, imp_module, &meth.decl.sig, &meth.decl.body, subst));
+                targets.push(Target {
+                    ty: t,
+                    module: imp_module,
+                    sig: &meth.decl.sig,
+                    body: &meth.decl.body,
+                    subst,
+                    primitive,
+                });
             }
         }
         let mut cx = Cx::new(module);
@@ -3649,19 +3752,39 @@ impl<'e, 'a> Lowering<'e, 'a> {
             site: Site::applied(),
         }];
         let site = self.site(module, span);
-        for (t, imp_module, sig, body, subst) in targets.into_iter().rev() {
+        for target in targets.into_iter().rev() {
+            let Target {
+                ty: t,
+                module: imp_module,
+                sig,
+                body,
+                subst,
+                primitive,
+            } = target;
             let key = format!("{}#{method}{}#dispatched", t, subst_key(&subst));
             self.prologue = true;
-            let callee = self.lower_fn(key, imp_module, sig, body, Some(Ty::Obj(t)), subst);
+            let self_ty = primitive.unwrap_or(Ty::Obj(t));
+            let callee = self.lower_fn(key, imp_module, sig, body, Some(self_ty), subst);
             self.prologue = false;
             cx.callees.insert(callee);
             let (then, ()) = cx
                 .nested(|cx| {
+                    let mut args: Vec<Operand> =
+                        ps[1..].iter().map(|l| Operand::Local(*l)).collect();
+                    if let Some(inner) = primitive {
+                        let field = Rvalue::Field {
+                            obj: args[0].clone(),
+                            ty: t,
+                            variant: 0,
+                            index: 0,
+                        };
+                        args[0] = cx.set(inner, field);
+                    }
                     let r = cx.set(
                         ret,
                         Rvalue::Call {
                             func: callee,
-                            args: ps[1..].iter().map(|l| Operand::Local(*l)).collect(),
+                            args,
                             site: site.clone(),
                             back: Vec::new(),
                         },

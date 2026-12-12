@@ -628,6 +628,8 @@ static void put_obj(buf *b, const obj *o) {
             put_value(b, item_kind(o), o->slots[2 + i]);
         }
         put(b, "]", 1);
+    } else if (d->positional && d->name_len == 0) {
+        put_value(b, d->kinds[0], o->slots[0]); /* a boxed primitive shows as itself */
     } else {
         put(b, d->name, (size_t)d->name_len);
         if (d->nfields == 0) return;

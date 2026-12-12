@@ -154,7 +154,7 @@ fn tests_outside_the_compiled_subset_are_skipped_with_the_reason() {
     if !have_cc() {
         return;
     }
-    let src = "interface Named\n    intent \"Has a name.\"\n\n    fn name(self) -> String\n        intent \"The name.\"\nend Named\n\nimpl Named for Int\n    fn name(self) -> String\n    do\n        \"int\"\n    end name\nend impl\n\nfn show(x: Named) -> String\ndo\n    x.name()\nend show\n\ntest \"values\" do\n    assert show(3) == \"int\"\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
+    let src = "interface Bumped\n    intent \"Can grow.\"\n\n    fn bump(var self)\n        intent \"One more.\"\nend Bumped\n\nimpl Bumped for Int\n    fn bump(var self)\n    do\n        self = self + 1\n    end bump\nend impl\n\ntest \"values\" do\n    var x: Bumped = 3\n    x.bump()\nend test\n\ntest \"numbers\" do\n    assert 1 + 1 == 2\nend test\n";
     let compiled = outcomes(src, Some(Compiler::Cranelift));
     assert_eq!(compiled[0].0, "values");
     assert!(
@@ -282,13 +282,13 @@ fn build_reports_what_it_cannot_compile_as_e0600() {
         return;
     }
     let dir = Dir::new("net");
-    let src = "interface Named\n    intent \"Has a name.\"\n\n    fn name(self) -> String\n        intent \"The name.\"\nend Named\n\nimpl Named for Int\n    fn name(self) -> String\n    do\n        \"int\"\n    end name\nend impl\n\nfn show(x: Named) -> String\ndo\n    x.name()\nend show\n\npub fn main()\n    intent \"Shows a name.\"\ndo\n    assert show(3) == \"int\"\nend main\n";
+    let src = "interface Bumped\n    intent \"Can grow.\"\n\n    fn bump(var self)\n        intent \"One more.\"\nend Bumped\n\nimpl Bumped for Int\n    fn bump(var self)\n    do\n        self = self + 1\n    end bump\nend impl\n\npub fn main()\n    intent \"Bumps.\"\ndo\n    var x: Bumped = 3\n    x.bump()\nend main\n";
     let out = writ_build(&dir.0, src, &[]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains(
-            "error[E0600]: `writ build` cannot compile an interface implemented by `Int` yet"
+            "error[E0600]: `writ build` cannot compile a `var self` method of a primitive through an interface yet"
         ),
         "{stderr}"
     );
