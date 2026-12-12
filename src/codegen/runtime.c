@@ -1,7 +1,8 @@
 /* Writ runtime for compiled programs: reference-counted heap values, failure
  * messages, capabilities and the entry point. Compiled with -DWRIT_TESTS for
  * `writ test --compiled`, where the program runs the test whose number is
- * argv[1] and reports on stdout.
+ * argv[1] and reports on stdout. Compiled with -DWRIT_SQLITE (and linked with
+ * -lsqlite3) for programs that use the `Sql` capability.
  *
  * Every heap object starts with a count and a descriptor. A negative count
  * marks a static object (literals, unit variants) that is never freed. */
@@ -1713,6 +1714,295 @@ obj *writ_db_erase(obj *name, obj *key) {
     return new_string("", 0);
 }
 
+/* ------------------------------------------------------------ SQLite */
+
+/* `std.sql`: connections by path, opened by `writ_sql_connect`; a database
+ * handle is its path. In tests every path is a fresh in-memory database.
+ * Compiled with -DWRIT_SQLITE (and -lsqlite3) only for programs that use
+ * `Sql`, so others need no SQLite at all. */
+#ifdef WRIT_SQLITE
+#include <sqlite3.h>
+
+static obj **sql_paths;
+static sqlite3 **sql_conns;
+static size_t sql_count;
+
+static sqlite3 *sql_find(const obj *path) {
+    for (size_t i = 0; i < sql_count; i++)
+        if (!writ_str_cmp(sql_paths[i], path)) return sql_conns[i];
+    return NULL;
+}
+
+static char *sql_c_string(const obj *s) {
+    char *c = malloc((size_t)blen(s) + 1);
+    if (!c) out_of_memory();
+    memcpy(c, bytes(s), (size_t)blen(s));
+    c[blen(s)] = 0;
+    return c;
+}
+
+obj *writ_sql_connect(const obj *path) {
+    if (sql_find(path)) return new_string("", 0);
+#ifdef WRIT_TESTS
+    char *name = strdup(":memory:");
+    if (!name) out_of_memory();
+#else
+    char *name = sql_c_string(path);
+#endif
+    sqlite3 *db = NULL;
+    int rc = sqlite3_open_v2(name, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL);
+    free(name);
+    if (rc != SQLITE_OK) {
+        buf m = {0};
+        const char *why = db ? sqlite3_errmsg(db) : sqlite3_errstr(rc);
+        put(&m, "cannot open ", 12);
+        put(&m, bytes(path), (size_t)blen(path));
+        put(&m, ": ", 2);
+        put(&m, why, strlen(why));
+        sqlite3_close(db);
+        return finish(&m);
+    }
+    sql_paths = realloc(sql_paths, (sql_count + 1) * sizeof(obj *));
+    sql_conns = realloc(sql_conns, (sql_count + 1) * sizeof(sqlite3 *));
+    if (!sql_paths || !sql_conns) out_of_memory();
+    writ_retain((obj *)path);
+    sql_paths[sql_count] = (obj *)path;
+    sql_conns[sql_count++] = db;
+    return new_string("", 0);
+}
+
+/* The Int word for a 64-bit integer, big when it does not fit a word. */
+static int64_t int_word(int64_t v) {
+    if (v >= -((int64_t)1 << 62) && v < ((int64_t)1 << 62)) return (int64_t)((uint64_t)v << 1);
+    uint64_t m = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+    uint32_t d[2] = {(uint32_t)m, (uint32_t)(m >> 32)};
+    return pack(v < 0, d, 2);
+}
+
+/* An Int word known to fit in 64 bits (`std.sql` checks parameters). */
+static int64_t word_i64(int64_t w) {
+    if (!IS_BIG(w)) return w >> 1;
+    __int128 x = 0;
+    small_enough(w, &x);
+    return (int64_t)x;
+}
+
+typedef struct sql_lists {
+    obj *columns, *kinds, *ints, *floats, *texts, *blobs;
+} sql_lists;
+
+/* Adds an item the caller owns: the list takes it. */
+static void sql_add(obj **list, int64_t item) {
+    *list = writ_list_push_owned(*list, item);
+    writ_release(slot_obj(item_kind(*list), item));
+}
+
+static void sql_empty(sql_lists *l, const writ_desc *const *d) {
+    l->columns = writ_list_new(d[1], 0);
+    l->kinds = writ_list_new(d[2], 0);
+    l->ints = writ_list_new(d[2], 0);
+    l->floats = writ_list_new(d[3], 0);
+    l->texts = writ_list_new(d[1], 0);
+    l->blobs = writ_list_new(d[4], 0);
+}
+
+static void sql_drop(sql_lists *l) {
+    writ_release(l->columns), writ_release(l->kinds), writ_release(l->ints);
+    writ_release(l->floats), writ_release(l->texts), writ_release(l->blobs);
+}
+
+/* A `std.sql::Raw`, owning the lists. */
+static obj *sql_raw(const writ_desc *raw, int64_t code, obj *message, int64_t changes, int64_t last_id,
+                    sql_lists *l) {
+    obj *r = writ_alloc(raw, 10);
+    r->slots[0] = int_word(code);
+    r->slots[1] = (int64_t)message;
+    r->slots[2] = int_word(changes);
+    r->slots[3] = int_word(last_id);
+    r->slots[4] = (int64_t)l->columns;
+    r->slots[5] = (int64_t)l->kinds;
+    r->slots[6] = (int64_t)l->ints;
+    r->slots[7] = (int64_t)l->floats;
+    r->slots[8] = (int64_t)l->texts;
+    r->slots[9] = (int64_t)l->blobs;
+    return r;
+}
+
+static obj *sql_failed(const writ_desc *const *d, int64_t code, const char *message) {
+    sql_lists l;
+    sql_empty(&l, d);
+    return sql_raw(d[0], code, new_string(message, strlen(message)), 0, 0, &l);
+}
+
+static obj *sql_error(const writ_desc *const *d, sqlite3 *db) {
+    return sql_failed(d, sqlite3_extended_errcode(db), sqlite3_errmsg(db));
+}
+
+/* Binds the values of a `std.sql::Cells` record; SQLITE_OK or an error. */
+static int sql_bind(sqlite3_stmt *st, const obj *cells) {
+    const obj *kinds = (const obj *)cells->slots[0], *ints = (const obj *)cells->slots[1],
+              *floats = (const obj *)cells->slots[2], *texts = (const obj *)cells->slots[3],
+              *blobs = (const obj *)cells->slots[4];
+    int64_t i = 0, f = 0, t = 0, b = 0;
+    for (int64_t k = 0; k < kinds->slots[0]; k++) {
+        int at = (int)k + 1, rc = SQLITE_OK;
+        double x;
+        const obj *o;
+        switch (kinds->slots[2 + k] >> 1) {
+        case 1: rc = sqlite3_bind_int64(st, at, word_i64(ints->slots[2 + i++])); break;
+        case 2:
+            memcpy(&x, &floats->slots[2 + f++], sizeof x);
+            rc = sqlite3_bind_double(st, at, x);
+            break;
+        case 3:
+            o = (const obj *)texts->slots[2 + t++];
+            rc = sqlite3_bind_text(st, at, bytes(o), (int)blen(o), SQLITE_TRANSIENT);
+            break;
+        case 4:
+            o = (const obj *)blobs->slots[2 + b++];
+            rc = sqlite3_bind_blob(st, at, bytes(o), (int)blen(o), SQLITE_TRANSIENT);
+            break;
+        default: rc = sqlite3_bind_null(st, at);
+        }
+        if (rc != SQLITE_OK) return rc;
+    }
+    return SQLITE_OK;
+}
+
+/* One row's cells, added to the lists. Text that is not UTF-8 is bytes. */
+static void sql_row(sqlite3_stmt *st, sql_lists *l) {
+    for (int c = 0; c < sqlite3_column_count(st); c++) {
+        int64_t kind = 0;
+        double x;
+        int64_t bits;
+        const char *p;
+        int n;
+        switch (sqlite3_column_type(st, c)) {
+        case SQLITE_INTEGER:
+            kind = 1;
+            sql_add(&l->ints, int_word(sqlite3_column_int64(st, c)));
+            break;
+        case SQLITE_FLOAT:
+            kind = 2;
+            x = sqlite3_column_double(st, c);
+            memcpy(&bits, &x, sizeof bits);
+            sql_add(&l->floats, bits);
+            break;
+        case SQLITE_TEXT:
+            p = (const char *)sqlite3_column_text(st, c);
+            n = sqlite3_column_bytes(st, c);
+            if (valid_utf8((const unsigned char *)p, (size_t)n)) {
+                kind = 3;
+                sql_add(&l->texts, (int64_t)new_string(p, (size_t)n));
+                break;
+            }
+            kind = 4;
+            sql_add(&l->blobs, (int64_t)new_bytes(p, (size_t)n));
+            break;
+        case SQLITE_BLOB:
+            p = sqlite3_column_blob(st, c);
+            n = sqlite3_column_bytes(st, c);
+            kind = 4;
+            sql_add(&l->blobs, (int64_t)new_bytes(p ? p : "", (size_t)n));
+            break;
+        }
+        sql_add(&l->kinds, kind << 1);
+    }
+}
+
+static const char sql_several[] =
+    "the SQL text holds several statements: execute and query run one, script runs several";
+
+obj *writ_sql_run(const obj *path, const obj *sql, const obj *cells, int64_t mode_word, int64_t read_only,
+                  const writ_desc *raw, const writ_desc *texts, const writ_desc *ints, const writ_desc *floats,
+                  const writ_desc *blobs) {
+    const writ_desc *d[5] = {raw, texts, ints, floats, blobs};
+    int64_t mode = mode_word >> 1;
+    sqlite3 *db = sql_find(path);
+    if (!db) return sql_failed(d, 21, "the database is not open");
+    if (mode == 2) {
+        char *text = sql_c_string(sql);
+        int rc = sqlite3_exec(db, text, NULL, NULL, NULL);
+        free(text);
+        if (rc != SQLITE_OK) return sql_error(d, db);
+        sql_lists l;
+        sql_empty(&l, d);
+        return sql_raw(raw, 0, new_string("", 0), sqlite3_changes64(db), sqlite3_last_insert_rowid(db), &l);
+    }
+    const char *start = bytes(sql), *end = start + blen(sql), *tail = NULL;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, start, (int)blen(sql), &st, &tail) != SQLITE_OK) return sql_error(d, db);
+    if (!st) return sql_failed(d, 1, "the SQL text holds no statement");
+    if (tail && tail < end) {
+        sqlite3_stmt *more = NULL;
+        if (sqlite3_prepare_v2(db, tail, (int)(end - tail), &more, NULL) != SQLITE_OK) {
+            obj *e = sql_error(d, db);
+            sqlite3_finalize(st);
+            return e;
+        }
+        if (more) {
+            sqlite3_finalize(more);
+            sqlite3_finalize(st);
+            return sql_failed(d, 1, sql_several);
+        }
+    }
+    int writes = !sqlite3_stmt_readonly(st);
+    if (read_only && writes) {
+        sqlite3_finalize(st);
+        return sql_failed(d, 8, "a read-only database cannot run a statement that writes");
+    }
+    int64_t given = ((const obj *)cells->slots[0])->slots[0], wanted = sqlite3_bind_parameter_count(st);
+    if (given != wanted) {
+        char m[96];
+        snprintf(m, sizeof m, "the statement takes %lld parameters, %lld given", (long long)wanted,
+                 (long long)given);
+        sqlite3_finalize(st);
+        return sql_failed(d, 25, m);
+    }
+    if (sql_bind(st, cells) != SQLITE_OK) {
+        obj *e = sql_error(d, db);
+        sqlite3_finalize(st);
+        return e;
+    }
+    sql_lists l;
+    sql_empty(&l, d);
+    int rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW)
+        if (mode == 1) sql_row(st, &l);
+    if (rc != SQLITE_DONE) {
+        sql_drop(&l);
+        obj *e = sql_error(d, db);
+        sqlite3_finalize(st);
+        return e;
+    }
+    if (mode == 1)
+        for (int c = 0; c < sqlite3_column_count(st); c++) {
+            const char *name = sqlite3_column_name(st, c);
+            sql_add(&l.columns, (int64_t)new_string(name, strlen(name)));
+        }
+    sqlite3_finalize(st);
+    return sql_raw(raw, 0, new_string("", 0), writes ? sqlite3_changes64(db) : 0, sqlite3_last_insert_rowid(db), &l);
+}
+#else
+static _Noreturn void no_sqlite(void) {
+    fputs("error: this program was built without SQLite\n", stderr);
+    exit(101);
+}
+
+obj *writ_sql_connect(const obj *path) {
+    (void)path;
+    no_sqlite();
+}
+
+obj *writ_sql_run(const obj *path, const obj *sql, const obj *cells, int64_t mode_word, int64_t read_only,
+                  const writ_desc *raw, const writ_desc *texts, const writ_desc *ints, const writ_desc *floats,
+                  const writ_desc *blobs) {
+    (void)path, (void)sql, (void)cells, (void)mode_word, (void)read_only;
+    (void)raw, (void)texts, (void)ints, (void)floats, (void)blobs;
+    no_sqlite();
+}
+#endif
+
 /* ------------------------------------------------------------ failures */
 
 static buf msg;
@@ -3130,6 +3420,12 @@ static void free_fakes(void) {
         writ_release(db_names[i]);
         writ_release(db_maps[i]);
     }
+#ifdef WRIT_SQLITE
+    for (size_t i = 0; i < sql_count; i++) {
+        writ_release(sql_paths[i]);
+        sqlite3_close(sql_conns[i]);
+    }
+#endif
 }
 #endif
 

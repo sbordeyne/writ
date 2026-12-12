@@ -321,6 +321,15 @@ pub enum RtOp {
     /// failed, or the empty string.
     DbStore,
     DbErase,
+    /// `sql, path`: opens the SQLite database at path; the reason it
+    /// failed, or the empty string.
+    SqlConnect,
+    /// `db, sql, cells, mode` (`db, sql, cells` when `read_only`): runs SQL,
+    /// a `std.sql::Raw` of type `raw`.
+    SqlRun {
+        raw: usize,
+        read_only: bool,
+    },
     /// `fs, dir`: true when dir stays inside the capability's directory.
     FsInside,
     /// `fs, dir`: the capability narrowed to dir.
@@ -475,6 +484,15 @@ pub struct Program {
     pub types: Vec<ObjType>,
     /// Functions taking no argument, by entry number.
     pub entries: Vec<usize>,
+}
+
+impl Program {
+    /// True when the program handles a `Sql` capability, so it links SQLite.
+    pub fn uses_sqlite(&self) -> bool {
+        self.types
+            .iter()
+            .any(|t| matches!(t, ObjType::Cap { id } if id.starts_with("std.sql::")))
+    }
 }
 
 /// Calls nested deeper than this fail, as in the interpreter.

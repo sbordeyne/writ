@@ -1,0 +1,175 @@
+use std.data.Data
+use std.sql.Sql
+
+record Pet
+    intent "A row of the pets table."
+    id: Int where >= 1
+    name: String
+    weight: Float
+    owner: Option<Int>
+end Pet
+
+record Named
+    intent "Just a name."
+    name: String
+end Named
+
+fn setup(sql: Sql) -> Sql.Db
+    intent "A database with owners and pets."
+do
+    let db = sql.open("pets.db").unwrap()
+    let schema = [
+        "PRAGMA foreign_keys = ON;",
+        "CREATE TABLE owners (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);",
+        "CREATE TABLE pets (id INTEGER PRIMARY KEY, name TEXT NOT NULL, weight REAL NOT NULL, owner INTEGER REFERENCES owners (id));",
+        "CREATE TABLE cells (v);"
+    ].join(
+        "\n"
+    )
+    assert db.script(schema).is_ok()
+    db
+end setup
+
+test "rows decode into records"(sql: Sql) do
+    let db = setup(sql)
+    let owner = db.execute(sql: "INSERT INTO owners (name) VALUES (?)", params: [Data.Text("ada")]).unwrap()
+    assert owner.changes == 1 and owner.last_id == 1
+    let params = [Data.Text("rex"), Data.Float(12.5), Data.Int(owner.last_id)]
+    assert db.execute(sql: "INSERT INTO pets (name, weight, owner) VALUES (?, ?, ?)", params: params).is_ok()
+    assert db.execute(
+        sql: "INSERT INTO pets (name, weight, owner) VALUES (?1, ?2, NULL)",
+        params: [Data.Text("tom"), Data.Int(3)]
+    ).is_ok()
+    let pets: List<Pet> = db.read_only().query_as(sql: "SELECT * FROM pets ORDER BY id", params: []).unwrap()
+    assert pets == [
+        Pet { id: 1, name: "rex", weight: 12.5, owner: Some(1) },
+        Pet { id: 2, name: "tom", weight: 3.0, owner: None }
+    ]
+    let one: Option<Pet> = db.query_one(sql: "SELECT * FROM pets WHERE id = ?", params: [Data.Int(2)]).unwrap()
+    assert one.map(fn(p) do p.name end fn) == Some("tom")
+    let none: Option<Pet> = db.query_one(sql: "SELECT * FROM pets WHERE id = ?", params: [Data.Int(9)]).unwrap()
+    assert none == None
+end test
+
+test "returning gives the changed row"(sql: Sql) do
+    let db = setup(sql)
+    let rows = db.query(sql: "INSERT INTO owners (name) VALUES (?) RETURNING id, name", params: [Data.Text("bob")])
+    assert rows == Ok(
+        [
+            Data.Table(
+                [Data.Entry { key: "id", value: Data.Int(1) }, Data.Entry { key: "name", value: Data.Text("bob") }]
+            )
+        ]
+    )
+    let renamed: Option<Named> = db.query_one(
+        sql: "UPDATE owners SET name = ? WHERE id = ? RETURNING name",
+        params: [Data.Text("rob"), Data.Int(1)]
+    ).unwrap()
+    assert renamed == Some(Named { name: "rob" })
+    let gone = db.execute(sql: "DELETE FROM owners WHERE id = ?", params: [Data.Int(7)]).unwrap()
+    assert gone.changes == 0
+end test
+
+test "every kind of value round trips"(sql: Sql) do
+    let db = setup(sql)
+    let values = [
+        Data.Null,
+        Data.Bool(true),
+        Data.Int(-9_223_372_036_854_775_808),
+        Data.Int(9_223_372_036_854_775_807),
+        Data.Int(4_611_686_018_427_387_904),
+        Data.Float(-0.25),
+        Data.Text("héllo"),
+        Data.Bytes(Bytes.of([0, 255, 7])),
+        Data.Bytes(Bytes.empty())
+    ]
+    for v in values do
+        assert db.execute(sql: "INSERT INTO cells (v) VALUES (?)", params: [v]).is_ok()
+    end for
+    let rows = db.query(sql: "SELECT v FROM cells ORDER BY rowid", params: []).unwrap()
+    var got: List<Data> = List.empty()
+    for r in rows do
+        got = got.push(r.get("v").unwrap())
+    end for
+    assert got == [
+        Data.Null,
+        Data.Int(1),
+        Data.Int(-9_223_372_036_854_775_808),
+        Data.Int(9_223_372_036_854_775_807),
+        Data.Int(4_611_686_018_427_387_904),
+        Data.Float(-0.25),
+        Data.Text("héllo"),
+        Data.Bytes(Bytes.of([0, 255, 7])),
+        Data.Bytes(Bytes.empty())
+    ]
+end test
+
+test "constraint violations are told apart"(sql: Sql) do
+    let db = setup(sql)
+    let add = "INSERT INTO owners (name) VALUES (?)"
+    assert db.execute(sql: add, params: [Data.Text("ada")]).is_ok()
+    match db.execute(sql: add, params: [Data.Text("ada")])
+    case Err(Sql.Error.Unique { message }) then
+        assert message == "UNIQUE constraint failed: owners.name"
+    case other then
+        assert other.is_err() and false
+    end match
+    let pet = db.execute(
+        sql: "INSERT INTO pets (name, weight, owner) VALUES (?, ?, ?)",
+        params: [Data.Text("rex"), Data.Float(1.0), Data.Int(42)]
+    )
+    assert pet.is_err() and pet.err().map(fn(e) do e.message() end fn) == Some("FOREIGN KEY constraint failed")
+    match db.execute(sql: add, params: [Data.Null])
+    case Err(Sql.Error.Constraint { .. }) then
+        assert true
+    case _ then
+        assert false
+    end match
+end test
+
+test "misuse is an error, not a guess"(sql: Sql) do
+    let db = setup(sql)
+    let read = db.read_only()
+    match read.query(sql: "DELETE FROM owners", params: [])
+    case Err(Sql.Error.ReadOnly { .. }) then
+        assert true
+    case _ then
+        assert false
+    end match
+    let count = db.execute(sql: "SELECT ?, ?", params: [Data.Int(1)])
+    assert count == Err(Sql.Error.Failed { code: 25, message: "the statement takes 2 parameters, 1 given" })
+    let several = db.execute(sql: "SELECT 1; SELECT 2", params: [])
+    assert several.err().map(fn(e) do e.message() end fn) == Some(
+        "the SQL text holds several statements: execute and query run one, script runs several"
+    )
+    assert db.execute(sql: "SELECT 1; -- done", params: []).is_ok()
+    let big = db.execute(sql: "SELECT ?", params: [Data.Int(9_223_372_036_854_775_808)])
+    assert big.err().map(fn(e) do e.message() end fn) == Some(
+        "parameter 1 does not fit in 64 bits: 9223372036854775808"
+    )
+    match db.query(sql: "SELECT nope FROM owners", params: [])
+    case Err(Sql.Error.Failed { code, message }) then
+        assert code == 1 and message == "no such column: nope"
+    case _ then
+        assert false
+    end match
+    let shaped: Result<List<Pet>, Sql.Error> = db.query_as(sql: "SELECT 'x' AS name", params: [])
+    assert shaped.err().map(fn(e) do e.message() end fn) == Some(
+        "row 0 does not fit: id: expected Int where >= 1, found nothing"
+    )
+end test
+
+test "each path is its own database, shared when opened again"(sql: Sql) do
+    let a = setup(sql)
+    assert a.execute(sql: "INSERT INTO owners (name) VALUES ('x')", params: []).is_ok()
+    let again = sql.open("pets.db").unwrap()
+    let other = sql.open("other.db").unwrap()
+    assert again.query(sql: "SELECT name FROM owners", params: []).unwrap().len() == 1
+    assert other.query(sql: "SELECT name FROM owners", params: []).is_err()
+end test
+
+test "a failing comparison shows the rows"(sql: Sql) do
+    let db = setup(sql)
+    let rows: List<Named> = db.query_as(sql: "SELECT 'a' AS name UNION ALL SELECT 'b'", params: []).unwrap()
+    assert rows == [Named { name: "a" }]
+end test

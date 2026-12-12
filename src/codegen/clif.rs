@@ -156,6 +156,12 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_db_all", &['p', 'p', 'p'], &['p']),
     ("writ_db_store", &['p', 'p', 'p'], &['p']),
     ("writ_db_erase", &['p', 'p'], &['p']),
+    ("writ_sql_connect", &['p'], &['p']),
+    (
+        "writ_sql_run",
+        &['p', 'p', 'p', 'i', 'i', 'p', 'p', 'p', 'p', 'p'],
+        &['p'],
+    ),
     ("writ_fs_within", &['p', 'p'], &['p']),
     ("writ_random_int", &['i', 'i'], &['i']),
     ("writ_exit", &['i'], &[]),
@@ -1534,6 +1540,21 @@ impl Gen<'_, '_, '_> {
             }
             RtOp::DbStore => self.call1("writ_db_store", &rest)?,
             RtOp::DbErase => self.call1("writ_db_erase", &rest)?,
+            RtOp::SqlConnect => self.call1("writ_sql_connect", &rest)?,
+            RtOp::SqlRun { raw, read_only } => {
+                let mut all = values[..3].to_vec();
+                all.push(if read_only {
+                    self.b.ins().iconst(types::I64, 2)
+                } else {
+                    values[3]
+                });
+                all.push(self.b.ins().iconst(types::I64, i64::from(read_only)));
+                for t in sql_types(&self.backend.program.types, raw)? {
+                    let desc_id = self.backend.desc(t, 0)?;
+                    all.push(self.data_addr(desc_id));
+                }
+                self.call1("writ_sql_run", &all)?
+            }
             RtOp::ProcessSpawn(raw) => {
                 let desc_id = self.backend.desc(raw, 0)?;
                 let desc = self.data_addr(desc_id);
@@ -1917,6 +1938,16 @@ fn int_cc(op: Op) -> IntCC {
 
 /// The `Option<Net.Incoming>` and `Net.Incoming` types inside the result
 /// type of `listen.accept`.
+/// The types `writ_sql_run` builds: the `Raw` record, then its lists of
+/// strings, integers, floats and bytes.
+pub(super) fn sql_types(types: &[ObjType], raw: usize) -> Result<[usize; 5], String> {
+    let list = |index: usize| match types[raw].field(0, index) {
+        Some(Ty::Obj(t)) => Ok(t),
+        _ => Err("`Sql` without its `Raw` record".to_string()),
+    };
+    Ok([raw, list(4)?, list(5)?, list(7)?, list(9)?])
+}
+
 pub(super) fn listen_types(types: &[ObjType], res: usize) -> Result<(usize, usize), String> {
     let Some(Ty::Obj(opt)) = types[res].field(0, 0) else {
         return Err("`accept` without an `Option`".into());

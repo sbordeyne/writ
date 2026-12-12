@@ -13,7 +13,8 @@
   * the canonical formatter;
   * a CLI.
 
-  It is about 21,000 lines of Rust. The dependencies are `serde`, `serde_json` and Cranelift (D095).
+  It is about 21,000 lines of Rust. The dependencies are `serde`, `serde_json`, Cranelift (D095) and `rusqlite`
+  (bundled SQLite, for `Sql` in the interpreter, D179).
 * **State:** after Iteration 30, 216 tests pass, clippy is clean, CI runs `scripts/check.sh` (z3 comes from
   `mise.toml`), and the examples are canonical, check cleanly and pass `writ test --properties`. M1 (names)
   and M2 (types) are done. M3 has capability types, entry points, `writ caps`, and `Clock`/`Random` with
@@ -42,7 +43,7 @@
   `Hash`, `Num`, sorting and searching, `Set`, a hashed `Map`, `Heap`, `Deque`, `SortedMap`, `std.text`
   distances, `std.math`, `SortedSet`, `std.graph` (traversals, Dijkstra, A*, topological sort, components), and `std.data` with `std.json`, whose
   `Json.decode<T>` checks refinements and invariants through derived `ToData`/`FromData` (fields renamed
-  with `@data`), `std.csv`, `std.toml`, `std.encoding` (`Base64`, `Hex`), `std.time` (dates, instants, RFC 3339; `Data.Time`), a seeded `Rng` and `std.uuid`, `std.regex` (a linear-time Pike VM), `std.url`, `std.path`, `std.bits`, checksums, SHA-256 and HMAC, `std.ini`, `std.glob`, `std.diff`, `std.stats`, `std.bytes` (binary reader and writer), `std.semver`, `std.config`, `std.cache` (LRU, TTL), `std.testing` (`Testing.diff`), `std.cli` (command lines into a record, with help), `std.resilience` (retry with backoff and jitter, token bucket, fixed window and GCRA limiters, circuit breaker; `clock.sleep`), `std.compress` (deflate, gzip, zlib), `std.yaml` (safe subset), `std.http` (router, typed requests, problems) with `Http.serve` and stateful `Http.serve_state` over the `Net.Listen` capability, per-client rate limits (`Http.Limiter`), the `Log` and `Process` capabilities. `examples/notes.writ` is a JSON API that builds to a native server. `Bytes` and the text API (`split`, `trim`, `replace`, `join`, ...) are in the prelude, and HTTP bodies are bytes. Functions and
+  with `@data`), `std.csv`, `std.toml`, `std.encoding` (`Base64`, `Hex`), `std.time` (dates, instants, RFC 3339; `Data.Time`), a seeded `Rng` and `std.uuid`, `std.regex` (a linear-time Pike VM), `std.url`, `std.path`, `std.bits`, checksums, SHA-256 and HMAC, `std.ini`, `std.glob`, `std.diff`, `std.stats`, `std.bytes` (binary reader and writer), `std.semver`, `std.config`, `std.cache` (LRU, TTL), `std.testing` (`Testing.diff`), `std.cli` (command lines into a record, with help), `std.resilience` (retry with backoff and jitter, token bucket, fixed window and GCRA limiters, circuit breaker; `clock.sleep`), `std.compress` (deflate, gzip, zlib), `std.yaml` (safe subset), `std.http` (router, typed requests, problems) with `Http.serve` and stateful `Http.serve_state` over the `Net.Listen` capability, per-client rate limits (`Http.Limiter`), the `Log` and `Process` capabilities, and SQLite through the `Sql` capability (`std.sql`: bound parameters, rows decoded into records, constraint errors told apart; D178, D179). `examples/notes.writ` is a JSON API that builds to a native server. `benchmarks/todo-server/writ/app.writ` is a todo API over SQLite, compared there with Go and Rust versions. `Bytes` and the text API (`split`, `trim`, `replace`, `join`, ...) are in the prelude, and HTTP bodies are bytes. Functions and
   `while` loops can state a `decreases` measure, checked at runtime and proved by `writ verify`.
 * **Your job:** iterate on the project, starting with **Iteration 1** in §5.
 * **How:** work autonomously. Batch design questions instead of stopping on each one. Apply the recommended
@@ -215,7 +216,8 @@ Ranked by how much they will hurt the next milestones.
 13. ~~**`writ verify` proves partial correctness.**~~ *Resolved in Iteration 18: optional `decreases`
     clauses on functions and `while` loops are checked and proved (D117). Mutual recursion is not covered.*
 14. **Compiled code does not cover everything yet:** `var self` methods called through an interface on a primitive or generic implementor are E0600 for `writ build` (primitives and generic types implement interfaces since D164–D165, functions with preconditions compile as values since D140). Every
-    capability compiles; `Db` tables persist as log files when `WRIT_DB` names a directory (D161), in memory otherwise. Linking needs a C compiler. `Net` under `writ
+    capability compiles; `Db` tables persist as log files when `WRIT_DB` names a directory (D161), in memory otherwise. Linking needs a C compiler,
+    and a program using `Sql` also needs the system's `libsqlite3` (D179). `Net` under `writ
     run` speaks plain HTTP only: `https://` waits for TLS (D101, D112).
 
 ---

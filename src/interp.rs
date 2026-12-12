@@ -26,6 +26,9 @@ const FS_ERROR: &str = "std.fs::Fs::Error";
 const NET_ERROR: &str = "std.net::Net::Error";
 const DB_READ: &str = "std.db::Db::Read";
 const DB_WRITE: &str = "std.db::Db::Write";
+const SQL: &str = "std.sql::Sql";
+const SQL_DB: &str = "std.sql::Sql::Db";
+const SQL_READ: &str = "std.sql::Sql::Read";
 /// `Time.DateTime`, which documents hold as `Data.Time`.
 const DATETIME: &str = "std.time::Time::DateTime";
 const CONSOLE: &str = "std.console::Console";
@@ -256,6 +259,8 @@ pub(crate) struct Interp<'e, 'a> {
     listen: Listening,
     /// The fake programs: the output stubbed for each name.
     programs: Vec<(String, Value<'a>)>,
+    /// Open SQLite databases by path: files under `writ run`, in memory in tests.
+    databases: HashMap<String, rusqlite::Connection>,
     /// Whether capabilities are fakes (`writ test`) or act on the machine (`writ run`).
     host: Host,
     console: FakeConsole,
@@ -303,6 +308,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             stubs: Vec::new(),
             listen: Listening::default(),
             programs: Vec::new(),
+            databases: HashMap::new(),
             host: Host::Fake,
             console: FakeConsole::default(),
             log: Vec::new(),
@@ -337,6 +343,7 @@ impl<'e, 'a> Interp<'e, 'a> {
         self.stubs.clear();
         self.listen = Listening::default();
         self.programs.clear();
+        self.databases.clear();
         self.console = FakeConsole::default();
         self.log.clear();
         self.vars.clear();
@@ -3050,6 +3057,49 @@ impl<'e, 'a> Interp<'e, 'a> {
             (NET, "stub", Some(Cap(..))) => return self.net(name, &arg),
             (NET, "get" | "post", Some(Cap(..))) if self.host == Host::Real => real_net(name, &arg),
             (NET, _, Some(Cap(..))) => return self.net(name, &arg),
+            (SQL, "connect", Some(Cap(..))) => {
+                let path = match arg(0) {
+                    Some(Str(p)) => p.to_string(),
+                    _ => String::new(),
+                };
+                if self.databases.contains_key(&path) {
+                    return Ok(text(""));
+                }
+                let opened = if self.host == Host::Real {
+                    rusqlite::Connection::open(&path)
+                } else {
+                    rusqlite::Connection::open_in_memory()
+                };
+                match opened {
+                    Ok(conn) => {
+                        self.databases.insert(path, conn);
+                        text("")
+                    }
+                    Err(e) => text(&format!("cannot open {path}: {e}")),
+                }
+            }
+            (SQL, "handle", Some(Cap(..))) => match arg(0) {
+                Some(Str(p)) => Cap(Rc::from(SQL_DB), p),
+                _ => Cap(Rc::from(SQL_DB), Rc::from("")),
+            },
+            (SQL_DB, "read_only", Some(Cap(_, path))) => Cap(Rc::from(SQL_READ), path),
+            (SQL_DB | SQL_READ, "run", Some(Cap(kind, path))) => {
+                let read_only = *kind == *SQL_READ;
+                let sql = match arg(0) {
+                    Some(Str(t)) => t.to_string(),
+                    _ => String::new(),
+                };
+                let mode = match arg(2) {
+                    Some(Int(n)) if !read_only => n,
+                    _ => 1,
+                };
+                let params = arg(1).map(|c| sql_params(&c)).unwrap_or_default();
+                let raw = match self.databases.get(&*path) {
+                    Some(conn) => sql_run(conn, &sql, &params, mode, read_only),
+                    None => SqlRaw::failed(21, "the database is not open"),
+                };
+                raw.value()
+            }
             (DB_WRITE, "read_only", Some(Cap(..))) => Cap(Rc::from(DB_READ), Rc::from("")),
             (DB_READ | DB_WRITE, "load" | "all" | "store" | "erase", Some(Cap(..))) => {
                 let text_arg = |i: usize| match arg(i) {
@@ -3124,6 +3174,214 @@ impl<'e, 'a> Interp<'e, 'a> {
             _ => return missing(),
         };
         Ok(v)
+    }
+}
+
+// ------------------------------------------------------------ SQLite
+
+/// What a statement did, as `std.sql::Raw` reports it.
+#[derive(Default)]
+struct SqlRaw {
+    code: i64,
+    message: String,
+    changes: i64,
+    last_id: i64,
+    columns: Vec<String>,
+    cells: Vec<rusqlite::types::Value>,
+}
+
+impl SqlRaw {
+    fn failed(code: i64, message: &str) -> SqlRaw {
+        SqlRaw {
+            code,
+            message: message.to_string(),
+            ..SqlRaw::default()
+        }
+    }
+
+    fn error(e: rusqlite::Error) -> SqlRaw {
+        use rusqlite::Error as E;
+        match e {
+            E::SqliteFailure(f, m) => {
+                SqlRaw::failed(i64::from(f.extended_code), &m.unwrap_or(f.to_string()))
+            }
+            E::SqlInputError { error, msg, .. } => {
+                SqlRaw::failed(i64::from(error.extended_code), &msg)
+            }
+            E::MultipleStatement => SqlRaw::failed(1, SQL_SEVERAL),
+            E::Empty => SqlRaw::failed(1, SQL_EMPTY),
+            other => SqlRaw::failed(1, &other.to_string()),
+        }
+    }
+
+    fn value<'a>(self) -> Value<'a> {
+        use rusqlite::types::Value as V;
+        let (mut kinds, mut ints, mut floats, mut texts, mut blobs) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for cell in self.cells {
+            let kind = match cell {
+                V::Null => 0,
+                V::Integer(n) => {
+                    ints.push(Value::Int(i128::from(n)));
+                    1
+                }
+                V::Real(x) => {
+                    floats.push(Value::Float(x));
+                    2
+                }
+                V::Text(t) => {
+                    texts.push(text(&t));
+                    3
+                }
+                V::Blob(b) => {
+                    blobs.push(Value::Bytes(Rc::from(b)));
+                    4
+                }
+            };
+            kinds.push(Value::Int(kind));
+        }
+        let list = |items: Vec<Value<'a>>| Value::List(Rc::new(items));
+        let columns = self.columns.iter().map(|c| text(c)).collect();
+        let fields = vec![
+            ("code", Value::Int(i128::from(self.code))),
+            ("message", text(&self.message)),
+            ("changes", Value::Int(i128::from(self.changes))),
+            ("last_id", Value::Int(i128::from(self.last_id))),
+            ("columns", list(columns)),
+            ("kinds", list(kinds)),
+            ("ints", list(ints)),
+            ("floats", list(floats)),
+            ("texts", list(texts)),
+            ("blobs", list(blobs)),
+        ];
+        let fields = fields
+            .into_iter()
+            .map(|(n, v)| (n.to_string(), v))
+            .collect();
+        data("std.sql::Raw", "std.sql::Raw", fields)
+    }
+}
+
+const SQL_SEVERAL: &str =
+    "the SQL text holds several statements: execute and query run one, script runs several";
+const SQL_EMPTY: &str = "the SQL text holds no statement";
+const SQL_WRITES: &str = "a read-only database cannot run a statement that writes";
+
+/// The values of a `std.sql::Cells` record, in order.
+fn sql_params(cells: &Value) -> Vec<rusqlite::types::Value> {
+    use rusqlite::types::Value as V;
+    let Value::Data { fields, .. } = cells else {
+        return Vec::new();
+    };
+    let items = |name: &str| match fields.iter().find(|(n, _)| n == name) {
+        Some((_, Value::List(items))) => items.clone(),
+        _ => Rc::new(Vec::new()),
+    };
+    let (kinds, ints, floats, texts, blobs) = (
+        items("kinds"),
+        items("ints"),
+        items("floats"),
+        items("texts"),
+        items("blobs"),
+    );
+    let (mut i, mut f, mut t, mut b) = (ints.iter(), floats.iter(), texts.iter(), blobs.iter());
+    kinds
+        .iter()
+        .map(|k| match k {
+            Value::Int(1) => match i.next() {
+                Some(Value::Int(n)) => V::Integer(*n as i64),
+                _ => V::Null,
+            },
+            Value::Int(2) => match f.next() {
+                Some(Value::Float(x)) => V::Real(*x),
+                _ => V::Null,
+            },
+            Value::Int(3) => match t.next() {
+                Some(Value::Str(s)) => V::Text(s.to_string()),
+                _ => V::Null,
+            },
+            Value::Int(4) => match b.next() {
+                Some(Value::Bytes(x)) => V::Blob(x.to_vec()),
+                _ => V::Null,
+            },
+            _ => V::Null,
+        })
+        .collect()
+}
+
+/// Runs `sql` on `conn`: mode 0 one statement, 1 one statement keeping its
+/// rows, 2 a script. Text that is not UTF-8 comes back as bytes.
+fn sql_run(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    params: &[rusqlite::types::Value],
+    mode: i128,
+    read_only: bool,
+) -> SqlRaw {
+    use rusqlite::types::{Value as V, ValueRef};
+    if mode == 2 {
+        return match conn.execute_batch(sql) {
+            Ok(()) => SqlRaw {
+                changes: conn.changes() as i64,
+                last_id: conn.last_insert_rowid(),
+                ..SqlRaw::default()
+            },
+            Err(e) => SqlRaw::error(e),
+        };
+    }
+    let mut stmt = match conn.prepare(sql) {
+        Ok(s) => s,
+        Err(e) => return SqlRaw::error(e),
+    };
+    let writes = !stmt.readonly();
+    if read_only && writes {
+        return SqlRaw::failed(8, SQL_WRITES);
+    }
+    if stmt.parameter_count() != params.len() {
+        let message = format!(
+            "the statement takes {} parameters, {} given",
+            stmt.parameter_count(),
+            params.len()
+        );
+        return SqlRaw::failed(25, &message);
+    }
+    for (i, p) in params.iter().enumerate() {
+        if let Err(e) = stmt.raw_bind_parameter(i + 1, p) {
+            return SqlRaw::error(e);
+        }
+    }
+    let columns: Vec<String> = stmt.column_names().map(str::to_string).collect();
+    let width = columns.len();
+    let mut cells = Vec::new();
+    let mut rows = stmt.raw_query();
+    loop {
+        match rows.next() {
+            Ok(Some(row)) if mode == 1 => {
+                for k in 0..width {
+                    cells.push(match row.get_ref(k) {
+                        Ok(ValueRef::Integer(n)) => V::Integer(n),
+                        Ok(ValueRef::Real(x)) => V::Real(x),
+                        Ok(ValueRef::Text(t)) => match std::str::from_utf8(t) {
+                            Ok(s) => V::Text(s.to_string()),
+                            Err(_) => V::Blob(t.to_vec()),
+                        },
+                        Ok(ValueRef::Blob(b)) => V::Blob(b.to_vec()),
+                        _ => V::Null,
+                    });
+                }
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(e) => return SqlRaw::error(e),
+        }
+    }
+    drop(rows);
+    SqlRaw {
+        changes: if writes { conn.changes() as i64 } else { 0 },
+        last_id: conn.last_insert_rowid(),
+        columns: if mode == 1 { columns } else { Vec::new() },
+        cells,
+        ..SqlRaw::default()
     }
 }
 

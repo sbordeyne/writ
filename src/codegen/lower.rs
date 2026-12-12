@@ -50,6 +50,9 @@ const LISTEN: &str = "std.net::Net::Listen";
 const PROCESS: &str = "std.process::Process";
 const DB_READ: &str = "std.db::Db::Read";
 const DB_WRITE: &str = "std.db::Db::Write";
+const SQL: &str = "std.sql::Sql";
+const SQL_DB: &str = "std.sql::Sql::Db";
+const SQL_READ: &str = "std.sql::Sql::Read";
 const FS_READ: &str = "std.fs::Fs::Read";
 const ENV_EXIT: &str = "std.env::Env::Exit";
 const CAPABILITY: &str = "std.prelude::Capability";
@@ -550,7 +553,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
         if self.env.implements(def, &capability) {
             if ![
                 CONSOLE, ENV, CLOCK, RANDOM, FS, FS_READ, NET, DB_READ, DB_WRITE, LOG, LISTEN,
-                PROCESS,
+                PROCESS, SQL, SQL_DB, SQL_READ,
             ]
             .contains(&def.0.as_str())
             {
@@ -4068,6 +4071,17 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (LISTEN, "inject") => rt(RtOp::ListenInject, args),
             (LISTEN, "replies") => rt(RtOp::ListenReplies(obj(ret)), Vec::new()),
             (DB_WRITE, "read_only") => Rvalue::Use(recv),
+            (SQL, "connect") => rt(RtOp::SqlConnect, args),
+            // A database handle is its path, as the runtime keys connections by path.
+            (SQL, "handle") => Rvalue::Use(args[1].clone()),
+            (SQL_DB, "read_only") => Rvalue::Use(recv),
+            (SQL_DB | SQL_READ, "run") => rt(
+                RtOp::SqlRun {
+                    raw: obj(ret),
+                    read_only: owner.0 == SQL_READ,
+                },
+                args,
+            ),
             (DB_READ, "load") => rt(RtOp::DbLoad(obj(ret)), args),
             (DB_READ, "all") => rt(RtOp::DbAll(obj(ret)), args),
             (DB_WRITE, "store") => rt(RtOp::DbStore, args),

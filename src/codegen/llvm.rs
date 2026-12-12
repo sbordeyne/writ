@@ -9,7 +9,7 @@
 
 use super::clif::{
     DescParts, RUNTIME_FUNCS, desc_parts, fs_table_descs, kind, listen_types, net_table_descs,
-    small, symbol,
+    small, sql_types, symbol,
 };
 use super::ir::{
     Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty,
@@ -1336,6 +1336,20 @@ impl Gen<'_, '_> {
             }
             RtOp::DbStore => self.call1("writ_db_store", &rest)?,
             RtOp::DbErase => self.call1("writ_db_erase", &rest)?,
+            RtOp::SqlConnect => self.call1("writ_sql_connect", &rest)?,
+            RtOp::SqlRun { raw, read_only } => {
+                let mut all = values[..3].to_vec();
+                all.push(if read_only {
+                    V::word(2)
+                } else {
+                    values[3].clone()
+                });
+                all.push(V::word(i64::from(read_only)));
+                for t in sql_types(&self.m.program.types, raw)? {
+                    all.push(self.desc_value(t, 0));
+                }
+                self.call1("writ_sql_run", &all)?
+            }
             RtOp::ProcessSpawn(raw) => {
                 let mut all = values.clone();
                 all.push(self.desc_value(raw, 0));

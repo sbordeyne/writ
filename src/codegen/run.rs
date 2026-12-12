@@ -55,7 +55,7 @@ pub(crate) fn build(
         return (BuildOutcome::Unsupported, vec![u]);
     }
     let outcome = super::object(&program, options.compiler)
-        .and_then(|obj| super::link(&obj, false, &options.output));
+        .and_then(|obj| super::link(&obj, false, program.uses_sqlite(), &options.output));
     match outcome {
         Ok(()) => (BuildOutcome::Built, Vec::new()),
         Err(e) => (BuildOutcome::Failed(e), Vec::new()),
@@ -94,7 +94,7 @@ pub(crate) fn tests(
         .and_then(|dir| {
             let exe = dir.0.join("tests");
             let obj = super::object(&program, compiler)?;
-            super::link(&obj, true, &exe)?;
+            super::link(&obj, true, program.uses_sqlite(), &exe)?;
             Ok(exe)
         });
     let outcome = |(m, t): &(usize, &TestDecl), result: Outcome| TestOutcome {

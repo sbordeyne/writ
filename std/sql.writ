@@ -1,0 +1,299 @@
+use std.data.Data
+use std.data.FromData
+
+pub extern type Sql
+    intent "Capability to open SQLite databases by path. Under writ run and in built programs it opens the file, creating it if needed; in tests every path is a fresh in-memory database."
+
+pub extern type Sql.Db
+    intent "An open SQLite database, to read and write. Statements take their values as bound parameters (?1 or ?), never spliced into the SQL text."
+
+pub extern type Sql.Read
+    intent "An open SQLite database, for reading only: a statement that would change it is Sql.Error.ReadOnly."
+
+pub record Sql.Done
+    intent "What a statement changed: how many rows it inserted, updated or deleted, and the rowid of the last row inserted through this database."
+    changes: Int where >= 0
+    last_id: Int
+end Done
+
+pub enum Sql.Error
+    intent "Why a statement failed. Constraint violations are told apart so callers can answer each (a taken name, a missing parent). code is SQLite's extended result code, 0 when the problem was found before SQLite saw the statement."
+    Unique { message: String }
+    ForeignKey { message: String }
+    Constraint { message: String }
+    Busy { message: String }
+    ReadOnly { message: String }
+    Shape { row: Int where >= 0, error: Data.Error }
+    Failed { code: Int, message: String }
+end Error
+
+record Cells
+    intent "Values as the runtime reads and writes them: a kind per value (0 null, 1 integer, 2 float, 3 text, 4 bytes), and the values of each kind in order."
+    kinds: List<Int>
+    ints: List<Int>
+    floats: List<Float>
+    texts: List<String>
+    blobs: List<Bytes>
+end Cells
+
+record Raw
+    intent "What the runtime reports for a statement: code 0 when it ran, else SQLite's extended result code and message; the changes, the last rowid, the column names, and the cells of every row, row after row."
+    code: Int
+    message: String
+    changes: Int
+    last_id: Int
+    columns: List<String>
+    kinds: List<Int>
+    ints: List<Int>
+    floats: List<Float>
+    texts: List<String>
+    blobs: List<Bytes>
+end Raw
+
+impl Capability for Sql
+end impl
+
+impl Capability for Sql.Db
+end impl
+
+impl Capability for Sql.Read
+end impl
+
+impl Sql
+    pub fn open(self, path: String) -> Result<Sql.Db, Sql.Error>
+        intent "The database in the file at path, created if missing. Opening a path again gives the same connection."
+    do
+        let failure = self.connect(path)
+        if failure.is_empty() then
+            Ok(self.handle(path))
+        else
+            Err(Sql.Error.Failed { code: 14, message: failure })
+        end if
+    end open
+
+    extern fn connect(self, path: String) -> String
+        intent "Opens the database at path unless it is open already; the reason it failed, or empty."
+
+    extern fn handle(self, path: String) -> Sql.Db
+        intent "The database connect opened at path."
+end impl
+
+impl Sql.Db
+    pub extern fn read_only(self) -> Sql.Read
+        intent "The same database, for reading only: give a callee no more than it needs."
+
+    pub fn execute(self, sql: String, params: List<Data>) -> Result<Sql.Done, Sql.Error>
+        intent "Runs one statement with params bound in order, and reports what it changed. Rows it returns are dropped."
+    do
+        let raw = self.run(sql: sql, params: Sql.cells(params)?, mode: 0)
+        Sql.checked(raw)?
+        Ok(Sql.Done { changes: raw.changes, last_id: raw.last_id })
+    end execute
+
+    pub fn script(self, sql: String) -> Result<Unit, Sql.Error>
+        intent "Runs every statement of sql in turn, without parameters (a schema, migrations), stopping at the first that fails."
+    do
+        let none = Cells { kinds: [], ints: [], floats: [], texts: [], blobs: [] }
+        Sql.checked(self.run(sql: sql, params: none, mode: 2))
+    end script
+
+    pub fn query(self, sql: String, params: List<Data>) -> Result<List<Data>, Sql.Error>
+        intent "Runs one statement with params bound in order (INSERT ... RETURNING included) and gives its rows, each a Data.Table of the columns by name: integers, floats, text, bytes or null."
+    do
+        Sql.rows(self.run(sql: sql, params: Sql.cells(params)?, mode: 1))
+    end query
+
+    pub fn query_as<T: FromData>(self, sql: String, params: List<Data>) -> Result<List<T>, Sql.Error>
+        intent "The rows of query decoded into T (a record's fields by column name, refinements checked); Shape names the first row that does not fit."
+    do
+        Sql.decoded(self.query(sql: sql, params: params)?)
+    end query_as
+
+    pub fn query_one<T: FromData>(self, sql: String, params: List<Data>) -> Result<Option<T>, Sql.Error>
+        intent "The first row of query decoded into T, or None when there is no row."
+    do
+        Sql.first(self.query(sql: sql, params: params)?)
+    end query_one
+
+    extern fn run(self, sql: String, params: Cells, mode: Int where 0..3) -> Raw
+        intent "Runs sql: mode 0 one statement, 1 one statement keeping its rows, 2 a script of statements."
+end impl
+
+impl Sql.Read
+    pub fn query(self, sql: String, params: List<Data>) -> Result<List<Data>, Sql.Error>
+        intent "As Sql.Db.query, for a statement that only reads."
+    do
+        Sql.rows(self.run(sql: sql, params: Sql.cells(params)?))
+    end query
+
+    pub fn query_as<T: FromData>(self, sql: String, params: List<Data>) -> Result<List<T>, Sql.Error>
+        intent "As Sql.Db.query_as, for a statement that only reads."
+    do
+        Sql.decoded(self.query(sql: sql, params: params)?)
+    end query_as
+
+    pub fn query_one<T: FromData>(self, sql: String, params: List<Data>) -> Result<Option<T>, Sql.Error>
+        intent "As Sql.Db.query_one, for a statement that only reads."
+    do
+        Sql.first(self.query(sql: sql, params: params)?)
+    end query_one
+
+    extern fn run(self, sql: String, params: Cells) -> Raw
+        intent "Runs one statement that does not write, keeping its rows."
+end impl
+
+impl Sql.Error
+    pub fn message(self) -> String
+        intent "What went wrong, in words."
+    do
+        match self
+        case Unique { message } then
+            message
+        case ForeignKey { message } then
+            message
+        case Constraint { message } then
+            message
+        case Busy { message } then
+            message
+        case ReadOnly { message } then
+            message
+        case Shape { row, error } then
+            f"row {row} does not fit: {error.path}: expected {error.expected}, found {error.found}"
+        case Failed { message, .. } then
+            message
+        end match
+    end message
+end impl
+
+impl Sql
+    fn cells(values: List<Data>) -> Result<Cells, Sql.Error>
+        intent "The values in the runtime's form: booleans as 0 or 1, times as RFC 3339 text. Lists, tables and integers beyond 64 bits cannot be bound."
+    do
+        var out = Cells { kinds: [], ints: [], floats: [], texts: [], blobs: [] }
+        for k in 0..values.len() do
+            match values.at(k)
+            case Null then
+                out.kinds = out.kinds.push(0)
+            case Bool(b) then
+                out.kinds = out.kinds.push(1)
+                out.ints = out.ints.push(if b then 1 else 0 end if)
+            case Int(n) then
+                if n < -9_223_372_036_854_775_808 or n > 9_223_372_036_854_775_807 then
+                    return Err(Sql.Error.Failed { code: 0, message: f"parameter {k + 1} does not fit in 64 bits: {n}" })
+                end if
+                out.kinds = out.kinds.push(1)
+                out.ints = out.ints.push(n)
+            case Float(x) then
+                out.kinds = out.kinds.push(2)
+                out.floats = out.floats.push(x)
+            case Text(t) then
+                out.kinds = out.kinds.push(3)
+                out.texts = out.texts.push(t)
+            case Bytes(b) then
+                out.kinds = out.kinds.push(4)
+                out.blobs = out.blobs.push(b)
+            case Time(t) then
+                out.kinds = out.kinds.push(3)
+                out.texts = out.texts.push(t.to_rfc3339())
+            case _ then
+                return Err(
+                    Sql.Error.Failed {
+                        code: 0,
+                        message: f"parameter {k + 1} is a list or a table: SQLite binds null, booleans, integers, floats, text, bytes and times"
+                    }
+                )
+            end match
+        end for
+        Ok(out)
+    end cells
+
+    fn checked(raw: Raw) -> Result<Unit, Sql.Error>
+        intent "Ok when the statement ran, else its error by kind: SQLite's extended codes 2067 and 1555 are Unique, 787 ForeignKey, other constraints (19) Constraint, 5 and 6 Busy, 8 ReadOnly."
+    do
+        let code = raw.code
+        let base = code % 256
+        let message = raw.message
+        if code == 0 then
+            Ok(Unit)
+        else if code == 2_067 or code == 1_555 then
+            Err(Sql.Error.Unique { message })
+        else if code == 787 then
+            Err(Sql.Error.ForeignKey { message })
+        else if base == 19 then
+            Err(Sql.Error.Constraint { message })
+        else if base == 5 or base == 6 then
+            Err(Sql.Error.Busy { message })
+        else if base == 8 then
+            Err(Sql.Error.ReadOnly { message })
+        else
+            Err(Sql.Error.Failed { code, message })
+        end if
+    end checked
+
+    fn rows(raw: Raw) -> Result<List<Data>, Sql.Error>
+        intent "The rows the runtime reported, each a table of its columns by name."
+    do
+        Sql.checked(raw)?
+        let width = raw.columns.len()
+        var out: List<Data> = List.with_capacity(if width == 0 then 0 else raw.kinds.len() / width end if)
+        var row: List<Data.Entry> = List.with_capacity(width)
+        var ints = 0
+        var floats = 0
+        var texts = 0
+        var blobs = 0
+        for k in 0..raw.kinds.len() do
+            let kind = raw.kinds.at(k)
+            var value = Data.Null
+            if kind == 1 then
+                value = Data.Int(raw.ints.at(ints))
+                ints = ints + 1
+            else if kind == 2 then
+                value = Data.Float(raw.floats.at(floats))
+                floats = floats + 1
+            else if kind == 3 then
+                value = Data.Text(raw.texts.at(texts))
+                texts = texts + 1
+            else if kind == 4 then
+                value = Data.Bytes(raw.blobs.at(blobs))
+                blobs = blobs + 1
+            end if
+            row = row.push(Data.Entry { key: raw.columns.at(row.len()), value })
+            if row.len() == width then
+                out = out.push(Data.Table(row))
+                row = List.with_capacity(width)
+            end if
+        end for
+        Ok(out)
+    end rows
+
+    fn decoded<T: FromData>(rows: List<Data>) -> Result<List<T>, Sql.Error>
+        intent "Every row decoded into T, or the first that does not fit."
+    do
+        var out: List<T> = List.with_capacity(rows.len())
+        for k in 0..rows.len() do
+            match rows.at(k).decode()
+            case Ok(v) then
+                out = out.push(v)
+            case Err(e) then
+                return Err(Sql.Error.Shape { row: k, error: e })
+            end match
+        end for
+        Ok(out)
+    end decoded
+
+    fn first<T: FromData>(rows: List<Data>) -> Result<Option<T>, Sql.Error>
+        intent "The first row decoded into T, if there is one."
+    do
+        match rows.first()
+        case None then
+            Ok(None)
+        case Some(row) then
+            match row.decode()
+            case Ok(v) then
+                Ok(Some(v))
+            case Err(e) then
+                Err(Sql.Error.Shape { row: 0, error: e })
+            end match
+        end match
+    end first
+end impl

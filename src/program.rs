@@ -40,6 +40,7 @@ const STD: &[(&str, &str)] = &[
     ("std.money", include_str!("../std/money.writ")),
     ("std.search", include_str!("../std/search.writ")),
     ("std.semver", include_str!("../std/semver.writ")),
+    ("std.sql", include_str!("../std/sql.writ")),
     ("std.stats", include_str!("../std/stats.writ")),
     ("std.text", include_str!("../std/text.writ")),
     ("std.fs", include_str!("../std/fs.writ")),

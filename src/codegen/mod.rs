@@ -62,8 +62,9 @@ impl Drop for Scratch {
 }
 
 /// Links `object` with the runtime into the executable `out`. `tests`
-/// selects the test runtime, which runs one test per process.
-pub fn link(object: &[u8], tests: bool, out: &Path) -> Result<(), String> {
+/// selects the test runtime, which runs one test per process; `sqlite`
+/// links the system's SQLite for the `Sql` capability.
+pub fn link(object: &[u8], tests: bool, sqlite: bool, out: &Path) -> Result<(), String> {
     let scratch = Scratch::new().map_err(|e| format!("cannot create a build directory: {e}"))?;
     let obj = scratch.0.join("program.o");
     let rt = scratch.0.join("runtime.c");
@@ -79,6 +80,9 @@ pub fn link(object: &[u8], tests: bool, out: &Path) -> Result<(), String> {
         .arg("-lm");
     if tests {
         cmd.arg("-DWRIT_TESTS");
+    }
+    if sqlite {
+        cmd.arg("-DWRIT_SQLITE").arg("-lsqlite3");
     }
     let output = cmd
         .output()
