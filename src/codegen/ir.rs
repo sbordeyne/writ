@@ -279,6 +279,8 @@ pub enum RtOp {
     /// `env`: the visible variables, a `Map<String, String>` of type `n`.
     EnvVars(usize),
     ClockNow,
+    /// `clock.sleep(ms)`: waits, or moves the test clock forward.
+    ClockSleep,
     /// `fs, path`: `Fs.read`, a `Result` of type `n`.
     FsRead(usize),
     /// `fs, path`: `Fs.read_bytes`, a `Result` of type `n`.

@@ -2878,6 +2878,19 @@ impl<'e, 'a> Interp<'e, 'a> {
                 self.clock += 1;
                 Int(self.clock)
             }
+            (CLOCK, "sleep", Some(Cap(..))) => {
+                let ms = match arg(0) {
+                    Some(Int(n)) => n.max(0),
+                    _ => 0,
+                };
+                if self.host == Host::Real {
+                    let ms = u64::try_from(ms).unwrap_or(u64::MAX);
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                } else {
+                    self.clock = self.clock.saturating_add(ms);
+                }
+                unit()
+            }
             (CONSOLE, _, Some(Cap(..))) => return self.console(name, &arg, caller, span),
             (LOG, "emit", Some(Cap(..))) => {
                 let (Some(Int(level)), Some(Str(text)), Some(Str(json))) = (arg(0), arg(1), arg(2))

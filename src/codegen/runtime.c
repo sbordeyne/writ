@@ -2061,15 +2061,29 @@ void writ_env_set_args(obj *args) {
 #endif
 }
 
+#ifdef WRIT_TESTS
+/* As `writ test`: 2024-01-01T00:00:00Z, one millisecond per reading. */
+static int64_t fake_clock = 1704067200000;
+#endif
+
 int64_t writ_clock_now(void) {
 #ifdef WRIT_TESTS
-    /* As `writ test`: 2024-01-01T00:00:00Z, one millisecond per reading. */
-    static int64_t fake_clock = 1704067200000;
     return ++fake_clock;
 #endif
     struct timespec t;
     clock_gettime(CLOCK_REALTIME, &t);
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+void writ_clock_sleep(int64_t ms_word) {
+    __int128 ms = 0;
+    if (!small_enough(ms_word, &ms) || ms < 0) ms = ms < 0 ? 0 : (__int128)INT64_MAX;
+#ifdef WRIT_TESTS
+    fake_clock = ms > INT64_MAX - fake_clock ? INT64_MAX : fake_clock + (int64_t)ms;
+#else
+    struct timespec t = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
+    while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+#endif
 }
 
 #ifdef WRIT_TESTS

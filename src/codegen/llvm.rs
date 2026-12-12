@@ -1429,6 +1429,10 @@ impl Gen<'_, '_> {
                 let ms = self.call1("writ_clock_now", &[])?;
                 self.small_int(&ms)
             }
+            RtOp::ClockSleep => {
+                self.call("writ_clock_sleep", &rest)?;
+                unit
+            }
             RtOp::RandomInt => self.call1("writ_random_int", &rest)?,
             RtOp::Exit => {
                 self.call("writ_exit", &values)?;

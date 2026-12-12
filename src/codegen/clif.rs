@@ -129,6 +129,7 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_env_only", &['p', 'p'], &['p']),
     ("writ_env_vars", &['p', 'p'], &['p']),
     ("writ_clock_now", &[], &['i']),
+    ("writ_clock_sleep", &['i'], &[]),
     ("writ_fs_read", &['p', 'p', 'p'], &['p']),
     ("writ_fs_read_bytes", &['p', 'p', 'p'], &['p']),
     ("writ_fs_write", &['p', 'p', 'p', 'p'], &['p']),
@@ -1626,6 +1627,10 @@ impl Gen<'_, '_, '_> {
             RtOp::ClockNow => {
                 let ms = self.call1("writ_clock_now", &[])?;
                 self.b.ins().ishl_imm_u(ms, 1)
+            }
+            RtOp::ClockSleep => {
+                self.call("writ_clock_sleep", &rest);
+                unit(self)
             }
             RtOp::RandomInt => self.call1("writ_random_int", &rest)?,
             RtOp::Exit => {

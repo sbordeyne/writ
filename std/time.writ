@@ -7,6 +7,9 @@ end impl
 impl Clock
     pub extern fn now(self) -> Int
         intent "Milliseconds since 1970-01-01 UTC. Test fakes start at a fixed instant and advance 1 ms per reading."
+
+    pub extern fn sleep(self, ms: Int where >= 0)
+        intent "Waits ms milliseconds. In tests nothing waits: the fake clock moves ms forward, so code with delays runs instantly and the same every time."
 end impl
 
 impl Clock

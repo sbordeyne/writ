@@ -1,0 +1,130 @@
+use std.random.Random
+use std.resilience.Backoff
+use std.resilience.CircuitBreaker
+use std.resilience.RateLimit
+use std.resilience.Retry
+use std.time.Clock
+
+test "sleeping moves the fake clock without waiting"(clock: Clock) do
+    let before = clock.now()
+    clock.sleep(ms: 86_400_000)
+    assert clock.now() - before == 86_400_001
+end test
+
+test "exponential delays double up to the cap" do
+    let b = Backoff.exponential(base_ms: 100, cap_ms: 1_000)
+    assert [0, 1, 2, 3, 4, 10].map(fn(a) do b.ceiling(a) end fn) == [100, 200, 400, 800, 1_000, 1_000]
+    assert Backoff.constant(50).ceiling(7) == 50
+end test
+
+test "jitter stays within its range"(random: Random) do
+    let full = Backoff.exponential(base_ms: 100, cap_ms: 10_000)
+    let equal = full.jittered(Backoff.Jitter.Equal)
+    for a in 0..8 do
+        let d = full.delay(attempt: a, random: random)
+        assert d >= 0 and d <= full.ceiling(a)
+        let e = equal.delay(attempt: a, random: random)
+        assert e >= full.ceiling(a) / 2 and e <= full.ceiling(a)
+    end for
+end test
+
+test "a retry stops at the first success, after waiting"(clock: Clock, random: Random) do
+    let policy = Retry.policy(attempts: 5, backoff: Backoff.constant(1_000))
+    let start = clock.now()
+    let outcome = policy.run(clock: clock, random: random, action: fn() do
+        if clock.now() - start < 2_000 then
+            Err("busy")
+        else
+            Ok("up")
+        end if
+    end fn)
+    assert outcome == Ok("up")
+    let spent = clock.now() - start
+    assert spent >= 2_000 and spent < 3_000
+end test
+
+test "a retry gives up and returns the last error"(clock: Clock, random: Random) do
+    let policy = Retry.policy(attempts: 3, backoff: Backoff.constant(10))
+    let start = clock.now()
+    let outcome: Result<Int, Int> = policy.run(
+        clock: clock,
+        random: random,
+        action: fn() do Err(clock.now() - start) end fn
+    )
+    assert outcome == Err(24)
+end test
+
+test "errors retry_if rejects are not retried"(clock: Clock, random: Random) do
+    let policy = Retry.policy(attempts: 5, backoff: Backoff.constant(10))
+    let start = clock.now()
+    let outcome: Result<Int, Int> = policy.run_if(
+        clock: clock,
+        random: random,
+        retry_if: fn(code) do code >= 500 end fn,
+        action: fn() do
+            Err(if clock.now() - start < 5 then 503 else 404 end if)
+        end fn
+    )
+    assert outcome == Err(404)
+    assert clock.now() - start < 20
+end test
+
+test "a time budget stops retries early"(clock: Clock, random: Random) do
+    let policy = Retry.policy(attempts: 10, backoff: Backoff.constant(1_000)).within(2_500)
+    let start = clock.now()
+    let outcome: Result<Int, Int> = policy.run(
+        clock: clock,
+        random: random,
+        action: fn() do Err(clock.now() - start) end fn
+    )
+    assert outcome == Err(2_006)
+    assert clock.now() - start < 2_100
+end test
+
+test "a token bucket allows a burst, then its rate" do
+    var bucket = RateLimit.token_bucket(capacity: 3, per_second: 2, now: 0)
+    assert [bucket.allow(0), bucket.allow(0), bucket.allow(0), bucket.allow(0)] == [true, true, true, false]
+    assert bucket.wait_ms(0) == 500
+    assert not bucket.allow(499)
+    assert bucket.allow(500)
+    assert bucket.allow(10_000) and bucket.allow(10_000) and bucket.allow(10_000)
+    assert not bucket.allow(10_000)
+end test
+
+test "a fixed window resets at each boundary" do
+    var w = RateLimit.fixed_window(limit: 2, window_ms: 1_000, now: 0)
+    assert [w.allow(0), w.allow(10), w.allow(999), w.allow(1_000), w.allow(1_500), w.allow(1_999)] == [
+        true,
+        true,
+        false,
+        true,
+        true,
+        false
+    ]
+    assert w.allow(5_200) and w.window_start == 5_000
+end test
+
+test "gcra spaces calls and allows its burst" do
+    var g = RateLimit.gcra(interval_ms: 100, burst: 2, now: 0)
+    assert [g.allow(0), g.allow(0), g.allow(0)] == [true, true, false]
+    assert g.wait_ms(0) == 100
+    assert not g.allow(99)
+    assert g.allow(100)
+end test
+
+test "a breaker opens, cools down and closes again" do
+    var b = CircuitBreaker.new(threshold: 2, cool_down_ms: 1_000)
+    assert b.allow(0)
+    b.failed(0)
+    assert b.allow(1)
+    b.failed(1)
+    assert b.state == CircuitBreaker.State.Open
+    assert not b.allow(500)
+    assert b.allow(1_001)
+    assert not b.allow(1_002)
+    b.failed(1_002)
+    assert b.state == CircuitBreaker.State.Open and not b.allow(1_500)
+    assert b.allow(2_002)
+    b.succeeded()
+    assert b.state == CircuitBreaker.State.Closed and b.allow(2_003)
+end test

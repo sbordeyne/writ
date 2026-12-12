@@ -1,0 +1,492 @@
+use std.random.Random
+use std.time.Clock
+
+pub extern type Resilience
+    intent "Policies around calls that can fail: retries with backoff, rate limits and circuit breakers. Limiters and breakers are pure values a caller threads through (var self) with the current time in milliseconds; only retries wait, through Clock."
+
+pub enum Backoff.Jitter
+    intent "How a delay is randomised so that many clients do not retry in step: Exact keeps it, Full draws in 0..=delay, Equal draws in delay/2..=delay."
+    Exact
+    Full
+    Equal
+end Jitter
+
+pub record Backoff
+    intent "Delays between attempts: base_ms times factor for each attempt so far, at most cap_ms, then jittered."
+    base_ms: Int where >= 0
+    cap_ms: Int where >= 0
+    factor: Int where >= 1
+    jitter: Backoff.Jitter
+end Backoff
+
+impl Backoff
+    pub fn exponential(base_ms: Int where >= 0, cap_ms: Int where >= 0) -> Backoff
+        intent "Delays doubling from base_ms up to cap_ms, with full jitter (the AWS recommendation)."
+    do
+        Backoff { base_ms, cap_ms, factor: 2, jitter: Backoff.Jitter.Full }
+    end exponential
+
+    pub fn constant(ms: Int where >= 0) -> Backoff
+        intent "The same delay before every retry, without jitter."
+    do
+        Backoff { base_ms: ms, cap_ms: ms, factor: 1, jitter: Backoff.Jitter.Exact }
+    end constant
+
+    pub fn jittered(self, jitter: Backoff.Jitter) -> Backoff
+        intent "The same backoff with another jitter."
+    do
+        Backoff { base_ms: self.base_ms, cap_ms: self.cap_ms, factor: self.factor, jitter }
+    end jittered
+
+    pub fn ceiling(self, attempt: Int where >= 0) -> Int
+        ensures result >= 0 and result <= self.cap_ms
+        intent "The delay before jitter after attempt failed attempts beyond the first: min(cap_ms, base_ms * factor^attempt)."
+    do
+        var delay = self.base_ms
+        var i = 0
+        while i < attempt and delay < self.cap_ms
+            invariant delay >= 0
+        do
+            delay = delay * self.factor
+            i = i + 1
+        end while
+        if delay > self.cap_ms then self.cap_ms else delay end if
+    end ceiling
+
+    pub fn delay(self, attempt: Int where >= 0, random: Random) -> Int
+        ensures result >= 0 and result <= self.cap_ms
+        intent "The delay to wait after attempt failed attempts beyond the first, jittered."
+    do
+        let top = self.ceiling(attempt)
+        match self.jitter
+        case Backoff.Jitter.Exact then
+            top
+        case Backoff.Jitter.Full then
+            random.int(low: 0, high: top + 1)
+        case Backoff.Jitter.Equal then
+            top - top / 2 + random.int(low: 0, high: top / 2 + 1)
+        end match
+    end delay
+end impl
+
+pub record Retry
+    intent "How often to try a call and how long to wait between tries. budget_ms, when set, stops retrying once that much time has passed since the first try."
+    attempts: Int where >= 1
+    backoff: Backoff
+    budget_ms: Option<Int>
+end Retry
+
+impl Retry
+    pub fn policy(attempts: Int where >= 1, backoff: Backoff) -> Retry
+        intent "Up to attempts tries in all, waiting as backoff says in between, with no time budget."
+    do
+        Retry { attempts, backoff, budget_ms: None }
+    end policy
+
+    pub fn within(self, budget_ms: Int where >= 0) -> Retry
+        intent "The same policy, giving up once budget_ms have passed since the first try or would pass during the next wait."
+    do
+        Retry { attempts: self.attempts, backoff: self.backoff, budget_ms: Some(budget_ms) }
+    end within
+
+    pub fn run<T, E>(self, clock: Clock, random: Random, action: fn() -> Result<T, E>) -> Result<T, E>
+        intent "Calls action until it succeeds or the policy gives up, and returns its last result. Every error is retried."
+    do
+        self.run_if(clock: clock, random: random, retry_if: fn(e) do true end fn, action: action)
+    end run
+
+    pub fn run_if<T, E>(
+        self,
+        clock: Clock,
+        random: Random,
+        retry_if: fn(E) -> Bool,
+        action: fn() -> Result<T, E>
+    ) -> Result<T, E>
+        intent "Calls action until it succeeds, fails with an error retry_if rejects, or the policy gives up; returns its last result."
+    do
+        let start = clock.now()
+        var attempt = 1
+        var outcome = action()
+        while attempt < self.attempts and Retry.again(outcome: outcome, retry_if: retry_if) do
+            let wait = self.backoff.delay(attempt: attempt - 1, random: random)
+            let over = match self.budget_ms
+            case Some(budget) then
+                clock.now() + wait - start > budget
+            case None then
+                false
+            end match
+            if over then
+                return outcome
+            end if
+            clock.sleep(ms: wait)
+            outcome = action()
+            attempt = attempt + 1
+        end while
+        outcome
+    end run_if
+
+    fn again<T, E>(outcome: Result<T, E>, retry_if: fn(E) -> Bool) -> Bool
+        intent "True if outcome is an error worth another try."
+    do
+        match outcome
+        case Ok(_) then
+            false
+        case Err(e) then
+            retry_if(e)
+        end match
+    end again
+end impl
+
+pub record RateLimit.TokenBucket
+    intent "A bucket of capacity tokens refilled at per_second tokens a second; each call takes one. Allows bursts of capacity, then per_second a second. Tokens are counted in thousandths."
+    capacity: Int where >= 1
+    per_second: Int where >= 1
+    milli_tokens: Int
+    last_ms: Int
+    invariant self.milli_tokens >= 0 and self.milli_tokens <= self.capacity * 1_000
+end TokenBucket
+
+pub record RateLimit.FixedWindow
+    intent "At most limit calls in each window of window_ms milliseconds, counted from window_start."
+    limit: Int where >= 1
+    window_ms: Int where >= 1
+    window_start: Int
+    count: Int where >= 0
+end FixedWindow
+
+pub record RateLimit.Gcra
+    intent "The generic cell rate algorithm: one call every interval_ms on average, with bursts of up to burst calls. Keeps a single number, the theoretical arrival time."
+    interval_ms: Int where >= 1
+    burst: Int where >= 1
+    arrival: Int
+end Gcra
+
+pub extern type RateLimit
+    intent "Rate limiters: each answers whether a call at a given time is allowed, and counts it if so."
+
+impl RateLimit
+    pub fn token_bucket(capacity: Int where >= 1, per_second: Int where >= 1, now: Int) -> RateLimit.TokenBucket
+        intent "A full token bucket."
+    do
+        RateLimit.TokenBucket { capacity, per_second, milli_tokens: capacity * 1_000, last_ms: now }
+    end token_bucket
+
+    pub fn fixed_window(limit: Int where >= 1, window_ms: Int where >= 1, now: Int) -> RateLimit.FixedWindow
+        intent "A fixed-window counter whose first window starts at now."
+    do
+        RateLimit.FixedWindow { limit, window_ms, window_start: now, count: 0 }
+    end fixed_window
+
+    pub fn gcra(interval_ms: Int where >= 1, burst: Int where >= 1, now: Int) -> RateLimit.Gcra
+        intent "A GCRA limiter with its full burst available."
+    do
+        RateLimit.Gcra { interval_ms, burst, arrival: now }
+    end gcra
+end impl
+
+impl RateLimit.TokenBucket
+    pub fn refilled(self, now: Int) -> Int
+        ensures result >= 0 and result <= self.capacity * 1_000
+        intent "The thousandths of a token in the bucket at now. A time before the last call adds nothing."
+    do
+        let elapsed = if now > self.last_ms then now - self.last_ms else 0 end if
+        let total = self.milli_tokens + elapsed * self.per_second
+        if total > self.capacity * 1_000 then
+            self.capacity * 1_000
+        else
+            total
+        end if
+    end refilled
+
+    pub fn allow(var self, now: Int) -> Bool
+        intent "Takes a token at now if there is one: true if the call may go ahead."
+    do
+        let level = self.refilled(now)
+        let later = if now > self.last_ms then now else self.last_ms end if
+        if level >= 1_000 then
+            self = RateLimit.TokenBucket {
+                capacity: self.capacity,
+                per_second: self.per_second,
+                milli_tokens: level - 1_000,
+                last_ms: later
+            }
+            true
+        else
+            self = RateLimit.TokenBucket {
+                capacity: self.capacity,
+                per_second: self.per_second,
+                milli_tokens: level,
+                last_ms: later
+            }
+            false
+        end if
+    end allow
+
+    pub fn wait_ms(self, now: Int) -> Int
+        ensures result >= 0
+        intent "How long from now until a token is available: 0 if one is."
+    do
+        let missing = 1_000 - self.refilled(now)
+        if missing <= 0 then
+            0
+        else
+            (missing + self.per_second - 1) / self.per_second
+        end if
+    end wait_ms
+end impl
+
+impl RateLimit.FixedWindow
+    pub fn allow(var self, now: Int) -> Bool
+        intent "Counts a call at now if its window has room: true if the call may go ahead. A new window starts at the first call past the current one."
+    do
+        if now >= self.window_start + self.window_ms then
+            let skipped = (now - self.window_start) / self.window_ms
+            self = RateLimit.FixedWindow {
+                limit: self.limit,
+                window_ms: self.window_ms,
+                window_start: self.window_start + skipped * self.window_ms,
+                count: 0
+            }
+        end if
+        if self.count < self.limit then
+            self = RateLimit.FixedWindow {
+                limit: self.limit,
+                window_ms: self.window_ms,
+                window_start: self.window_start,
+                count: self.count + 1
+            }
+            true
+        else
+            false
+        end if
+    end allow
+end impl
+
+impl RateLimit.Gcra
+    pub fn allow(var self, now: Int) -> Bool
+        intent "Counts a call at now if it conforms: true if the call may go ahead."
+    do
+        let base = if self.arrival > now then self.arrival else now end if
+        if base - now > (self.burst - 1) * self.interval_ms then
+            false
+        else
+            self = RateLimit.Gcra { interval_ms: self.interval_ms, burst: self.burst, arrival: base + self.interval_ms }
+            true
+        end if
+    end allow
+
+    pub fn wait_ms(self, now: Int) -> Int
+        ensures result >= 0
+        intent "How long from now until a call would conform: 0 if one does."
+    do
+        let early = self.arrival - now - (self.burst - 1) * self.interval_ms
+        if early > 0 then early else 0 end if
+    end wait_ms
+end impl
+
+pub enum CircuitBreaker.State
+    intent "Closed lets calls through and counts failures; Open refuses them until the cool-down has passed; HalfOpen lets one trial call through, whose outcome closes or reopens the breaker."
+    Closed
+    Open
+    HalfOpen
+end State
+
+pub record CircuitBreaker
+    intent "Stops calling a dependency that keeps failing: threshold failures in a row open it for cool_down_ms."
+    threshold: Int where >= 1
+    cool_down_ms: Int where >= 0
+    state: CircuitBreaker.State
+    failures: Int where >= 0
+    opened_at: Int
+    trial: Bool
+end CircuitBreaker
+
+impl CircuitBreaker
+    pub fn new(threshold: Int where >= 1, cool_down_ms: Int where >= 0) -> CircuitBreaker
+        intent "A closed breaker."
+    do
+        CircuitBreaker {
+            threshold,
+            cool_down_ms,
+            state: CircuitBreaker.State.Closed,
+            failures: 0,
+            opened_at: 0,
+            trial: false
+        }
+    end new
+
+    pub fn allow(var self, now: Int) -> Bool
+        intent "True if a call may go ahead at now. Once the cool-down has passed, the breaker is half open and lets a single trial call through."
+    do
+        match self.state
+        case CircuitBreaker.State.Closed then
+            true
+        case CircuitBreaker.State.Open then
+            if now - self.opened_at >= self.cool_down_ms then
+                self = self.moved(
+                    state: CircuitBreaker.State.HalfOpen,
+                    failures: self.failures,
+                    opened_at: self.opened_at,
+                    trial: true
+                )
+                true
+            else
+                false
+            end if
+        case CircuitBreaker.State.HalfOpen then
+            if self.trial then
+                false
+            else
+                self = self.moved(
+                    state: CircuitBreaker.State.HalfOpen,
+                    failures: self.failures,
+                    opened_at: self.opened_at,
+                    trial: true
+                )
+                true
+            end if
+        end match
+    end allow
+
+    pub fn succeeded(var self)
+        intent "Reports that an allowed call succeeded: the breaker closes and forgets past failures."
+    do
+        self = self.moved(state: CircuitBreaker.State.Closed, failures: 0, opened_at: self.opened_at, trial: false)
+    end succeeded
+
+    pub fn failed(var self, now: Int)
+        intent "Reports that an allowed call failed at now: a failed trial reopens the breaker, and threshold failures in a row open it."
+    do
+        let failures = self.failures + 1
+        let opens = self.state == CircuitBreaker.State.HalfOpen or failures >= self.threshold
+        if opens then
+            self = self.moved(state: CircuitBreaker.State.Open, failures: failures, opened_at: now, trial: false)
+        else
+            self = self.moved(state: self.state, failures: failures, opened_at: self.opened_at, trial: false)
+        end if
+    end failed
+
+    fn moved(self, state: CircuitBreaker.State, failures: Int where >= 0, opened_at: Int, trial: Bool) -> CircuitBreaker
+        intent "This breaker in another state."
+    do
+        CircuitBreaker { threshold: self.threshold, cool_down_ms: self.cool_down_ms, state, failures, opened_at, trial }
+    end moved
+end impl
+
+test "exponential delays double up to the cap" do
+    let b = Backoff.exponential(base_ms: 100, cap_ms: 1_000)
+    assert [0, 1, 2, 3, 4, 10].map(fn(a) do b.ceiling(a) end fn) == [100, 200, 400, 800, 1_000, 1_000]
+    assert Backoff.constant(50).ceiling(7) == 50
+end test
+
+test "jitter stays within its range"(random: Random) do
+    let full = Backoff.exponential(base_ms: 100, cap_ms: 10_000)
+    let equal = full.jittered(Backoff.Jitter.Equal)
+    for a in 0..8 do
+        let d = full.delay(attempt: a, random: random)
+        assert d >= 0 and d <= full.ceiling(a)
+        let e = equal.delay(attempt: a, random: random)
+        assert e >= full.ceiling(a) / 2 and e <= full.ceiling(a)
+    end for
+end test
+
+test "a retry stops at the first success, after waiting"(clock: Clock, random: Random) do
+    let policy = Retry.policy(attempts: 5, backoff: Backoff.constant(1_000))
+    let start = clock.now()
+    let outcome = policy.run(clock: clock, random: random, action: fn() do
+        if clock.now() - start < 2_000 then
+            Err("busy")
+        else
+            Ok("up")
+        end if
+    end fn)
+    assert outcome == Ok("up")
+    let spent = clock.now() - start
+    assert spent >= 2_000 and spent < 3_000
+end test
+
+test "a retry gives up and returns the last error"(clock: Clock, random: Random) do
+    let policy = Retry.policy(attempts: 3, backoff: Backoff.constant(10))
+    let start = clock.now()
+    let outcome: Result<Int, Int> = policy.run(
+        clock: clock,
+        random: random,
+        action: fn() do Err(clock.now() - start) end fn
+    )
+    assert outcome == Err(24)
+end test
+
+test "errors retry_if rejects are not retried"(clock: Clock, random: Random) do
+    let policy = Retry.policy(attempts: 5, backoff: Backoff.constant(10))
+    let start = clock.now()
+    let outcome: Result<Int, Int> = policy.run_if(
+        clock: clock,
+        random: random,
+        retry_if: fn(code) do code >= 500 end fn,
+        action: fn() do
+            Err(if clock.now() - start < 5 then 503 else 404 end if)
+        end fn
+    )
+    assert outcome == Err(404)
+    assert clock.now() - start < 20
+end test
+
+test "a time budget stops retries early"(clock: Clock, random: Random) do
+    let policy = Retry.policy(attempts: 10, backoff: Backoff.constant(1_000)).within(2_500)
+    let start = clock.now()
+    let outcome: Result<Int, Int> = policy.run(
+        clock: clock,
+        random: random,
+        action: fn() do Err(clock.now() - start) end fn
+    )
+    assert outcome == Err(2_006)
+    assert clock.now() - start < 2_100
+end test
+
+test "a token bucket allows a burst, then its rate" do
+    var bucket = RateLimit.token_bucket(capacity: 3, per_second: 2, now: 0)
+    assert [bucket.allow(0), bucket.allow(0), bucket.allow(0), bucket.allow(0)] == [true, true, true, false]
+    assert bucket.wait_ms(0) == 500
+    assert not bucket.allow(499)
+    assert bucket.allow(500)
+    assert bucket.allow(10_000) and bucket.allow(10_000) and bucket.allow(10_000)
+    assert not bucket.allow(10_000)
+end test
+
+test "a fixed window resets at each boundary" do
+    var w = RateLimit.fixed_window(limit: 2, window_ms: 1_000, now: 0)
+    assert [w.allow(0), w.allow(10), w.allow(999), w.allow(1_000), w.allow(1_500), w.allow(1_999)] == [
+        true,
+        true,
+        false,
+        true,
+        true,
+        false
+    ]
+    assert w.allow(5_200) and w.window_start == 5_000
+end test
+
+test "gcra spaces calls and allows its burst" do
+    var g = RateLimit.gcra(interval_ms: 100, burst: 2, now: 0)
+    assert [g.allow(0), g.allow(0), g.allow(0)] == [true, true, false]
+    assert g.wait_ms(0) == 100
+    assert not g.allow(99)
+    assert g.allow(100)
+end test
+
+test "a breaker opens, cools down and closes again" do
+    var b = CircuitBreaker.new(threshold: 2, cool_down_ms: 1_000)
+    assert b.allow(0)
+    b.failed(0)
+    assert b.allow(1)
+    b.failed(1)
+    assert b.state == CircuitBreaker.State.Open
+    assert not b.allow(500)
+    assert b.allow(1_001)
+    assert not b.allow(1_002)
+    b.failed(1_002)
+    assert b.state == CircuitBreaker.State.Open and not b.allow(1_500)
+    assert b.allow(2_002)
+    b.succeeded()
+    assert b.state == CircuitBreaker.State.Closed and b.allow(2_003)
+end test

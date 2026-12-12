@@ -4050,6 +4050,7 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (ENV, "only") => rt(RtOp::EnvOnly, args),
             (ENV, "vars") => rt(RtOp::EnvVars(obj(ret)), args),
             (CLOCK, "now") => rt(RtOp::ClockNow, Vec::new()),
+            (CLOCK, "sleep") => rt(RtOp::ClockSleep, args),
             (NET, "get" | "post") => rt(
                 RtOp::NetRequest {
                     post: name == "post",
