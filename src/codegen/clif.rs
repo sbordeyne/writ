@@ -89,6 +89,7 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_str_replace", &['p', 'p', 'p'], &['p']),
     ("writ_str_to_upper", &['p'], &['p']),
     ("writ_str_to_lower", &['p'], &['p']),
+    ("writ_str_eq_ignore_case", &['p', 'p'], &['i']),
     ("writ_str_len", &['p'], &['i']),
     ("writ_display", &['i', 'i'], &['p']),
     ("writ_compare", &['i', 'i', 'i'], &['i']),
@@ -175,7 +176,10 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_sql_connect", &['p'], &['p']),
     (
         "writ_sql_run",
-        &['p', 'p', 'p', 'i', 'i', 'p', 'p', 'p', 'p', 'p'],
+        &[
+            'p', 'p', 'p', 'i', 'i', 'p', 'p', 'p', 'p', 'p', 'p', 'p', 'p', 'p', 'p', 'p', 'p',
+            'p', 'p',
+        ],
         &['p'],
     ),
     ("writ_fs_within", &['p', 'p'], &['p']),
@@ -1618,6 +1622,10 @@ impl Gen<'_, '_, '_> {
                     let desc_id = self.backend.desc(t, 0)?;
                     all.push(self.data_addr(desc_id));
                 }
+                for (t, variant) in sql_row_descs(&self.backend.program.types, raw)? {
+                    let desc_id = self.backend.desc(t, variant)?;
+                    all.push(self.data_addr(desc_id));
+                }
                 self.call1("writ_sql_run", &all)?
             }
             RtOp::ProcessSpawn(raw) => {
@@ -2011,6 +2019,46 @@ pub(super) fn sql_types(types: &[ObjType], raw: usize) -> Result<[usize; 5], Str
         _ => Err("`Sql` without its `Raw` record".to_string()),
     };
     Ok([raw, list(4)?, list(5)?, list(7)?, list(9)?])
+}
+
+/// The descriptors `writ_sql_run` builds rows with, as (type, variant): the
+/// `List<Data>` of rows, a row's `List<Data.Entry>`, `Data.Entry`, and the
+/// `Data` variants `Null`, `Int`, `Float`, `Text`, `Bytes` and `Table`.
+pub(super) fn sql_row_descs(types: &[ObjType], raw: usize) -> Result<Vec<(usize, usize)>, String> {
+    let missing = || "`Sql` without its rows".to_string();
+    let Some(Ty::Obj(rows)) = types[raw].field(0, 10) else {
+        return Err(missing());
+    };
+    let ObjType::List {
+        item: Ty::Obj(data),
+    } = types[rows]
+    else {
+        return Err(missing());
+    };
+    let ObjType::Data { variants, .. } = &types[data] else {
+        return Err(missing());
+    };
+    let variant = |name: &str| {
+        variants
+            .iter()
+            .position(|v| v.name == name)
+            .ok_or_else(missing)
+    };
+    let table = variant("Table")?;
+    let Some(Ty::Obj(entries)) = types[data].field(table, 0) else {
+        return Err(missing());
+    };
+    let ObjType::List {
+        item: Ty::Obj(entry),
+    } = types[entries]
+    else {
+        return Err(missing());
+    };
+    let mut out = vec![(rows, 0), (entries, 0), (entry, 0)];
+    for name in ["Null", "Int", "Float", "Text", "Bytes", "Table"] {
+        out.push((data, variant(name)?));
+    }
+    Ok(out)
 }
 
 pub(super) fn listen_types(types: &[ObjType], res: usize) -> Result<(usize, usize), String> {

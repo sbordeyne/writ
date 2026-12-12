@@ -6466,6 +6466,7 @@ fn text_native(method: &str) -> Option<(&'static str, bool)> {
         "replace" => ("writ_str_replace", false),
         "to_upper" => ("writ_str_to_upper", false),
         "to_lower" => ("writ_str_to_lower", false),
+        "eq_ignore_case" => ("writ_str_eq_ignore_case", false),
         _ => return None,
     })
 }

@@ -260,6 +260,9 @@ impl String
     pub extern fn to_upper(self) -> String
         intent "The string in upper case: simple case mapping of ASCII and Latin-1 letters, Greek (with tonos) and Cyrillic; other characters, ß included, are kept."
 
+    pub extern fn eq_ignore_case(self, other: String) -> Bool
+        intent "True if the two strings are equal once both are in lower case (to_lower), without building either."
+
     pub extern fn to_lower(self) -> String
         intent "The string in lower case: simple case mapping of ASCII and Latin-1 letters, Greek (with tonos) and Cyrillic; other characters are kept."
 

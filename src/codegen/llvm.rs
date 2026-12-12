@@ -9,7 +9,7 @@
 
 use super::clif::{
     DescParts, RUNTIME_FUNCS, desc_parts, fs_table_descs, kind, listen_types, net_table_descs,
-    small, sql_types, symbol,
+    small, sql_row_descs, sql_types, symbol,
 };
 use super::ir::{
     Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty,
@@ -1390,6 +1390,9 @@ impl Gen<'_, '_> {
                 all.push(V::word(i64::from(read_only)));
                 for t in sql_types(&self.m.program.types, raw)? {
                     all.push(self.desc_value(t, 0));
+                }
+                for (t, variant) in sql_row_descs(&self.m.program.types, raw)? {
+                    all.push(self.desc_value(t, variant));
                 }
                 self.call1("writ_sql_run", &all)?
             }

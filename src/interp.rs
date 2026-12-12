@@ -2646,6 +2646,11 @@ impl<'e, 'a> Interp<'e, 'a> {
                     "trim_end" => string(s.trim_end_matches(text::white).to_string()),
                     "replace" => string(s.replace(text(arg(0)).as_str(), &text(arg(1)))),
                     "to_upper" => string(s.chars().map(text::upper).collect()),
+                    "eq_ignore_case" => Bool(
+                        s.chars()
+                            .map(text::lower)
+                            .eq(text(arg(0)).chars().map(text::lower)),
+                    ),
                     _ => string(s.chars().map(text::lower).collect()),
                 }
             }
@@ -3279,43 +3284,38 @@ impl SqlRaw {
 
     fn value<'a>(self) -> Value<'a> {
         use rusqlite::types::Value as V;
-        let (mut kinds, mut ints, mut floats, mut texts, mut blobs) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for cell in self.cells {
-            let kind = match cell {
-                V::Null => 0,
-                V::Integer(n) => {
-                    ints.push(Value::Int(i128::from(n)));
-                    1
-                }
-                V::Real(x) => {
-                    floats.push(Value::Float(x));
-                    2
-                }
-                V::Text(t) => {
-                    texts.push(text(&t));
-                    3
-                }
-                V::Blob(b) => {
-                    blobs.push(Value::Bytes(Rc::from(b)));
-                    4
-                }
-            };
-            kinds.push(Value::Int(kind));
+        let cell = |c: V| match c {
+            V::Null => wrap(ty::DATA, "Null", None),
+            V::Integer(n) => wrap(ty::DATA, "Int", Some(Value::Int(i128::from(n)))),
+            V::Real(x) => wrap(ty::DATA, "Float", Some(Value::Float(x))),
+            V::Text(t) => wrap(ty::DATA, "Text", Some(text(&t))),
+            V::Blob(b) => wrap(ty::DATA, "Bytes", Some(Value::Bytes(Rc::from(b)))),
+        };
+        let width = self.columns.len().max(1);
+        let mut rows = Vec::new();
+        let mut cells = self.cells.into_iter();
+        while cells.len() > 0 {
+            let entries: Vec<Value<'a>> = self
+                .columns
+                .iter()
+                .zip(cells.by_ref().take(width))
+                .map(|(name, c)| entry(name, cell(c)))
+                .collect();
+            rows.push(wrap(ty::DATA, "Table", Some(Value::List(Rc::new(entries)))));
         }
         let list = |items: Vec<Value<'a>>| Value::List(Rc::new(items));
-        let columns = self.columns.iter().map(|c| text(c)).collect();
         let fields = vec![
             ("code", Value::Int(i128::from(self.code))),
             ("message", text(&self.message)),
             ("changes", Value::Int(i128::from(self.changes))),
             ("last_id", Value::Int(i128::from(self.last_id))),
-            ("columns", list(columns)),
-            ("kinds", list(kinds)),
-            ("ints", list(ints)),
-            ("floats", list(floats)),
-            ("texts", list(texts)),
-            ("blobs", list(blobs)),
+            ("columns", list(Vec::new())),
+            ("kinds", list(Vec::new())),
+            ("ints", list(Vec::new())),
+            ("floats", list(Vec::new())),
+            ("texts", list(Vec::new())),
+            ("blobs", list(Vec::new())),
+            ("rows", list(rows)),
         ];
         let fields = fields
             .into_iter()

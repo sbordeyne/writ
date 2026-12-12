@@ -37,7 +37,7 @@ record Cells
 end Cells
 
 record Raw
-    intent "What the runtime reports for a statement: code 0 when it ran, else SQLite's extended result code and message; the changes, the last rowid, the column names, and the cells of every row, row after row."
+    intent "What the runtime reports for a statement: code 0 when it ran, else SQLite's extended result code and message; the changes, the last rowid, and the rows, each a table of its columns by name. (The column and cell lists are no longer filled; rows replaced them.)"
     code: Int
     message: String
     changes: Int
@@ -48,6 +48,7 @@ record Raw
     floats: List<Float>
     texts: List<String>
     blobs: List<Bytes>
+    rows: List<Data>
 end Raw
 
 impl Capability for Sql
@@ -234,36 +235,7 @@ impl Sql
         intent "The rows the runtime reported, each a table of its columns by name."
     do
         Sql.checked(raw)?
-        let width = raw.columns.len()
-        var out: List<Data> = List.with_capacity(if width == 0 then 0 else raw.kinds.len() / width end if)
-        var row: List<Data.Entry> = List.with_capacity(width)
-        var ints = 0
-        var floats = 0
-        var texts = 0
-        var blobs = 0
-        for k in 0..raw.kinds.len() do
-            let kind = raw.kinds.at(k)
-            var value = Data.Null
-            if kind == 1 then
-                value = Data.Int(raw.ints.at(ints))
-                ints = ints + 1
-            else if kind == 2 then
-                value = Data.Float(raw.floats.at(floats))
-                floats = floats + 1
-            else if kind == 3 then
-                value = Data.Text(raw.texts.at(texts))
-                texts = texts + 1
-            else if kind == 4 then
-                value = Data.Bytes(raw.blobs.at(blobs))
-                blobs = blobs + 1
-            end if
-            row = row.push(Data.Entry { key: raw.columns.at(row.len()), value })
-            if row.len() == width then
-                out = out.push(Data.Table(row))
-                row = List.with_capacity(width)
-            end if
-        end for
-        Ok(out)
+        Ok(raw.rows)
     end rows
 
     fn decoded<T: FromData>(rows: List<Data>) -> Result<List<T>, Sql.Error>

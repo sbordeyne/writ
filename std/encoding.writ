@@ -192,6 +192,9 @@ impl Percent
     pub fn decode(text: String) -> Result<String, Percent.Error>
         intent "The text that percent-encoded text stands for: each %XX is a byte, and the bytes must be UTF-8."
     do
+        if not text.contains("%") then
+            return Ok(text)
+        end if
         let cs = text.codes()
         var bytes: List<Int> = List.empty()
         var i = 0

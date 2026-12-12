@@ -7,6 +7,7 @@ pub(crate) fn is_native(method: &str) -> bool {
     matches!(
         method,
         "position"
+            | "eq_ignore_case"
             | "starts_with"
             | "ends_with"
             | "slice"
