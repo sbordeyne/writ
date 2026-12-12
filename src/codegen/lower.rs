@@ -3012,6 +3012,16 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     },
                 ));
             }
+            if owner.0 == "std.json::Json" && name.name == "compact" {
+                let ret = self.ty_of(cx, e)?;
+                let values = self.args(cx, args)?;
+                let args = values.into_iter().map(|(_, v, _)| v).collect();
+                let op = RtOp::Native {
+                    name: "writ_json_compact",
+                    list: None,
+                };
+                return Ok(cx.set(ret, Rvalue::Runtime { op, args }));
+            }
             if owner.0 == "std.json::Json" && name.name == "quoted" {
                 let ret = self.ty_of(cx, e)?;
                 let values = self.args(cx, args)?;

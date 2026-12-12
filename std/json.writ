@@ -59,8 +59,17 @@ impl Json
     pub fn write(data: Data, style: Json.Style) -> String
         intent "The document as JSON text. A NaN or infinite Float, which JSON cannot hold, is written as null; bytes as base64 text."
     do
+        if style == Json.Style.Compact then
+            let fast = Json.compact(data)
+            if not fast.is_empty() then
+                return fast
+            end if
+        end if
         Json.emit(data: data, pretty: style == Json.Style.Pretty, indent: 0)
     end write
+
+    extern fn compact(data: Data) -> String
+        intent "What emit writes for a compact document, natively, or empty text when the document holds something only emit handles (times, bytes). Built programs only; elsewhere always empty."
 
     fn error(codes: List<Int>, at: Int, message: String) -> Json.Error
         intent "A syntax error at position at."

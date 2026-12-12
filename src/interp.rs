@@ -2708,6 +2708,7 @@ impl<'e, 'a> Interp<'e, 'a> {
                     .collect();
                 Str(Rc::from(parts.join(&sep).as_str()))
             }
+            ("std.json::Json", "compact", None) => Str(Rc::from("")),
             ("std.json::Json", "quoted", None) => {
                 let s = match arg(0) {
                     Some(Str(s)) => s.to_string(),

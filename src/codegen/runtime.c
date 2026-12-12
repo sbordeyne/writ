@@ -868,17 +868,16 @@ obj *writ_list_join(const obj *list, const obj *sep) {
     return s;
 }
 
-/* `Json.quote(text)`: in quotes, with ", \ and control characters escaped. */
-obj *writ_json_quote(const obj *s) {
+/* `text` in JSON quotes, with ", \ and control characters escaped. */
+static void json_quote_into(buf *out, const obj *s) {
     static const char hex[] = "0123456789abcdef";
-    buf out = {0};
-    put(&out, "\"", 1);
+    put(out, "\"", 1);
     const char *b = bytes(s);
     int64_t n = blen(s), from = 0;
     for (int64_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)b[i];
         if (c >= 32 && c != '"' && c != '\\') continue;
-        put(&out, b + from, (size_t)(i - from));
+        put(out, b + from, (size_t)(i - from));
         from = i + 1;
         char esc[6] = {'\\', (char)c, 0, 0, 0, 0};
         size_t len = 2;
@@ -886,10 +885,15 @@ obj *writ_json_quote(const obj *s) {
         else if (c == '\r') esc[1] = 'r';
         else if (c == '\t') esc[1] = 't';
         else if (c < 32) esc[1] = 'u', esc[2] = '0', esc[3] = '0', esc[4] = hex[c >> 4], esc[5] = hex[c & 15], len = 6;
-        put(&out, esc, len);
+        put(out, esc, len);
     }
-    put(&out, b + from, (size_t)(n - from));
-    put(&out, "\"", 1);
+    put(out, b + from, (size_t)(n - from));
+    put(out, "\"", 1);
+}
+
+obj *writ_json_quote(const obj *s) {
+    buf out = {0};
+    json_quote_into(&out, s);
     return finish(&out);
 }
 
@@ -1027,6 +1031,72 @@ static obj *mapped(const obj *s, uint32_t (*f)(uint32_t)) {
 
 obj *writ_str_to_upper(const obj *s) { return mapped(s, upper); }
 obj *writ_str_to_lower(const obj *s) { return mapped(s, lower); }
+
+static void put_int(buf *b, int64_t w);
+static void put_float(buf *b, double x);
+
+static int variant_is(const obj *o, const char *name) {
+    size_t n = strlen(name);
+    return (size_t)o->desc->name_len == n && memcmp(o->desc->name, name, n) == 0;
+}
+
+/* A std.data::Data document as `Json.emit` writes it compactly; 0 when it holds a time or bytes,
+ * which only the Writ writer handles. */
+static int json_put(buf *b, const obj *d) {
+    if (!d || d->desc->kind != KIND_DATA) return 0;
+    if (variant_is(d, "Null")) {
+        put(b, "null", 4);
+    } else if (variant_is(d, "Bool")) {
+        d->slots[0] ? put(b, "true", 4) : put(b, "false", 5);
+    } else if (variant_is(d, "Int")) {
+        put_int(b, d->slots[0]);
+    } else if (variant_is(d, "Float")) {
+        double x;
+        memcpy(&x, &d->slots[0], sizeof x);
+        buf t = {0};
+        put_float(&t, x);
+        if (isnan(x) || isinf(x)) {
+            put(b, "null", 4);
+        } else {
+            put(b, t.data, t.len);
+            if (!memchr(t.data, '.', t.len)) put(b, ".0", 2);
+        }
+        free(t.data);
+    } else if (variant_is(d, "Text")) {
+        json_quote_into(b, (const obj *)d->slots[0]);
+    } else if (variant_is(d, "List")) {
+        const obj *items = (const obj *)d->slots[0];
+        put(b, "[", 1);
+        for (int64_t i = 0; i < items->slots[0]; i++) {
+            if (i) put(b, ",", 1);
+            if (!json_put(b, (const obj *)items->slots[2 + i])) return 0;
+        }
+        put(b, "]", 1);
+    } else if (variant_is(d, "Table")) {
+        const obj *entries = (const obj *)d->slots[0];
+        put(b, "{", 1);
+        for (int64_t i = 0; i < entries->slots[0]; i++) {
+            const obj *e = (const obj *)entries->slots[2 + i];
+            if (i) put(b, ",", 1);
+            json_quote_into(b, (const obj *)e->slots[0]);
+            put(b, ":", 1);
+            if (!json_put(b, (const obj *)e->slots[1])) return 0;
+        }
+        put(b, "}", 1);
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+obj *writ_json_compact(const obj *d) {
+    buf b = {0};
+    if (!json_put(&b, d)) {
+        free(b.data);
+        return new_string("", 0);
+    }
+    return finish(&b);
+}
 
 /* `text.codes()`: the scalar values, as Int words. */
 obj *writ_str_codes(const obj *s, const writ_desc *list) {

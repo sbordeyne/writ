@@ -34,3 +34,8 @@ test "join and JSON quoting" do
     assert [].join("-") == ""
     assert Json.encode("q\"b\\s/\n\t\u{1}é") == "\"q\\\"b\\\\s/\\n\\t\\u0001é\""
 end test
+
+test "JSON numbers and nesting" do
+    assert Json.encode([0.1, 2.0, -0.0, 123456789012.5, 1.0e-7, 0.0 / 0.0]) == "[0.1,2.0,-0.0,123456789012.5,0.0000001,null]"
+    assert Json.encode([[1, -2], [], [170_141_183_460_469_231_731_687_303_715_884_105_727]]) == "[[1,-2],[],[170141183460469231731687303715884105727]]"
+end test
