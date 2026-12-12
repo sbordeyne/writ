@@ -116,11 +116,11 @@ xychart-beta
 
 Bars, left to right in each group: Go, Rust, Writ.
 
-* **Go is fastest** on all three requests, 1.6–2.3 times Rust's throughput. Go, Rust and Writ all hold
-  every concurrency level tested (up to 1000 connections) without a single error, with the CPU pinned at
-  the one-core limit. Rust's handlers move every SQLite call to a blocking thread (`spawn_blocking`),
-  which costs a thread hand-off per request on a single core; Go's goroutines call SQLite directly. That,
-  more than either language, is the likely reason Rust trails here (not yet tested).
+* **Go is fastest** on all three requests as built, 1.6–2.3 times Rust's throughput. Go, Rust and Writ all
+  hold every concurrency level tested (up to 1000 connections) without a single error, with the CPU pinned
+  at the one-core limit. Rust trails because of one choice in its app, not the language: every SQLite call
+  goes to a blocking thread (`spawn_blocking`), a thread hand-off per query on a single core. Calling
+  SQLite inline makes Rust the fastest by far (see the experiment below).
 * **Writ reaches 55–76% of Rust's throughput** and a third of Go's, after two fixes made because of this
   benchmark (below). Its throughput stays flat from 10 to 1000 connections.
 * **Writ uses the least memory**: 5 MiB idle and 10–16 MiB peak, against 35–155 MiB for Rust and
@@ -130,6 +130,23 @@ Bars, left to right in each group: Go, Rust, Writ.
   had none. That share was not measured separately. Go took the fewest tokens.
 * **Code size:** Go 777 lines, Rust 765, Writ 548 for the app (plus 299 in the new `std/sql.writ`).
   Writ's image is the largest (133 MiB, Debian slim with libsqlite3) because it is not distroless.
+
+## Experiment: Rust without `spawn_blocking`
+
+The Rust app was built the textbook way: SQLite is blocking, so every call runs on tokio's blocking pool.
+On one core, that hand-off costs more than the query. Changing three lines in `rust/src/db.rs` to call
+SQLite directly on the async worker (`f(&conn)` instead of `spawn_blocking(move || f(&conn))`) gives, at
+50 connections, same limits, both images run back to back:
+
+| req/s at 50 connections | Rust as built | Rust, SQLite inline | Go (main run) |
+|---|---|---|---|
+| read | 28,096 | **140,615** | 64,939 |
+| list | 11,417 | **50,612** | 28,024 |
+| create | 10,788 | 23,349 | 25,660 |
+
+The trade-off: a slow query now blocks the worker, and with it every other request; on one core with
+sub-millisecond queries that is cheaper than the hand-off. The committed `rust/` app and the tables above
+are unchanged; this run is recorded under `experiments` in benchmark.json.
 
 ## How Writ got here
 

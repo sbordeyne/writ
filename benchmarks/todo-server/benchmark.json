@@ -914,5 +914,25 @@
         }
       }
     }
+  },
+  "experiments": {
+    "rust_inline_sqlite": {
+      "question": "Does Rust trail Go because of the language, or because every SQLite call goes through tokio's spawn_blocking?",
+      "change": "rust/src/db.rs, run(): f(&conn) called directly instead of tokio::task::spawn_blocking(move || f(&conn))",
+      "method": "same image build, limits (1 CPU, 2 GiB) and hey container; 10 s per request at 50 connections; both images run back to back",
+      "rps_at_50": {
+        "spawn_blocking": {
+          "read": 28095.7,
+          "list": 11417.2,
+          "create": 10788.2
+        },
+        "inline": {
+          "read": 140615.0,
+          "list": 50612.4,
+          "create": 23348.7
+        }
+      },
+      "conclusion": "The thread hand-off per query cost Rust 2-5x; inline, Rust beats Go on reads (2.2x) and lists (1.8x) and matches it on writes."
+    }
   }
 }
