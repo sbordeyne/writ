@@ -1,0 +1,548 @@
+use std.data.Data
+use std.data.FromData
+use std.data.ToData
+use std.env.Env
+use std.http.Http
+use std.json.Json
+use std.net.Net
+use std.sql.Sql
+use std.time.Clock
+
+pub type RowId = Int where 1..9_223_372_036_854_775_808
+    intent "A row id as SQLite stores it: a positive 64-bit integer."
+
+pub type Ref = Int where -9_223_372_036_854_775_808..9_223_372_036_854_775_808
+    intent "An id a client sends to point at another row: any 64-bit integer, which may name no row."
+
+pub fn filled(text: String) -> Bool
+    intent "True for text that is not empty."
+do
+    not text.is_empty()
+end filled
+
+pub record User
+    intent "A user, as stored and returned."
+    id: RowId
+    username: String where filled
+    created_at: String
+    updated_at: String
+end User
+
+pub record Todo
+    intent "A todo, owned by a user."
+    id: RowId
+    owner_id: RowId
+    title: String where filled
+    body: String where filled
+    created_at: String
+    updated_at: String
+end Todo
+
+pub record Comment
+    intent "A comment by a user on a todo."
+    id: RowId
+    owner_id: RowId
+    todo_id: RowId
+    body: String where filled
+    created_at: String
+    updated_at: String
+end Comment
+
+record UserInput
+    intent "What a client sends to create or rename a user."
+    username: String where filled
+end UserInput
+
+record NewTodo
+    intent "What a client sends to create a todo."
+    owner_id: Ref
+    title: String where filled
+    body: String where filled
+end NewTodo
+
+record TodoEdit
+    intent "What a client sends to change a todo."
+    title: String where filled
+    body: String where filled
+end TodoEdit
+
+record NewComment
+    intent "What a client sends to create a comment."
+    owner_id: Ref
+    todo_id: Ref
+    body: String where filled
+end NewComment
+
+record CommentEdit
+    intent "What a client sends to change a comment."
+    body: String where filled
+end CommentEdit
+
+record IdPath
+    intent "The id in a resource's path."
+    id: RowId
+end IdPath
+
+record OwnerFilter
+    intent "The optional ?owner_id= of GET /todos."
+    owner_id: Option<Ref>
+end OwnerFilter
+
+record TodoFilter
+    intent "The optional ?todo_id= of GET /comments."
+    todo_id: Option<Ref>
+end TodoFilter
+
+record ApiError
+    intent "Every error body: {\"error\": \"...\"}."
+    error: String
+end ApiError
+
+record ProblemDetail
+    intent "The detail of a problem the router wrote (404, 405)."
+    detail: String
+end ProblemDetail
+
+type Reply = Result<Http.Response, Http.Problem>
+    intent "What a handler gives: a response, or a problem answered as an error body."
+
+pub fn stamp(clock: Clock) -> String
+    ensures result.len() == 24 and result.ends_with("Z")
+    intent "The current time in UTC as RFC 3339 with milliseconds: 2026-12-12T10:04:05.123Z."
+do
+    let t = clock.instant().utc()
+    let two = fn(n: Int) do n.to_string().pad_left(width: 2, fill: "0") end fn
+    let ms = (t.time.nano / 1_000_000).to_string().pad_left(width: 3, fill: "0")
+    f"{t.date.to_text()}T{two(t.time.hour)}:{two(t.time.minute)}:{two(t.time.second)}.{ms}Z"
+end stamp
+
+fn error(status: Int where 400..600, message: String) -> Http.Response
+    intent "An error response: the status and {\"error\": message}."
+do
+    Http.Response.json(status: status, value: ApiError { error: message })
+end error
+
+fn answer(reply: Reply) -> Http.Response
+    intent "The response, or the problem as an error body."
+do
+    match reply
+    case Ok(r) then
+        r
+    case Err(p) then
+        error(status: p.status, message: p.detail)
+    end match
+end answer
+
+fn plain_errors(next: fn(Http.Request) -> Http.Response) -> fn(Http.Request) -> Http.Response
+    intent "next, with the problems the router writes itself (unknown path 404, wrong method 405) turned into error bodies; other headers, such as Allow, are kept."
+do
+    fn(req) do
+        let res = next(req)
+        if res.headers.get("Content-Type") != Some("application/problem+json") then
+            return res
+        end if
+        let parsed: Result<ProblemDetail, Json.Error> = Json.decode(res.text_body())
+        let message = match parsed
+        case Ok(p) then
+            p.detail
+        case Err(_) then
+            Http.reason(res.status)
+        end match
+        res with {
+            headers: res.headers.set(name: "Content-Type", value: "application/json"),
+            body: Json.encode(ApiError { error: message }).to_bytes()
+        }
+    end fn
+end plain_errors
+
+fn input<T: FromData>(req: Http.Request) -> Result<T, Http.Problem>
+    intent "The JSON body as T: 400 when it is not JSON, or a field is missing, of the wrong type or empty. Unknown fields are ignored."
+do
+    match Json.parse(req.text()?)
+    case Ok(doc) then
+        match doc.decode()
+        case Ok(v) then
+            Ok(v)
+        case Err(e) then
+            Err(Http.Problem.bad_request(f"{e.path}: expected {e.expected}, found {e.found}"))
+        end match
+    case Err(_) then
+        Err(Http.Problem.bad_request("the body is not JSON"))
+    end match
+end input
+
+fn path_id(req: Http.Request) -> Result<Int, Http.Problem>
+    intent "The id in the path: 400 unless it is a positive integer."
+do
+    let path: IdPath = req.params_as()?
+    Ok(path.id)
+end path_id
+
+fn stored<T>(result: Result<T, Sql.Error>) -> Result<T, Http.Problem>
+    intent "A database result, its errors as problems: a taken unique value is 409, a reference to a missing row 422, anything else 500."
+do
+    match result
+    case Ok(v) then
+        Ok(v)
+    case Err(Sql.Error.Unique { .. }) then
+        Err(Http.Problem { status: 409, title: "Conflict", detail: "username already taken" })
+    case Err(Sql.Error.ForeignKey { .. }) then
+        Err(Http.Problem { status: 422, title: "Unprocessable Content", detail: "a referenced row does not exist" })
+    case Err(e) then
+        Err(Http.Problem { status: 500, title: "Internal Server Error", detail: e.message() })
+    end match
+end stored
+
+fn found<T: ToData>(row: Option<T>, status: Int where 200..300, what: String) -> Reply
+    intent "The row as JSON with status, or 404 naming what was missing."
+do
+    match row
+    case Some(r) then
+        Ok(Http.Response.json(status: status, value: r))
+    case None then
+        Err(Http.Problem.not_found(f"no such {what}"))
+    end match
+end found
+
+fn deleted(done: Sql.Done, what: String) -> Reply
+    intent "204 when a row went, else 404."
+do
+    if done.changes > 0 then
+        Ok(Http.Response.empty(204))
+    else
+        Err(Http.Problem.not_found(f"no such {what}"))
+    end if
+end deleted
+
+fn listed<T: ToData>(rows: List<T>) -> Reply
+    intent "The rows as a JSON list."
+do
+    Ok(Http.Response.json(status: 200, value: rows))
+end listed
+
+fn create_user(req: Http.Request, db: Sql.Db, clock: Clock) -> Reply
+    intent "Creates a user: 201, or 409 when the username is taken."
+do
+    let new: UserInput = input(req)?
+    let now = stamp(clock)
+    let row: Option<User> = stored(
+        db.query_one(
+            sql: "INSERT INTO users (username, created_at, updated_at) VALUES (?, ?, ?) RETURNING *",
+            params: [Data.Text(new.username), Data.Text(now), Data.Text(now)]
+        )
+    )?
+    found(row: row, status: 201, what: "user")
+end create_user
+
+fn list_users(db: Sql.Read) -> Reply
+    intent "The first 100 users by id."
+do
+    let rows: List<User> = stored(db.query_as(sql: "SELECT * FROM users ORDER BY id LIMIT 100", params: []))?
+    listed(rows)
+end list_users
+
+fn show_user(req: Http.Request, db: Sql.Read) -> Reply
+    intent "One user, or 404."
+do
+    let id = path_id(req)?
+    let row: Option<User> = stored(db.query_one(sql: "SELECT * FROM users WHERE id = ?", params: [Data.Int(id)]))?
+    found(row: row, status: 200, what: "user")
+end show_user
+
+fn rename_user(req: Http.Request, db: Sql.Db, clock: Clock) -> Reply
+    intent "Changes a username: 404 for no such user, 409 when the name is taken."
+do
+    let id = path_id(req)?
+    let edit: UserInput = input(req)?
+    let row: Option<User> = stored(
+        db.query_one(
+            sql: "UPDATE users SET username = ?, updated_at = ? WHERE id = ? RETURNING *",
+            params: [Data.Text(edit.username), Data.Text(stamp(clock)), Data.Int(id)]
+        )
+    )?
+    found(row: row, status: 200, what: "user")
+end rename_user
+
+fn delete_user(req: Http.Request, db: Sql.Db) -> Reply
+    intent "Deletes a user, and through the schema's cascades their todos and comments."
+do
+    let id = path_id(req)?
+    deleted(done: stored(db.execute(sql: "DELETE FROM users WHERE id = ?", params: [Data.Int(id)]))?, what: "user")
+end delete_user
+
+fn create_todo(req: Http.Request, db: Sql.Db, clock: Clock) -> Reply
+    intent "Creates a todo: 201, or 422 when its owner does not exist."
+do
+    let new: NewTodo = input(req)?
+    let now = stamp(clock)
+    let row: Option<Todo> = stored(
+        db.query_one(
+            sql: "INSERT INTO todos (owner_id, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING *",
+            params: [Data.Int(new.owner_id), Data.Text(new.title), Data.Text(new.body), Data.Text(now), Data.Text(now)]
+        )
+    )?
+    found(row: row, status: 201, what: "todo")
+end create_todo
+
+fn list_todos(req: Http.Request, db: Sql.Read) -> Reply
+    intent "The first 100 todos by id, of one owner when ?owner_id= is given."
+do
+    let filter: OwnerFilter = req.query_as()?
+    let rows: List<Todo> = match filter.owner_id
+    case Some(owner) then
+        stored(
+            db.query_as(sql: "SELECT * FROM todos WHERE owner_id = ? ORDER BY id LIMIT 100", params: [Data.Int(owner)])
+        )?
+    case None then
+        stored(db.query_as(sql: "SELECT * FROM todos ORDER BY id LIMIT 100", params: []))?
+    end match
+    listed(rows)
+end list_todos
+
+fn show_todo(req: Http.Request, db: Sql.Read) -> Reply
+    intent "One todo, or 404."
+do
+    let id = path_id(req)?
+    let row: Option<Todo> = stored(db.query_one(sql: "SELECT * FROM todos WHERE id = ?", params: [Data.Int(id)]))?
+    found(row: row, status: 200, what: "todo")
+end show_todo
+
+fn edit_todo(req: Http.Request, db: Sql.Db, clock: Clock) -> Reply
+    intent "Changes a todo's title and body, or 404."
+do
+    let id = path_id(req)?
+    let edit: TodoEdit = input(req)?
+    let row: Option<Todo> = stored(
+        db.query_one(
+            sql: "UPDATE todos SET title = ?, body = ?, updated_at = ? WHERE id = ? RETURNING *",
+            params: [Data.Text(edit.title), Data.Text(edit.body), Data.Text(stamp(clock)), Data.Int(id)]
+        )
+    )?
+    found(row: row, status: 200, what: "todo")
+end edit_todo
+
+fn delete_todo(req: Http.Request, db: Sql.Db) -> Reply
+    intent "Deletes a todo and, through the schema's cascade, its comments."
+do
+    let id = path_id(req)?
+    deleted(done: stored(db.execute(sql: "DELETE FROM todos WHERE id = ?", params: [Data.Int(id)]))?, what: "todo")
+end delete_todo
+
+fn create_comment(req: Http.Request, db: Sql.Db, clock: Clock) -> Reply
+    intent "Creates a comment: 201, or 422 when its owner or todo does not exist."
+do
+    let new: NewComment = input(req)?
+    let now = stamp(clock)
+    let row: Option<Comment> = stored(
+        db.query_one(
+            sql: "INSERT INTO comments (owner_id, todo_id, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING *",
+            params: [Data.Int(new.owner_id), Data.Int(new.todo_id), Data.Text(new.body), Data.Text(now), Data.Text(now)]
+        )
+    )?
+    found(row: row, status: 201, what: "comment")
+end create_comment
+
+fn list_comments(req: Http.Request, db: Sql.Read) -> Reply
+    intent "The first 100 comments by id, on one todo when ?todo_id= is given."
+do
+    let filter: TodoFilter = req.query_as()?
+    let rows: List<Comment> = match filter.todo_id
+    case Some(todo) then
+        stored(
+            db.query_as(sql: "SELECT * FROM comments WHERE todo_id = ? ORDER BY id LIMIT 100", params: [Data.Int(todo)])
+        )?
+    case None then
+        stored(db.query_as(sql: "SELECT * FROM comments ORDER BY id LIMIT 100", params: []))?
+    end match
+    listed(rows)
+end list_comments
+
+fn show_comment(req: Http.Request, db: Sql.Read) -> Reply
+    intent "One comment, or 404."
+do
+    let id = path_id(req)?
+    let row: Option<Comment> = stored(db.query_one(sql: "SELECT * FROM comments WHERE id = ?", params: [Data.Int(id)]))?
+    found(row: row, status: 200, what: "comment")
+end show_comment
+
+fn edit_comment(req: Http.Request, db: Sql.Db, clock: Clock) -> Reply
+    intent "Changes a comment's body, or 404."
+do
+    let id = path_id(req)?
+    let edit: CommentEdit = input(req)?
+    let row: Option<Comment> = stored(
+        db.query_one(
+            sql: "UPDATE comments SET body = ?, updated_at = ? WHERE id = ? RETURNING *",
+            params: [Data.Text(edit.body), Data.Text(stamp(clock)), Data.Int(id)]
+        )
+    )?
+    found(row: row, status: 200, what: "comment")
+end edit_comment
+
+fn delete_comment(req: Http.Request, db: Sql.Db) -> Reply
+    intent "Deletes a comment."
+do
+    let id = path_id(req)?
+    deleted(
+        done: stored(db.execute(sql: "DELETE FROM comments WHERE id = ?", params: [Data.Int(id)]))?,
+        what: "comment"
+    )
+end delete_comment
+
+pub fn api(db: Sql.Db, clock: Clock) -> fn(Http.Request) -> Http.Response
+    intent "The todo API of SPEC.md: users, todos and comments, every error as {\"error\": ...}."
+do
+    let read = db.read_only()
+    let router = Http.Router.new().route(pattern: "GET /health", handler: fn(r) do
+        Http.Response.json(status: 200, value: Data.Table([Data.Entry { key: "status", value: Data.Text("ok") }]))
+    end fn).route(pattern: "POST /users", handler: fn(r) do answer(create_user(req: r, db: db, clock: clock)) end fn).route(pattern: "GET /users", handler: fn(r) do answer(
+        list_users(read)
+    ) end fn).route(pattern: "GET /users/{id}", handler: fn(r) do answer(show_user(req: r, db: read)) end fn).route(pattern: "PUT /users/{id}", handler: fn(r) do answer(
+        rename_user(req: r, db: db, clock: clock)
+    ) end fn).route(pattern: "DELETE /users/{id}", handler: fn(r) do answer(delete_user(req: r, db: db)) end fn).route(pattern: "POST /todos", handler: fn(r) do answer(
+        create_todo(req: r, db: db, clock: clock)
+    ) end fn).route(pattern: "GET /todos", handler: fn(r) do answer(list_todos(req: r, db: read)) end fn).route(pattern: "GET /todos/{id}", handler: fn(r) do answer(
+        show_todo(req: r, db: read)
+    ) end fn).route(pattern: "PUT /todos/{id}", handler: fn(r) do answer(edit_todo(req: r, db: db, clock: clock)) end fn).route(pattern: "DELETE /todos/{id}", handler: fn(r) do answer(
+        delete_todo(req: r, db: db)
+    ) end fn).route(pattern: "POST /comments", handler: fn(r) do answer(create_comment(req: r, db: db, clock: clock)) end fn).route(pattern: "GET /comments", handler: fn(r) do answer(
+        list_comments(req: r, db: read)
+    ) end fn).route(pattern: "GET /comments/{id}", handler: fn(r) do answer(show_comment(req: r, db: read)) end fn).route(pattern: "PUT /comments/{id}", handler: fn(r) do answer(
+        edit_comment(req: r, db: db, clock: clock)
+    ) end fn).route(pattern: "DELETE /comments/{id}", handler: fn(r) do answer(delete_comment(req: r, db: db)) end fn)
+    plain_errors(router.handler())
+end api
+
+pub fn schema() -> String
+    intent "schema.sql, as shared by the three implementations, line for line."
+do
+    [
+        "-- Shared by the Go, Rust and Writ implementations. Run once at startup.",
+        "PRAGMA journal_mode = WAL;",
+        "PRAGMA synchronous = NORMAL;",
+        "PRAGMA foreign_keys = ON;",
+        "PRAGMA busy_timeout = 5000;",
+        "",
+        "CREATE TABLE IF NOT EXISTS users (",
+        "    id         INTEGER PRIMARY KEY AUTOINCREMENT,",
+        "    username   TEXT    NOT NULL UNIQUE,",
+        "    created_at TEXT    NOT NULL,",
+        "    updated_at TEXT    NOT NULL",
+        ");",
+        "",
+        "CREATE TABLE IF NOT EXISTS todos (",
+        "    id         INTEGER PRIMARY KEY AUTOINCREMENT,",
+        "    owner_id   INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,",
+        "    title      TEXT    NOT NULL,",
+        "    body       TEXT    NOT NULL,",
+        "    created_at TEXT    NOT NULL,",
+        "    updated_at TEXT    NOT NULL",
+        ");",
+        "",
+        "CREATE TABLE IF NOT EXISTS comments (",
+        "    id         INTEGER PRIMARY KEY AUTOINCREMENT,",
+        "    owner_id   INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,",
+        "    todo_id    INTEGER NOT NULL REFERENCES todos (id) ON DELETE CASCADE,",
+        "    body       TEXT    NOT NULL,",
+        "    created_at TEXT    NOT NULL,",
+        "    updated_at TEXT    NOT NULL",
+        ");",
+        "",
+        "CREATE INDEX IF NOT EXISTS todos_owner_id ON todos (owner_id);",
+        "CREATE INDEX IF NOT EXISTS comments_todo_id ON comments (todo_id);",
+        "CREATE INDEX IF NOT EXISTS comments_owner_id ON comments (owner_id);",
+        ""
+    ].join(
+        "\n"
+    )
+end schema
+
+pub fn port(env: Env) -> Result<Int where 1..65_536, String>
+    intent "The port to listen on: $PORT, 8080 by default."
+do
+    match env.get("PORT")
+    case None then
+        Ok(8_080)
+    case Some(text) then
+        match text.to_int()
+        case Ok(n) then
+            if n >= 1 and n < 65_536 then
+                Ok(n)
+            else
+                Err(f"PORT is not a port: {text}")
+            end if
+        case Err(_) then
+            Err(f"PORT is not a number: {text}")
+        end match
+    end match
+end port
+
+pub fn main(env: Env, clock: Clock, listen: Net.Listen, sql: Sql) -> Result<Unit, String>
+    intent "Opens $DB_PATH (default /data/todo.db), runs the schema, and serves the API on $PORT, one request at a time."
+do
+    let path = env.get("DB_PATH").unwrap_or("/data/todo.db")
+    let db = match sql.open(path)
+    case Ok(d) then
+        d
+    case Err(e) then
+        return Err(e.message())
+    end match
+    match db.script(schema())
+    case Ok(_) then
+    case Err(e) then
+        return Err(f"the schema did not run: {e.message()}")
+    end match
+    Http.serve(listen: listen, port: port(env)?, handler: api(db: db, clock: clock))
+end main
+
+fn call(app: fn(Http.Request) -> Http.Response, method: String, target: String, body: String) -> Http.Response
+    intent "The app's answer to a request, as a client would send it."
+do
+    let text = f"{method} {target} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {body.to_bytes().len()}\r\n\r\n{body}"
+    app(Http.parse_request(text.to_bytes()).unwrap())
+end call
+
+fn opened(sql: Sql) -> Sql.Db
+    intent "A fresh database with the schema."
+do
+    let db = sql.open("todo.db").unwrap()
+    assert db.script(schema()).is_ok()
+    db
+end opened
+
+test "users are created, renamed and deleted with their todos"(sql: Sql, clock: Clock) do
+    let app = api(db: opened(sql), clock: clock)
+    let ada = call(app: app, method: "POST", target: "/users", body: "{\"username\": \"ada\"}")
+    assert ada.status == 201
+    let user: User = Json.decode(ada.text_body()).unwrap()
+    assert user.id == 1 and user.created_at == user.updated_at and user.created_at.len() == 24
+    assert call(app: app, method: "POST", target: "/users", body: "{\"username\": \"ada\"}").status == 409
+    assert call(app: app, method: "POST", target: "/users", body: "{\"username\": \"\"}").status == 400
+    assert call(app: app, method: "PUT", target: "/users/1", body: "{\"username\": \"lovelace\"}").status == 200
+    let todo = call(
+        app: app,
+        method: "POST",
+        target: "/todos",
+        body: "{\"owner_id\": 1, \"title\": \"t\", \"body\": \"b\"}"
+    )
+    assert todo.status == 201
+    assert call(
+        app: app,
+        method: "POST",
+        target: "/todos",
+        body: "{\"owner_id\": 7, \"title\": \"t\", \"body\": \"b\"}"
+    ).status == 422
+    assert call(app: app, method: "DELETE", target: "/users/1", body: "").status == 204
+    assert call(app: app, method: "GET", target: "/todos?owner_id=1", body: "").text_body() == "[]"
+end test
+
+test "errors are JSON bodies"(sql: Sql, clock: Clock) do
+    let app = api(db: opened(sql), clock: clock)
+    let missing = call(app: app, method: "GET", target: "/nope", body: "")
+    assert missing.status == 404 and missing.text_body() == "{\"error\":\"no route for /nope\"}"
+    let wrong = call(app: app, method: "PATCH", target: "/todos/1", body: "{}")
+    assert wrong.status == 405 and wrong.headers.get("Allow") == Some("GET, HEAD, PUT, DELETE")
+    assert call(app: app, method: "GET", target: "/users/abc", body: "").status == 400
+    assert call(app: app, method: "POST", target: "/users", body: "{nope").status == 400
+    assert call(app: app, method: "GET", target: "/comments/5", body: "").text_body() == "{\"error\":\"no such comment\"}"
+end test

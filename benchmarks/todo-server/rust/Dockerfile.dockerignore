@@ -1,0 +1,6 @@
+# Allowlist: only what the build needs (keeps rust/target and the other implementations out).
+*
+!schema.sql
+!rust/Cargo.toml
+!rust/Cargo.lock
+!rust/src

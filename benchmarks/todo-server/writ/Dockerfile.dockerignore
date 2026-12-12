@@ -1,0 +1,10 @@
+# The build needs only the compiler's sources and the app.
+target
+benchmarks/*/rust/target
+.git
+*
+!Cargo.toml
+!Cargo.lock
+!src
+!std
+!benchmarks/todo-server/writ/app.writ

@@ -1,0 +1,918 @@
+{
+  "token_usage": {
+    "go": {
+      "total_tokens": 69687,
+      "tool_uses": 16,
+      "duration_s": 437.5
+    },
+    "rust": {
+      "total_tokens": 95354,
+      "tool_uses": 32,
+      "duration_s": 568.4
+    },
+    "writ": {
+      "total_tokens": 288149,
+      "tool_uses": 86,
+      "duration_s": 1204.4,
+      "note": "includes adding the Sql capability to the Writ compiler, runtime and standard library"
+    }
+  },
+  "meta": {
+    "date": "2026-12-12T14:16:16+00:00",
+    "host": "Darwin arm64",
+    "docker": "29.10.1",
+    "limits": {
+      "cpus": "1",
+      "memory": "2g",
+      "swap": "none"
+    },
+    "platform": "linux/arm64",
+    "load": {
+      "tool": "hey v0.1.5, run with docker exec in a long-lived container on the same Docker network",
+      "duration_s": 10,
+      "concurrency": [
+        1,
+        10,
+        50,
+        100,
+        250,
+        500,
+        1000
+      ],
+      "timeout_s": 10
+    },
+    "seed": "50 users, 500 todos, 1000 comments",
+    "between_runs": "wait until GET /health answers within 0.5 s (settle_before_s records how long)",
+    "scenarios": {
+      "read": "GET /todos/1",
+      "list": "GET /todos?owner_id=1",
+      "create": "POST /todos"
+    }
+  },
+  "results": {
+    "go": {
+      "image_mib": 57.8,
+      "idle_mem_mib": 10.7,
+      "oom_killed": false,
+      "scenarios": {
+        "read": [
+          {
+            "rps": 13995.6,
+            "p50_ms": 0.1,
+            "p99_ms": 0.2,
+            "ok": 139958,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 11.7,
+            "peak_cpu_percent": 64.7,
+            "concurrency": 1,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 55080.9,
+            "p50_ms": 0.1,
+            "p99_ms": 0.4,
+            "ok": 552015,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 12.8,
+            "peak_cpu_percent": 104.0,
+            "concurrency": 10,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 64939.4,
+            "p50_ms": 0.3,
+            "p99_ms": 12.4,
+            "ok": 649427,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 15.7,
+            "peak_cpu_percent": 101.5,
+            "concurrency": 50,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 60689.9,
+            "p50_ms": 0.7,
+            "p99_ms": 45.6,
+            "ok": 606970,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 19.0,
+            "peak_cpu_percent": 101.3,
+            "concurrency": 100,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 56710.1,
+            "p50_ms": 2.2,
+            "p99_ms": 56.7,
+            "ok": 567230,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 40.5,
+            "peak_cpu_percent": 103.0,
+            "concurrency": 250,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 50493.5,
+            "p50_ms": 5.0,
+            "p99_ms": 64.2,
+            "ok": 506543,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 63.8,
+            "peak_cpu_percent": 102.8,
+            "concurrency": 500,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 47366.5,
+            "p50_ms": 10.7,
+            "p99_ms": 78.1,
+            "ok": 474317,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 93.8,
+            "peak_cpu_percent": 102.4,
+            "concurrency": 1000,
+            "settle_before_s": 0.0
+          }
+        ],
+        "list": [
+          {
+            "rps": 10629.6,
+            "p50_ms": 0.1,
+            "p99_ms": 0.2,
+            "ok": 106303,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 44.6,
+            "peak_cpu_percent": 79.6,
+            "concurrency": 1,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 27733.6,
+            "p50_ms": 0.1,
+            "p99_ms": 0.9,
+            "ok": 277781,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 40.6,
+            "peak_cpu_percent": 99.8,
+            "concurrency": 10,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 28024.3,
+            "p50_ms": 0.8,
+            "p99_ms": 46.9,
+            "ok": 280288,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 41.9,
+            "peak_cpu_percent": 100.8,
+            "concurrency": 50,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 27211.5,
+            "p50_ms": 1.7,
+            "p99_ms": 56.5,
+            "ok": 273379,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 46.2,
+            "peak_cpu_percent": 101.4,
+            "concurrency": 100,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 26739.0,
+            "p50_ms": 4.8,
+            "p99_ms": 64.2,
+            "ok": 267562,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 51.3,
+            "peak_cpu_percent": 100.5,
+            "concurrency": 250,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 24876.3,
+            "p50_ms": 10.4,
+            "p99_ms": 75.8,
+            "ok": 250081,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 72.2,
+            "peak_cpu_percent": 99.5,
+            "concurrency": 500,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 23803.6,
+            "p50_ms": 23.8,
+            "p99_ms": 144.8,
+            "ok": 239257,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 83.4,
+            "peak_cpu_percent": 100.8,
+            "concurrency": 1000,
+            "settle_before_s": 0.0
+          }
+        ],
+        "create": [
+          {
+            "rps": 11248.0,
+            "p50_ms": 0.1,
+            "p99_ms": 0.2,
+            "ok": 112492,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 40.7,
+            "peak_cpu_percent": 69.0,
+            "concurrency": 1,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 25660.1,
+            "p50_ms": 0.2,
+            "p99_ms": 4.6,
+            "ok": 256611,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 41.8,
+            "peak_cpu_percent": 99.5,
+            "concurrency": 10,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 25407.4,
+            "p50_ms": 1.0,
+            "p99_ms": 9.9,
+            "ok": 254179,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 44.4,
+            "peak_cpu_percent": 99.7,
+            "concurrency": 50,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 24982.6,
+            "p50_ms": 2.2,
+            "p99_ms": 19.4,
+            "ok": 249896,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 48.4,
+            "peak_cpu_percent": 99.0,
+            "concurrency": 100,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 23525.6,
+            "p50_ms": 7.9,
+            "p99_ms": 49.7,
+            "ok": 235558,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 61.0,
+            "peak_cpu_percent": 117.3,
+            "concurrency": 250,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 23858.0,
+            "p50_ms": 13.8,
+            "p99_ms": 98.0,
+            "ok": 239052,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 69.5,
+            "peak_cpu_percent": 100.4,
+            "concurrency": 500,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 23004.9,
+            "p50_ms": 29.8,
+            "p99_ms": 203.7,
+            "ok": 230911,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 89.0,
+            "peak_cpu_percent": 100.5,
+            "concurrency": 1000,
+            "settle_before_s": 0.0
+          }
+        ]
+      },
+      "summary": {
+        "read": {
+          "max_clean_concurrency": 1000,
+          "best_rps": 64939.4,
+          "best_rps_concurrency": 50,
+          "peak_mem_mib": 93.8,
+          "peak_cpu_percent": 104.0
+        },
+        "list": {
+          "max_clean_concurrency": 1000,
+          "best_rps": 28024.3,
+          "best_rps_concurrency": 50,
+          "peak_mem_mib": 83.4,
+          "peak_cpu_percent": 101.4
+        },
+        "create": {
+          "max_clean_concurrency": 1000,
+          "best_rps": 25660.1,
+          "best_rps_concurrency": 10,
+          "peak_mem_mib": 89.0,
+          "peak_cpu_percent": 117.3
+        }
+      }
+    },
+    "rust": {
+      "image_mib": 57.0,
+      "idle_mem_mib": 3.5,
+      "oom_killed": false,
+      "scenarios": {
+        "read": [
+          {
+            "rps": 10922.1,
+            "p50_ms": 0.1,
+            "p99_ms": 0.2,
+            "ok": 109228,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 3.4,
+            "peak_cpu_percent": 43.4,
+            "concurrency": 1,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 28668.7,
+            "p50_ms": 0.2,
+            "p99_ms": 0.5,
+            "ok": 286716,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 6.0,
+            "peak_cpu_percent": 105.2,
+            "concurrency": 10,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 27989.3,
+            "p50_ms": 0.9,
+            "p99_ms": 50.6,
+            "ok": 281398,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 10.1,
+            "peak_cpu_percent": 101.8,
+            "concurrency": 50,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 28066.0,
+            "p50_ms": 1.8,
+            "p99_ms": 52.9,
+            "ok": 280732,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 12.4,
+            "peak_cpu_percent": 103.8,
+            "concurrency": 100,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 28343.6,
+            "p50_ms": 4.6,
+            "p99_ms": 58.4,
+            "ok": 283621,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 19.4,
+            "peak_cpu_percent": 101.9,
+            "concurrency": 250,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 28555.4,
+            "p50_ms": 9.6,
+            "p99_ms": 64.2,
+            "ok": 286947,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 27.5,
+            "peak_cpu_percent": 101.4,
+            "concurrency": 500,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 28126.3,
+            "p50_ms": 20.9,
+            "p99_ms": 75.8,
+            "ok": 281960,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 34.7,
+            "peak_cpu_percent": 103.0,
+            "concurrency": 1000,
+            "settle_before_s": 0.0
+          }
+        ],
+        "list": [
+          {
+            "rps": 9126.9,
+            "p50_ms": 0.1,
+            "p99_ms": 0.2,
+            "ok": 91272,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 31.7,
+            "peak_cpu_percent": 52.3,
+            "concurrency": 1,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 12007.5,
+            "p50_ms": 0.3,
+            "p99_ms": 1.2,
+            "ok": 120204,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 33.2,
+            "peak_cpu_percent": 101.8,
+            "concurrency": 10,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 12271.4,
+            "p50_ms": 1.5,
+            "p99_ms": 66.7,
+            "ok": 122749,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 33.7,
+            "peak_cpu_percent": 101.1,
+            "concurrency": 50,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 12515.4,
+            "p50_ms": 3.0,
+            "p99_ms": 71.6,
+            "ok": 125835,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 34.6,
+            "peak_cpu_percent": 103.3,
+            "concurrency": 100,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 13432.2,
+            "p50_ms": 7.4,
+            "p99_ms": 75.9,
+            "ok": 134443,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 36.5,
+            "peak_cpu_percent": 102.2,
+            "concurrency": 250,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 13930.7,
+            "p50_ms": 15.5,
+            "p99_ms": 85.6,
+            "ok": 140186,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 37.4,
+            "peak_cpu_percent": 100.7,
+            "concurrency": 500,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 14153.4,
+            "p50_ms": 85.5,
+            "p99_ms": 112.2,
+            "ok": 141944,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 43.3,
+            "peak_cpu_percent": 100.2,
+            "concurrency": 1000,
+            "settle_before_s": 0.0
+          }
+        ],
+        "create": [
+          {
+            "rps": 8721.0,
+            "p50_ms": 0.1,
+            "p99_ms": 0.2,
+            "ok": 87217,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 81.4,
+            "peak_cpu_percent": 53.8,
+            "concurrency": 1,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 11453.8,
+            "p50_ms": 0.5,
+            "p99_ms": 1.4,
+            "ok": 114552,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 108.6,
+            "peak_cpu_percent": 97.1,
+            "concurrency": 10,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 15550.0,
+            "p50_ms": 2.9,
+            "p99_ms": 12.6,
+            "ok": 155545,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 117.1,
+            "peak_cpu_percent": 99.1,
+            "concurrency": 50,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 14617.1,
+            "p50_ms": 5.4,
+            "p99_ms": 20.4,
+            "ok": 146285,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 124.9,
+            "peak_cpu_percent": 97.8,
+            "concurrency": 100,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 15617.1,
+            "p50_ms": 13.3,
+            "p99_ms": 33.7,
+            "ok": 156478,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 134.4,
+            "peak_cpu_percent": 97.4,
+            "concurrency": 250,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 10932.0,
+            "p50_ms": 28.6,
+            "p99_ms": 987.5,
+            "ok": 109807,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 139.9,
+            "peak_cpu_percent": 98.9,
+            "concurrency": 500,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 14076.7,
+            "p50_ms": 65.5,
+            "p99_ms": 129.5,
+            "ok": 141597,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 154.6,
+            "peak_cpu_percent": 98.3,
+            "concurrency": 1000,
+            "settle_before_s": 0.0
+          }
+        ]
+      },
+      "summary": {
+        "read": {
+          "max_clean_concurrency": 1000,
+          "best_rps": 28668.7,
+          "best_rps_concurrency": 10,
+          "peak_mem_mib": 34.7,
+          "peak_cpu_percent": 105.2
+        },
+        "list": {
+          "max_clean_concurrency": 1000,
+          "best_rps": 14153.4,
+          "best_rps_concurrency": 1000,
+          "peak_mem_mib": 43.3,
+          "peak_cpu_percent": 103.3
+        },
+        "create": {
+          "max_clean_concurrency": 1000,
+          "best_rps": 15617.1,
+          "best_rps_concurrency": 250,
+          "peak_mem_mib": 154.6,
+          "peak_cpu_percent": 99.1
+        }
+      }
+    },
+    "writ": {
+      "image_mib": 133.5,
+      "idle_mem_mib": 2.4,
+      "oom_killed": false,
+      "scenarios": {
+        "read": [
+          {
+            "rps": 2780.5,
+            "p50_ms": 0.3,
+            "p99_ms": 0.7,
+            "ok": 27808,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 2.9,
+            "peak_cpu_percent": 38.6,
+            "concurrency": 1,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 9101.3,
+            "p50_ms": 1.1,
+            "p99_ms": 1.8,
+            "ok": 91026,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 3.2,
+            "peak_cpu_percent": 98.7,
+            "concurrency": 10,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 9066.1,
+            "p50_ms": 5.4,
+            "p99_ms": 8.5,
+            "ok": 90714,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 2.8,
+            "peak_cpu_percent": 98.7,
+            "concurrency": 50,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 2878.9,
+            "p50_ms": 7.3,
+            "p99_ms": 20.8,
+            "ok": 47108,
+            "non_2xx": 0,
+            "errors": 21,
+            "peak_mem_mib": 3.0,
+            "peak_cpu_percent": 98.4,
+            "concurrency": 100,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 2847.1,
+            "p50_ms": 7.2,
+            "p99_ms": 268.5,
+            "ok": 54462,
+            "non_2xx": 0,
+            "errors": 172,
+            "peak_mem_mib": 3.2,
+            "peak_cpu_percent": 98.0,
+            "concurrency": 250,
+            "settle_before_s": 10.0
+          },
+          {
+            "rps": 2530.6,
+            "p50_ms": 7.2,
+            "p99_ms": 269.3,
+            "ok": 50212,
+            "non_2xx": 0,
+            "errors": 431,
+            "peak_mem_mib": 3.0,
+            "peak_cpu_percent": 94.3,
+            "concurrency": 500,
+            "settle_before_s": 8.0
+          },
+          {
+            "rps": 1864.1,
+            "p50_ms": 7.3,
+            "p99_ms": 653.7,
+            "ok": 36389,
+            "non_2xx": 0,
+            "errors": 921,
+            "peak_mem_mib": 2.9,
+            "peak_cpu_percent": 78.8,
+            "concurrency": 1000,
+            "settle_before_s": 12.1
+          }
+        ],
+        "list": [
+          {
+            "rps": 2329.5,
+            "p50_ms": 0.4,
+            "p99_ms": 0.7,
+            "ok": 23298,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 3.0,
+            "peak_cpu_percent": 48.9,
+            "concurrency": 1,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 196.0,
+            "p50_ms": 2.0,
+            "p99_ms": 2.6,
+            "ok": 2031,
+            "non_2xx": 0,
+            "errors": 10,
+            "peak_mem_mib": 3.1,
+            "peak_cpu_percent": 0.0,
+            "concurrency": 10,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 4858.2,
+            "p50_ms": 10.2,
+            "p99_ms": 15.1,
+            "ok": 48627,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 3.1,
+            "peak_cpu_percent": 97.9,
+            "concurrency": 50,
+            "settle_before_s": 9.6
+          },
+          {
+            "rps": 3418.6,
+            "p50_ms": 13.5,
+            "p99_ms": 262.1,
+            "ok": 40016,
+            "non_2xx": 0,
+            "errors": 12,
+            "peak_mem_mib": 2.8,
+            "peak_cpu_percent": 98.1,
+            "concurrency": 100,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 1612.9,
+            "p50_ms": 13.5,
+            "p99_ms": 657.3,
+            "ok": 30793,
+            "non_2xx": 0,
+            "errors": 183,
+            "peak_mem_mib": 3.0,
+            "peak_cpu_percent": 97.8,
+            "concurrency": 250,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 1750.0,
+            "p50_ms": 13.5,
+            "p99_ms": 5122.2,
+            "ok": 30022,
+            "non_2xx": 0,
+            "errors": 408,
+            "peak_mem_mib": 3.1,
+            "peak_cpu_percent": 98.2,
+            "concurrency": 500,
+            "settle_before_s": 14.1
+          },
+          {
+            "rps": 1500.8,
+            "p50_ms": 13.5,
+            "p99_ms": 5369.6,
+            "ok": 29040,
+            "non_2xx": 0,
+            "errors": 1005,
+            "peak_mem_mib": 3.0,
+            "peak_cpu_percent": 96.3,
+            "concurrency": 1000,
+            "settle_before_s": 9.5
+          }
+        ],
+        "create": [
+          {
+            "rps": 2445.6,
+            "p50_ms": 0.4,
+            "p99_ms": 0.8,
+            "ok": 24458,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 5.0,
+            "peak_cpu_percent": 43.7,
+            "concurrency": 1,
+            "settle_before_s": 7.5
+          },
+          {
+            "rps": 5999.0,
+            "p50_ms": 1.5,
+            "p99_ms": 5.7,
+            "ok": 60000,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 5.4,
+            "peak_cpu_percent": 92.2,
+            "concurrency": 10,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 5986.4,
+            "p50_ms": 7.7,
+            "p99_ms": 13.6,
+            "ok": 59929,
+            "non_2xx": 0,
+            "errors": 0,
+            "peak_mem_mib": 5.5,
+            "peak_cpu_percent": 92.6,
+            "concurrency": 50,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 2276.1,
+            "p50_ms": 10.3,
+            "p99_ms": 26.3,
+            "ok": 39116,
+            "non_2xx": 0,
+            "errors": 21,
+            "peak_mem_mib": 5.4,
+            "peak_cpu_percent": 92.6,
+            "concurrency": 100,
+            "settle_before_s": 0.0
+          },
+          {
+            "rps": 1899.4,
+            "p50_ms": 10.3,
+            "p99_ms": 650.0,
+            "ok": 32808,
+            "non_2xx": 0,
+            "errors": 176,
+            "peak_mem_mib": 5.5,
+            "peak_cpu_percent": 92.4,
+            "concurrency": 250,
+            "settle_before_s": 9.9
+          },
+          {
+            "rps": 2921.0,
+            "p50_ms": 10.3,
+            "p99_ms": 647.3,
+            "ok": 43952,
+            "non_2xx": 0,
+            "errors": 370,
+            "peak_mem_mib": 5.7,
+            "peak_cpu_percent": 93.1,
+            "concurrency": 500,
+            "settle_before_s": 9.0
+          },
+          {
+            "rps": 2765.9,
+            "p50_ms": 10.3,
+            "p99_ms": 43.0,
+            "ok": 51445,
+            "non_2xx": 0,
+            "errors": 868,
+            "peak_mem_mib": 5.6,
+            "peak_cpu_percent": 92.8,
+            "concurrency": 1000,
+            "settle_before_s": 0.0
+          }
+        ]
+      },
+      "summary": {
+        "read": {
+          "max_clean_concurrency": 50,
+          "best_rps": 9101.3,
+          "best_rps_concurrency": 10,
+          "peak_mem_mib": 3.2,
+          "peak_cpu_percent": 98.7
+        },
+        "list": {
+          "max_clean_concurrency": 50,
+          "best_rps": 4858.2,
+          "best_rps_concurrency": 50,
+          "peak_mem_mib": 3.1,
+          "peak_cpu_percent": 98.2
+        },
+        "create": {
+          "max_clean_concurrency": 50,
+          "best_rps": 5999.0,
+          "best_rps_concurrency": 10,
+          "peak_mem_mib": 5.7,
+          "peak_cpu_percent": 93.1
+        }
+      }
+    }
+  }
+}
