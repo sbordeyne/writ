@@ -796,45 +796,47 @@ impl Http.Router
         let wanted = request.method.name()
         var best = -1
         var best_score: List<Int> = List.empty()
-        var best_params: Map<String, String> = Map.empty()
         var allowed: List<String> = List.empty()
         for i in 0..self.routes.len() do
             let r = self.routes.at(i)
-            match Http.match_path(segments: r.segments, path: path)
-            case None then
+            if not Http.path_fits(segments: r.segments, path: path) then
                 continue
-            case Some(params) then
-                let m = match r.method
-                case Some(x) then
-                    x
-                case None then
-                    ""
-                end match
-                for a in if m.is_empty() then
-                    ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
-                else if m == "GET" then
-                    ["GET", "HEAD"]
-                else
-                    [m]
-                end if do
-                    if not allowed.contains(a) then
-                        allowed = allowed.push(a)
-                    end if
-                end for
-                let fits = m.is_empty() or m == wanted or (m == "GET" and wanted == "HEAD")
-                if fits then
-                    let score = Http.score(segments: r.segments, method: not m.is_empty())
-                    if best < 0 or score.compare(best_score) == Greater then
-                        best = i
-                        best_score = score
-                        best_params = params
-                    end if
-                end if
+            end if
+            let m = match r.method
+            case Some(x) then
+                x
+            case None then
+                ""
             end match
+            for a in if m.is_empty() then
+                ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+            else if m == "GET" then
+                ["GET", "HEAD"]
+            else
+                [m]
+            end if do
+                if not allowed.contains(a) then
+                    allowed = allowed.push(a)
+                end if
+            end for
+            let fits = m.is_empty() or m == wanted or (m == "GET" and wanted == "HEAD")
+            if fits then
+                let score = Http.score(segments: r.segments, method: not m.is_empty())
+                if best < 0 or score.compare(best_score) == Greater then
+                    best = i
+                    best_score = score
+                end if
+            end if
         end for
         if best >= 0 then
             let r = self.routes.at(best)
-            return r.handler(request with { params: best_params })
+            let params = match Http.match_path(segments: r.segments, path: path)
+            case Some(p) then
+                p
+            case None then
+                Map.empty()
+            end match
+            return r.handler(request with { params })
         end if
         if allowed.len() == 0 then
             return Http.Response.problem(Http.Problem.not_found(f"no route for {request.url.path}"))
@@ -911,6 +913,37 @@ impl Http
             None
         end if
     end match_path
+
+    fn path_fits(segments: List<String>, path: List<String>) -> Bool
+        intent "True exactly when match_path finds parameters: the same test, without collecting them."
+    do
+        if segments.len() != path.len() and segments.len() > 0 then
+            let last = segments.at(segments.len() - 1)
+            if last != "{$}" and not last.ends_with("...}") then
+                return false
+            end if
+        end if
+        for k in 0..segments.len() do
+            let s = segments.at(k)
+            if s == "{$}" then
+                return k == path.len() - 1 and path.at(k).is_empty()
+            end if
+            if s.ends_with("...}") then
+                return true
+            end if
+            if k >= path.len() then
+                return false
+            end if
+            if s.starts_with("{") then
+                if path.at(k).is_empty() then
+                    return false
+                end if
+            else if s != path.at(k) then
+                return false
+            end if
+        end for
+        segments.len() == path.len()
+    end path_fits
 
     fn params(keys: List<String>, values: List<String>) -> Map<String, String>
         requires keys.len() == values.len()

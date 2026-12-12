@@ -2134,7 +2134,7 @@ obj *writ_sql_connect(const obj *path) {
     char *name = sql_c_string(path);
 #endif
     sqlite3 *db = NULL;
-    int rc = sqlite3_open_v2(name, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL);
+    int rc = sqlite3_open_v2(name, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, NULL);
     free(name);
     if (rc != SQLITE_OK) {
         buf m = {0};
