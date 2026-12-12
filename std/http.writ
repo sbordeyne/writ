@@ -723,13 +723,13 @@ impl Http
     end parse_request
 
     pub fn write_response(response: Http.Response, head_only: Bool) -> Bytes
-        intent "The response as HTTP/1.1 sends it, with Content-Length and Connection: close; head_only leaves the body out (for HEAD)."
+        intent "The response as HTTP/1.1 sends it, with Content-Length; head_only leaves the body out (for HEAD). The connection stays open for the client's next request unless the request or a Connection: close header in response says otherwise."
     do
         var text = f"HTTP/1.1 {response.status} {Http.reason(response.status)}\r\n"
-        for h in response.headers.without("Content-Length").without("Connection").items do
+        for h in response.headers.without("Content-Length").items do
             text = text + h.name + ": " + h.value + "\r\n"
         end for
-        text = text + f"Content-Length: {response.body.len()}\r\nConnection: close\r\n\r\n"
+        text = text + f"Content-Length: {response.body.len()}\r\n\r\n"
         if head_only then
             text.to_bytes()
         else

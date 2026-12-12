@@ -17,6 +17,7 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -3408,8 +3409,21 @@ static obj **listen_queue, **listen_replies;
 static size_t listen_queued, listen_taken, listen_replied;
 #else
 static int listen_ports[64], listen_fds[64], listen_open;
-static int conn_fds[1024];
-static int64_t conn_next;
+
+/* Open connections, read without blocking: `accept` hands the program the next complete request
+ * from any of them, so a slow or idle client never holds up the others (an event loop over poll). */
+#define MAX_CONNS 4096
+typedef struct served {
+    int fd, port; /* fd is -1 for a free slot */
+    buf in;       /* bytes read and not yet handed over */
+    size_t taken; /* bytes of `in` that belong to the request being answered */
+    obj *peer;
+    time_t last;  /* last activity, for the idle timeout */
+    int busy;     /* handed to the program, awaiting its reply */
+    int closing;  /* the request asked to close the connection */
+} served;
+static served conns[MAX_CONNS];
+static int conns_top; /* slots below this may be in use */
 #endif
 
 /* The Content-Length a request head declares, 0 if none. */
@@ -3428,7 +3442,7 @@ __attribute__((unused)) static size_t content_length(const char *head, size_t n)
 }
 
 /* host:port as Rust's SocketAddr prints it: IPv4-mapped addresses as IPv4. */
-static obj *peer_text(const struct sockaddr_in6 *a) {
+__attribute__((unused)) static obj *peer_text(const struct sockaddr_in6 *a) {
     char host[INET6_ADDRSTRLEN], text[INET6_ADDRSTRLEN + 16];
     int n;
     if (IN6_IS_ADDR_V4MAPPED(&a->sin6_addr)) {
@@ -3454,6 +3468,134 @@ static obj *accepted(int64_t id, obj *bytes, obj *peer, const writ_desc *ok, con
     return r;
 }
 
+#ifndef WRIT_TESTS
+static void drop(served *c) {
+    close(c->fd);
+    c->fd = -1;
+    free(c->in.data);
+    c->in = (buf){0};
+    writ_release(c->peer);
+    c->peer = NULL;
+    c->busy = 0;
+}
+
+/* The listening socket for a port, opened (non-blocking) on first use; -1 on failure. */
+static int listener(int port) {
+    for (int i = 0; i < listen_open; i++)
+        if (listen_ports[i] == port) return listen_fds[i];
+    signal(SIGPIPE, SIG_IGN);
+    int fd = socket(AF_INET6, SOCK_STREAM, 0), on = 1, off = 0;
+    if (fd < 0) return -1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
+    struct sockaddr_in6 a;
+    memset(&a, 0, sizeof a);
+    a.sin6_family = AF_INET6;
+    a.sin6_port = htons((uint16_t)port);
+    a.sin6_addr = in6addr_any;
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0 || listen(fd, 1024) != 0 || listen_open == 64) {
+        close(fd);
+        return -1;
+    }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    listen_ports[listen_open] = port;
+    listen_fds[listen_open++] = fd;
+    return fd;
+}
+
+/* The size of the complete request at the start of a connection's input: 0 if more is needed, -1
+ * if it can never be served (headers over 64 KiB, a body over 16 MiB). */
+static int64_t request_size(const served *c) {
+    const char *d = c->in.data;
+    size_t n = c->in.len;
+    for (size_t i = 0; i + 4 <= n; i++) {
+        if (memcmp(d + i, "\r\n\r\n", 4) != 0) continue;
+        size_t length = content_length(d, i);
+        if (length > ((size_t)16 << 20)) return -1;
+        return n >= i + 4 + length ? (int64_t)(i + 4 + length) : 0;
+    }
+    return n > (64 << 10) ? -1 : 0;
+}
+
+/* Whether an HTTP message's head says to close the connection: a `Connection: close` header,
+ * or HTTP/1.0 without `Connection: keep-alive`. */
+static int wants_close(const char *msg, size_t n) {
+    size_t head = n;
+    for (size_t i = 0; i + 4 <= n; i++)
+        if (memcmp(msg + i, "\r\n\r\n", 4) == 0) { head = i; break; }
+    int keep = 0, close_it = 0;
+    for (size_t i = 0; i < head; i++) {
+        if (msg[i] != '\n' || head - i < 12 || strncasecmp(msg + i + 1, "connection:", 11) != 0) continue;
+        size_t j = i + 12;
+        while (j < head && msg[j] == ' ') j++;
+        if (head - j >= 5 && strncasecmp(msg + j, "close", 5) == 0) close_it = 1;
+        if (head - j >= 10 && strncasecmp(msg + j, "keep-alive", 10) == 0) keep = 1;
+    }
+    int old = 0;
+    for (size_t i = 0; i + 8 <= head && i < 256 && msg[i] != '\r'; i++)
+        if (memcmp(msg + i, "HTTP/1.0", 8) == 0) old = 1;
+    return close_it || (old && !keep);
+}
+
+/* Waits for activity on `port`: accepts new connections, reads what has arrived, and closes
+ * connections that are idle for 30 s or that the client closed. */
+static void wait_for_input(int fd, int port) {
+    static struct pollfd fds[MAX_CONNS + 1];
+    static int slot_of[MAX_CONNS + 1];
+    int n = 0;
+    fds[n++] = (struct pollfd){fd, POLLIN, 0};
+    time_t now = time(NULL);
+    for (int i = 0; i < conns_top; i++) {
+        served *c = &conns[i];
+        if (c->fd < 0 || c->busy || c->port != port) continue;
+        if (now - c->last > 30) {
+            drop(c);
+            continue;
+        }
+        slot_of[n] = i;
+        fds[n++] = (struct pollfd){c->fd, POLLIN, 0};
+    }
+    if (poll(fds, (nfds_t)n, 1000) <= 0) return;
+    for (int k = 1; k < n; k++) {
+        if (!fds[k].revents) continue;
+        served *c = &conns[slot_of[k]];
+        char chunk[16384];
+        for (;;) {
+            ssize_t got = recv(c->fd, chunk, sizeof chunk, 0);
+            if (got > 0) {
+                put(&c->in, chunk, (size_t)got);
+                c->last = now;
+                if ((size_t)got < sizeof chunk) break;
+            } else {
+                if (got == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) drop(c);
+                break;
+            }
+        }
+    }
+    if (!fds[0].revents) return;
+    for (;;) {
+        struct sockaddr_in6 from;
+        socklen_t from_len = sizeof from;
+        int s = accept(fd, (struct sockaddr *)&from, &from_len);
+        if (s < 0) return;
+        int slot = 0;
+        while (slot < MAX_CONNS && conns[slot].fd >= 0 && slot < conns_top) slot++;
+        if (slot == MAX_CONNS) {
+            close(s);
+            continue;
+        }
+        if (slot == conns_top) conns_top++;
+        int on = 1;
+        setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+#ifdef SO_NOSIGPIPE
+        setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+        fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
+        conns[slot] = (served){.fd = s, .port = port, .peer = peer_text(&from), .last = now};
+    }
+}
+#endif
+
 obj *writ_listen_accept(int64_t port_word, const writ_desc *ok, const writ_desc *err,
                         const writ_desc *some, obj *none, const writ_desc *incoming) {
 #ifdef WRIT_TESTS
@@ -3466,71 +3608,33 @@ obj *writ_listen_accept(int64_t port_word, const writ_desc *ok, const writ_desc 
     r->slots[0] = (int64_t)none;
     return r;
 #else
-    (void)none;
-    int port = (int)(port_word >> 1), fd = -1;
-    for (int i = 0; i < listen_open; i++)
-        if (listen_ports[i] == port) fd = listen_fds[i];
+    int port = (int)(port_word >> 1), fd = listener(port);
     if (fd < 0) {
-        fd = socket(AF_INET6, SOCK_STREAM, 0);
-        int on = 1, off = 0;
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
-        struct sockaddr_in6 a;
-        memset(&a, 0, sizeof a);
-        a.sin6_family = AF_INET6;
-        a.sin6_port = htons((uint16_t)port);
-        a.sin6_addr = in6addr_any;
-        if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a) != 0 || listen(fd, 64) != 0 || listen_open == 64) {
-            buf m = {0};
-            char text[96];
-            int n = snprintf(text, sizeof text, "cannot listen on port %d: %s", port, strerror(errno));
-            put(&m, text, (size_t)n);
-            obj *r = writ_alloc(err, 1);
-            r->slots[0] = (int64_t)finish(&m);
-            return r;
-        }
-        listen_ports[listen_open] = port;
-        listen_fds[listen_open++] = fd;
+        buf m = {0};
+        char text[96];
+        int n = snprintf(text, sizeof text, "cannot listen on port %d: %s", port, strerror(errno));
+        put(&m, text, (size_t)n);
+        obj *r = writ_alloc(err, 1);
+        r->slots[0] = (int64_t)finish(&m);
+        return r;
     }
+    (void)none;
     for (;;) {
-        struct sockaddr_in6 from;
-        socklen_t from_len = sizeof from;
-        int c = accept(fd, (struct sockaddr *)&from, &from_len);
-        if (c < 0) continue;
-        struct timeval tv = {30, 0};
-        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-        buf data = {0};
-        char chunk[8192];
-        int complete = 0;
-        for (;;) {
-            char *end = NULL;
-            for (size_t i = 0; data.len >= 4 && i + 4 <= data.len; i++)
-                if (memcmp(data.data + i, "\r\n\r\n", 4) == 0) { end = data.data + i; break; }
-            if (end) {
-                size_t head = (size_t)(end - data.data), length = content_length(data.data, head);
-                if (length > ((size_t)16 << 20)) break;
-                if (data.len >= head + 4 + length) {
-                    data.len = head + 4 + length;
-                    complete = 1;
-                    break;
-                }
-            } else if (data.len > (64 << 10)) {
-                break;
+        for (int i = 0; i < conns_top; i++) {
+            served *c = &conns[i];
+            if (c->fd < 0 || c->busy || c->port != port) continue;
+            int64_t size = request_size(c);
+            if (size < 0) {
+                drop(c);
+            } else if (size > 0) {
+                c->busy = 1;
+                c->taken = (size_t)size;
+                c->closing = wants_close(c->in.data, (size_t)size);
+                writ_retain(c->peer);
+                return accepted(i, new_bytes(c->in.data, (size_t)size), c->peer, ok, some, incoming);
             }
-            ssize_t n = recv(c, chunk, sizeof chunk, 0);
-            if (n <= 0) break;
-            put(&data, chunk, (size_t)n);
         }
-        if (!complete) {
-            close(c);
-            free(data.data);
-            continue;
-        }
-        int64_t id = conn_next++ % 1024;
-        conn_fds[id] = c;
-        obj *b = new_bytes(data.data, data.len);
-        free(data.data);
-        return accepted(id, b, peer_text(&from), ok, some, incoming);
+        wait_for_input(fd, port);
     }
 #endif
 }
@@ -3542,15 +3646,31 @@ void writ_listen_reply(int64_t id_word, const obj *out) {
     writ_retain((obj *)out);
     listen_replies[listen_replied++] = (obj *)out;
 #else
-    int c = conn_fds[(id_word >> 1) % 1024];
+    int64_t id = id_word >> 1;
+    if (id < 0 || id >= conns_top || conns[id].fd < 0 || !conns[id].busy) return;
+    served *c = &conns[id];
     const char *b = bytes(out);
     size_t n = (size_t)blen(out), sent = 0;
     while (sent < n) {
-        ssize_t k = send(c, b + sent, n - sent, 0);
-        if (k <= 0) break;
-        sent += (size_t)k;
+        ssize_t k = send(c->fd, b + sent, n - sent, 0);
+        if (k > 0) {
+            sent += (size_t)k;
+        } else if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            struct pollfd w = {c->fd, POLLOUT, 0};
+            if (poll(&w, 1, 30000) <= 0) break;
+        } else {
+            break;
+        }
     }
-    close(c);
+    if (sent < n || c->closing || wants_close(b, n)) {
+        drop(c);
+        return;
+    }
+    memmove(c->in.data, c->in.data + c->taken, c->in.len - c->taken);
+    c->in.len -= c->taken;
+    c->taken = 0;
+    c->busy = 0;
+    c->last = time(NULL);
 #endif
 }
 

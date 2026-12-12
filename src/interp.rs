@@ -4728,8 +4728,9 @@ impl Listening {
                 let (id, out) = (int(arg(0)), bytes(arg(1)));
                 if real {
                     use std::io::Write;
+                    // This server closes every connection after its reply, so it says so.
                     if let Some(mut c) = self.connections.remove(&id) {
-                        let _ = c.write_all(&out);
+                        let _ = c.write_all(&closing(&out));
                     }
                 } else {
                     self.replies.push(out);
@@ -5003,4 +5004,19 @@ impl Tables {
         }
         Ok(())
     }
+}
+
+/// An HTTP response with `Connection: close` in its head, added if missing.
+fn closing(response: &[u8]) -> Vec<u8> {
+    let Some(head) = response.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return response.to_vec();
+    };
+    let text = String::from_utf8_lossy(&response[..head]).to_ascii_lowercase();
+    if text.contains("\r\nconnection:") {
+        return response.to_vec();
+    }
+    let mut out = response[..head].to_vec();
+    out.extend_from_slice(b"\r\nConnection: close");
+    out.extend_from_slice(&response[head..]);
+    out
 }
