@@ -34,6 +34,7 @@ pub mod codes {
     pub const IMPORT_CONFLICT: &str = "E0203";
     pub const UNKNOWN_MODULE: &str = "E0204";
     pub const DUPLICATE_DEFINITION: &str = "E0205";
+    pub const CAPTURED_ASSIGNMENT: &str = "E0206";
     pub const TYPE_MISMATCH: &str = "E0300";
     pub const UNKNOWN_FIELD: &str = "E0301";
     pub const MISSING_FIELDS: &str = "E0302";

@@ -98,6 +98,8 @@ pub(crate) struct Walker<'a> {
     diags: Vec<Diagnostic>,
     /// The local `self` binding, or the record whose invariant is being walked.
     self_target: Option<DefId>,
+    /// Index in `frames` of the first frame of each enclosing lambda.
+    lambda_frames: Vec<usize>,
 }
 
 pub(crate) fn resolve_module(
@@ -118,6 +120,7 @@ pub(crate) fn resolve_module(
         refs: Vec::new(),
         diags,
         self_target: None,
+        lambda_frames: Vec::new(),
     };
     w.mark_failed_imports_used();
     for decl in &module.decls {
@@ -613,6 +616,7 @@ impl<'a> Walker<'a> {
             StmtKind::Assign { target, value } => {
                 self.expr(target);
                 self.expr(value);
+                self.captured_assignment(target);
             }
             StmtKind::Return(value) => {
                 if let Some(v) = value {
@@ -735,6 +739,7 @@ impl<'a> Walker<'a> {
             }
             ExprKind::Lambda { params, ret, body } => {
                 self.push();
+                self.lambda_frames.push(self.frames.len() - 1);
                 for p in params {
                     if let Some(ty) = &p.ty {
                         self.ty(ty);
@@ -745,9 +750,39 @@ impl<'a> Walker<'a> {
                     self.ty(ret);
                 }
                 self.block(body);
+                self.lambda_frames.pop();
                 self.pop();
             }
         }
+    }
+
+    /// Reports an assignment, inside a lambda, to a variable the lambda
+    /// captured: lambdas capture copies, so the change would be lost (E0206).
+    fn captured_assignment(&mut self, target: &Expr) {
+        let mut root = target;
+        while let ExprKind::Field { base, .. } = &root.kind {
+            root = base;
+        }
+        let ExprKind::Name(name) = &root.kind else {
+            return;
+        };
+        let Some(&lambda) = self.lambda_frames.last() else {
+            return;
+        };
+        let defined = self
+            .frames
+            .iter()
+            .rposition(|f| f.values.contains_key(name.as_str()));
+        if defined.is_none_or(|i| i >= lambda) {
+            return;
+        }
+        let message = format!(
+            "`{name}` is captured by this lambda, which gets its own copy: assigning it changes nothing outside, and the copy starts afresh at each call"
+        );
+        let d = Diagnostic::error(codes::CAPTURED_ASSIGNMENT, root.span, message).with_help(
+            "return the new value from the lambda instead, or keep the state in a capability (a `Clock`, a `Db` table)",
+        );
+        self.diags.push(d);
     }
 
     /// Checks a field name of a record literal or pattern against the

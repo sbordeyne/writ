@@ -324,3 +324,24 @@ fn variants_of_an_imported_types_nested_enum_need_no_qualification() {
         ["E0202", "E0200"]
     );
 }
+
+#[test]
+fn assigning_a_captured_variable_is_an_error() {
+    let lambda = |body: &str| {
+        format!(
+            "fn f() -> Int\ndo\n    var calls = 0\n    let g = fn() do\n{body}\n    end fn\n    g() + calls\nend f\n"
+        )
+    };
+    assert_eq!(
+        codes(&lambda("        calls = calls + 1\n        calls")),
+        vec!["E0206"]
+    );
+    assert!(
+        codes(&lambda(
+            "        var own = calls\n        own = own + 1\n        own"
+        ))
+        .is_empty()
+    );
+    let nested = "fn f() -> Int\ndo\n    let g = fn() do\n        var n = 0\n        let h = fn() do\n            n = 1\n            n\n        end fn\n        h()\n    end fn\n    g()\nend f\n";
+    assert_eq!(codes(nested), vec!["E0206"]);
+}
