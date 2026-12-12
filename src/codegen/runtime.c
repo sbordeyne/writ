@@ -8,6 +8,13 @@
  * marks a static object (literals, unit variants) that is never freed. */
 
 #include <math.h>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#define usable_size malloc_size
+#else
+#include <malloc.h>
+#define usable_size malloc_usable_size
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,8 +78,34 @@ static _Noreturn void out_of_memory(void) {
     exit(101);
 }
 
+/* Freed small objects, kept by usable size (bucket k holds blocks of at least 16k bytes) and
+ * reused before asking malloc: most objects are small and short-lived. */
+#define POOL_BUCKETS 10
+#define POOL_KEEP 4096
+static void *pool[POOL_BUCKETS];
+static int pool_count[POOL_BUCKETS];
+
+static void pool_free(void *p) {
+    size_t k = usable_size(p) / 16;
+    if (k < POOL_BUCKETS && pool_count[k] < POOL_KEEP) {
+        *(void **)p = pool[k];
+        pool[k] = p;
+        pool_count[k]++;
+        return;
+    }
+    free(p);
+}
+
 obj *writ_alloc(const writ_desc *desc, int64_t slots) {
-    obj *o = malloc(sizeof(obj) + (size_t)slots * sizeof(int64_t));
+    size_t size = sizeof(obj) + (size_t)slots * sizeof(int64_t), k = (size + 15) / 16;
+    obj *o;
+    if (k < POOL_BUCKETS && pool[k]) {
+        o = pool[k];
+        pool[k] = *(void **)o;
+        pool_count[k]--;
+    } else {
+        o = malloc(size);
+    }
     if (!o) out_of_memory();
     o->rc = 1;
     o->desc = desc;
@@ -107,7 +140,7 @@ void writ_release(obj *o) {
         map_free(o);
     }
     live--;
-    free(o);
+    pool_free(o);
 }
 
 /* ------------------------------------------------------------ strings */
