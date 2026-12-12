@@ -118,6 +118,7 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
         "tests/fixtures/compiled_yaml.writ",
         "tests/fixtures/compiled_process.writ",
         "tests/fixtures/compiled_resilience.writ",
+        "tests/fixtures/compiled_cli.writ",
     ];
     // Fixtures are independent: check them on a few threads at a time.
     let next = std::sync::atomic::AtomicUsize::new(0);

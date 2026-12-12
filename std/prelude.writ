@@ -603,6 +603,132 @@ impl<T, E> Result<T, E>
         intent "The success value; calling it on Err is a contract violation."
 end impl
 
+impl<T> Option<T>
+    pub fn unwrap_or(self, default: T) -> T
+        intent "The value, or default when there is none."
+    do
+        match self
+        case Some(v) then
+            v
+        case None then
+            default
+        end match
+    end unwrap_or
+
+    pub fn map<U>(self, transform: fn(T) -> U) -> Option<U>
+        intent "The value transformed, if there is one."
+    do
+        match self
+        case Some(v) then
+            Some(transform(v))
+        case None then
+            None
+        end match
+    end map
+
+    pub fn and_then<U>(self, next: fn(T) -> Option<U>) -> Option<U>
+        intent "next applied to the value, if there is one."
+    do
+        match self
+        case Some(v) then
+            next(v)
+        case None then
+            None
+        end match
+    end and_then
+
+    pub fn ok_or<E>(self, error: E) -> Result<T, E>
+        intent "Ok with the value, or Err(error) when there is none."
+    do
+        match self
+        case Some(v) then
+            Ok(v)
+        case None then
+            Err(error)
+        end match
+    end ok_or
+end impl
+
+impl<T, E> Result<T, E>
+    pub fn unwrap_err(self) -> E
+        requires self.is_err()
+        intent "The error; calling it on Ok is a contract violation."
+    do
+        match self
+        case Err(e) then
+            e
+        case Ok(_) then
+            ?unreachable
+        end match
+    end unwrap_err
+
+    pub fn ok(self) -> Option<T>
+        intent "The success value, if any."
+    do
+        match self
+        case Ok(v) then
+            Some(v)
+        case Err(_) then
+            None
+        end match
+    end ok
+
+    pub fn err(self) -> Option<E>
+        intent "The error, if any."
+    do
+        match self
+        case Ok(_) then
+            None
+        case Err(e) then
+            Some(e)
+        end match
+    end err
+
+    pub fn unwrap_or(self, default: T) -> T
+        intent "The success value, or default on failure."
+    do
+        match self
+        case Ok(v) then
+            v
+        case Err(_) then
+            default
+        end match
+    end unwrap_or
+
+    pub fn map<U>(self, transform: fn(T) -> U) -> Result<U, E>
+        intent "The success value transformed; an error stays as it is."
+    do
+        match self
+        case Ok(v) then
+            Ok(transform(v))
+        case Err(e) then
+            Err(e)
+        end match
+    end map
+
+    pub fn map_err<F>(self, transform: fn(E) -> F) -> Result<T, F>
+        intent "The error transformed; a success stays as it is."
+    do
+        match self
+        case Ok(v) then
+            Ok(v)
+        case Err(e) then
+            Err(transform(e))
+        end match
+    end map_err
+
+    pub fn and_then<U>(self, next: fn(T) -> Result<U, E>) -> Result<U, E>
+        intent "next applied to the success value; an error stays as it is."
+    do
+        match self
+        case Ok(v) then
+            next(v)
+        case Err(e) then
+            Err(e)
+        end match
+    end and_then
+end impl
+
 pub interface Capability
     intent "Marker for capability types: a value of one grants an effect. Only the standard library implements it."
 end Capability

@@ -1,0 +1,267 @@
+use std.data.Data
+use std.data.FromData
+use std.data.ToData
+use std.text.Text
+
+pub extern type Cli
+    intent "Command lines parsed into a record: each field is a --flag (dashes for underscores), a Bool field a switch (--name, --name=false, --no-name), a List field a repeatable flag, an Option field an optional one, and a List<String> field named args takes the positional arguments. A record of defaults gives the flags their types and default values, and the help its lines; refinements and invariants check the result."
+
+pub enum Cli.Error
+    intent "Why a command line does not parse; Help when --help or -h asked for the help text instead."
+    Help
+    UnknownFlag { flag: String, suggestion: String }
+    MissingValue { flag: String }
+    Unexpected { argument: String }
+    Invalid { flag: String, expected: String, found: String }
+end Error
+
+impl Cli
+    pub fn parse<T: ToData + FromData>(args: List<String>, defaults: T) -> Result<T, Cli.Error>
+        intent "The command line args (without the program name) as a T: flags not given keep their value in defaults. Everything after -- is positional."
+    do
+        let known = Cli.fields(defaults.to_data())
+        var given: List<Data.Entry> = List.empty()
+        var positional: List<String> = List.empty()
+        var flags_done = false
+        var i = 0
+        while i < args.len()
+            decreases args.len() - i
+        do
+            let a = args.at(i)
+            i = i + 1
+            if flags_done or not a.starts_with("-") or a == "-" then
+                positional = positional.push(a)
+                continue
+            end if
+            if a == "--" then
+                flags_done = true
+                continue
+            end if
+            if a == "--help" or a == "-h" then
+                return Err(Cli.Error.Help)
+            end if
+            if not a.starts_with("--") then
+                positional = positional.push(a)
+                continue
+            end if
+            let body = a.slice(from: 2, to: a.len())
+            let eq = body.find("=")
+            let flag = match eq
+            case Some(at) then
+                body.slice(from: 0, to: at)
+            case None then
+                body
+            end match
+            let inline = match eq
+            case Some(at) then
+                Some(body.slice(from: at + 1, to: body.len()))
+            case None then
+                None
+            end match
+            var name = flag.replace(old: "-", new: "_")
+            var negated = false
+            if Cli.kind(fields: known, name: name).is_none() and name.starts_with("no_") then
+                let plain = name.slice(from: 3, to: name.len())
+                if Cli.is_switch(fields: known, name: plain) then
+                    name = plain
+                    negated = true
+                end if
+            end if
+            if Cli.is_switch(fields: known, name: name) then
+                let text = match inline
+                case Some(t) then
+                    t
+                case None then
+                    if negated then "false" else "true" end if
+                end match
+                given = Cli.put(entries: given, key: name, value: Data.Text(text))
+                continue
+            end if
+            let value = match inline
+            case Some(t) then
+                t
+            case None then
+                if i >= args.len() or args.at(i).starts_with("--") then
+                    return Err(Cli.Error.MissingValue { flag: "--" + flag })
+                end if
+                i = i + 1
+                args.at(i - 1)
+            end match
+            match Cli.kind(fields: known, name: name)
+            case Some(Data.List(_)) then
+                let earlier = match Cli.kind(fields: given, name: name)
+                case Some(Data.List(items)) then
+                    items
+                case _ then
+                    List.empty()
+                end match
+                given = Cli.put(entries: given, key: name, value: Data.List(earlier.push(Data.Text(value))))
+            case _ then
+                given = Cli.put(entries: given, key: name, value: Data.Text(value))
+            end match
+        end while
+        if positional.len() > 0 then
+            match Cli.kind(fields: known, name: "args")
+            case Some(Data.List(_)) then
+                given = Cli.put(
+                    entries: given,
+                    key: "args",
+                    value: Data.List(positional.map(fn(p) do Data.Text(p) end fn))
+                )
+            case _ then
+                return Err(Cli.Error.Unexpected { argument: positional.at(0) })
+            end match
+        end if
+        var merged = known
+        for e in given do
+            merged = Cli.put(entries: merged, key: e.key, value: e.value)
+        end for
+        let result: T = match Data.Table(merged).decode_text()
+        case Ok(v) then
+            v
+        case Err(e) then
+            return Err(
+                Cli.Error.Invalid {
+                    flag: "--" + e.path.replace(old: "_", new: "-"),
+                    expected: e.expected,
+                    found: e.found
+                }
+            )
+        end match
+        let decoded = Cli.fields(result.to_data())
+        for e in given do
+            if Cli.kind(fields: decoded, name: e.key).is_none() then
+                return Err(
+                    Cli.Error.UnknownFlag {
+                        flag: "--" + e.key.replace(old: "_", new: "-"),
+                        suggestion: Cli.closest(name: e.key, fields: known)
+                    }
+                )
+            end if
+        end for
+        Ok(result)
+    end parse
+
+    pub fn help<T: ToData>(usage: String, about: String, defaults: T) -> String
+        intent "The help text: usage, what the program does, then one line per flag with its kind and default. Option flags whose default is None are not listed, since defaults do not show them."
+    do
+        var lines = [f"usage: {usage}", "", about, "", "flags:"]
+        for e in Cli.fields(defaults.to_data()) do
+            if e.key == "args" then
+                continue
+            end if
+            let flag = "--" + e.key.replace(old: "_", new: "-")
+            let line = match e.value
+            case Data.Bool(b) then
+                f"  {flag}" + if b then
+                    "  (on; --no-" + e.key.replace(old: "_", new: "-") + " turns it off)"
+                else
+                    ""
+                end if
+            case Data.List(_) then
+                f"  {flag} <value>  (repeatable)"
+            case Data.Text(t) then
+                f"  {flag} <text>  (default: {t})"
+            case Data.Int(n) then
+                f"  {flag} <int>  (default: {n})"
+            case Data.Float(x) then
+                f"  {flag} <number>  (default: {x})"
+            case _ then
+                f"  {flag} <value>"
+            end match
+            lines = lines.push(line)
+        end for
+        lines = lines.push("  --help  shows this text")
+        lines.join("\n")
+    end help
+
+    fn fields(d: Data) -> List<Data.Entry>
+        intent "The entries of a table, or none."
+    do
+        match d
+        case Data.Table(es) then
+            es
+        case _ then
+            List.empty()
+        end match
+    end fields
+
+    fn kind(fields: List<Data.Entry>, name: String) -> Option<Data>
+        intent "The value under name, if any."
+    do
+        for e in fields do
+            if e.key == name then
+                return Some(e.value)
+            end if
+        end for
+        None
+    end kind
+
+    fn is_switch(fields: List<Data.Entry>, name: String) -> Bool
+        intent "True if name's default is a Bool."
+    do
+        match Cli.kind(fields: fields, name: name)
+        case Some(Data.Bool(_)) then
+            true
+        case _ then
+            false
+        end match
+    end is_switch
+
+    fn put(entries: List<Data.Entry>, key: String, value: Data) -> List<Data.Entry>
+        intent "entries with key set to value, in place if present, else at the end."
+    do
+        var out: List<Data.Entry> = List.empty()
+        var found = false
+        for e in entries do
+            if e.key == key then
+                out = out.push(Data.Entry { key, value })
+                found = true
+            else
+                out = out.push(e)
+            end if
+        end for
+        if not found then
+            out = out.push(Data.Entry { key, value })
+        end if
+        out
+    end put
+
+    fn closest(name: String, fields: List<Data.Entry>) -> String
+        intent "The known flag nearest to name, if one is within 2 edits, else empty."
+    do
+        var best = ""
+        var score = 3
+        for e in fields do
+            let d = Text.levenshtein(a: name, b: e.key)
+            if d < score then
+                best = "--" + e.key.replace(old: "_", new: "-")
+                score = d
+            end if
+        end for
+        best
+    end closest
+end impl
+
+impl Cli.Error
+    pub fn message(self) -> String
+        intent "The error as a line for the terminal."
+    do
+        match self
+        case Cli.Error.Help then
+            "help requested"
+        case Cli.Error.UnknownFlag { flag, suggestion } then
+            if suggestion.is_empty() then
+                f"unknown flag {flag}"
+            else
+                f"unknown flag {flag}: did you mean {suggestion}?"
+            end if
+        case Cli.Error.MissingValue { flag } then
+            f"{flag} needs a value"
+        case Cli.Error.Unexpected { argument } then
+            f"unexpected argument {argument}"
+        case Cli.Error.Invalid { flag, expected, found } then
+            f"{flag}: expected {expected}, found {found}"
+        end match
+    end message
+end impl

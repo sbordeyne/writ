@@ -1,0 +1,60 @@
+use std.cli.Cli
+
+pub enum Mode
+    intent "How to run."
+    Fast
+    Careful
+end Mode
+
+pub record Args
+    intent "Serve the files of a directory."
+    dir: String
+    port: Int where 1..65_536
+    verbose: Bool
+    color: Bool
+    tag: List<String>
+    mode: Mode
+    open: Option<String>
+    args: List<String>
+end Args
+
+fn defaults() -> Args
+    intent "The defaults."
+do
+    Args { dir: ".", port: 8_080, verbose: false, color: true, tag: [], mode: Mode.Fast, open: None, args: [] }
+end defaults
+
+fn parsed(line: String) -> Result<Args, Cli.Error>
+    intent "line split on spaces, parsed."
+do
+    Cli.parse(args: if line.is_empty() then [] else line.split(" ") end if, defaults: defaults())
+end parsed
+
+test "flags not given keep their defaults" do
+    assert parsed("") == Ok(defaults())
+end test
+
+test "values, switches, lists and positionals" do
+    let a = parsed("--port 9000 --verbose --no-color --tag a --tag=b --mode Careful --open index.html x.txt -- --y").unwrap()
+    assert a.port == 9_000 and a.verbose and not a.color
+    assert a.tag == ["a", "b"] and a.mode == Mode.Careful and a.open == Some("index.html")
+    assert a.args == ["x.txt", "--y"]
+    assert parsed("--dir=/srv --color=false").unwrap().dir == "/srv"
+end test
+
+test "errors say what is wrong" do
+    assert parsed("--prot 1").unwrap_err().message() == "unknown flag --prot: did you mean --port?"
+    assert parsed("--port").unwrap_err() == Cli.Error.MissingValue { flag: "--port" }
+    assert parsed("--port 0").unwrap_err().message().starts_with("--port: expected")
+    assert parsed("--port x").unwrap_err().message().starts_with("--port: expected")
+    assert parsed("--help").unwrap_err() == Cli.Error.Help
+    assert parsed("--zzzzzz 1").unwrap_err().message() == "unknown flag --zzzzzz"
+end test
+
+test "help lists the flags" do
+    let text = Cli.help(usage: "serve [flags] [files]", about: "Serves files.", defaults: defaults())
+    assert text.contains("  --port <int>  (default: 8080)")
+    assert text.contains("  --color  (on; --no-color turns it off)")
+    assert text.contains("  --tag <value>  (repeatable)")
+    assert not text.contains("--args")
+end test
