@@ -72,7 +72,14 @@ pub fn link(object: &[u8], tests: bool, sqlite: bool, out: &Path) -> Result<(), 
     std::fs::write(&rt, RUNTIME).map_err(|e| format!("cannot write {}: {e}", rt.display()))?;
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
     let mut cmd = Command::new(&cc);
+    // The whole runtime is compiled in; what the program does not reach is dropped at link time.
+    let dead_strip = if cfg!(target_os = "macos") {
+        "-Wl,-dead_strip"
+    } else {
+        "-Wl,--gc-sections"
+    };
     cmd.arg("-O2")
+        .args(["-ffunction-sections", "-fdata-sections", dead_strip])
         .arg(&rt)
         .arg(&obj)
         .arg("-o")

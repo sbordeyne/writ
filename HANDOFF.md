@@ -347,6 +347,8 @@ keep going. Simon will confirm or overturn them in batches.
 | Q56 | Labelled function types? | Not now: calls of function values need no labels (D169, D177). |
 | Q57 | A way to fail with a message? | Yes: `fail(message)` in the prelude (D175). |
 | Q58 | Break long operator chains? | Yes: in parentheses, one operand per line (D176). |
+| Q59 | Foreign-function interface? | No, by design: everything comes from the compiler, runtime and interpreter (D191). |
+| Q60 | Package manager? | No: one toolchain with a large standard library; unused runtime code is stripped at link time (D192, D193). |
 | – | Termination, helper opacity, `binary_search` invariant | Optional `decreases`; contracts only; keep it (D104). |
 
 ## 7. Working agreement
