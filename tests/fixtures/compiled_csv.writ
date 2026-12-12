@@ -50,7 +50,10 @@ test "typed rows" do
 end test
 
 test "encoding rows" do
-    let items = [Item { name: "bolt", count: 12, price: 0.25, active: true, remark: None }, Item { name: "a, b", count: 0, price: 2.0, active: false, remark: Some("x") }]
+    let items = [
+        Item { name: "bolt", count: 12, price: 0.25, active: true, remark: None },
+        Item { name: "a, b", count: 0, price: 2.0, active: false, remark: Some("x") }
+    ]
     let text = Csv.encode(items)
     assert text == "name,count,price,active,remark\r\nbolt,12,0.25,true,\r\n\"a, b\",0,2,false,x\r\n"
     let back: Result<List<Item>, Csv.Error> = Csv.decode(text)

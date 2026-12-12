@@ -140,8 +140,12 @@ test "shortest paths" do
     let d = Graph.distances(start: "a", edges: roads)
     assert d.get("d") == Some(20) and d.get("a") == Some(0) and d.len() == 6
     let corner = Cell { x: 19, y: 0 }
-    let q = Graph.a_star(start: Cell { x: 0, y: 0 }, is_goal: fn(c) do c == corner end fn, edges: grid, estimate: manhattan).unwrap(
-    )
+    let q = Graph.a_star(
+        start: Cell { x: 0, y: 0 },
+        is_goal: fn(c) do c == corner end fn,
+        edges: grid,
+        estimate: manhattan
+    ).unwrap()
     assert q.cost == 57 and q.nodes.len() == 58
     let r = Graph.dijkstra(start: Cell { x: 0, y: 0 }, is_goal: fn(c) do c == corner end fn, edges: grid).unwrap()
     assert r.cost == q.cost
@@ -155,7 +159,9 @@ test "a negative edge" do
 end test
 
 test "topological order" do
-    assert Graph.topological_sort(nodes: ["package", "fetch"], edges: tasks) == Ok(["fetch", "compile", "lint", "test", "package"])
+    assert Graph.topological_sort(nodes: ["package", "fetch"], edges: tasks) == Ok(
+        ["fetch", "compile", "lint", "test", "package"]
+    )
     assert Graph.is_acyclic(nodes: [1], edges: neighbours)
     assert not Graph.is_acyclic(nodes: [1], edges: looped)
 end test

@@ -81,7 +81,9 @@ impl Json
     fn space(codes: List<Int>, var at: Int)
         intent "Skips spaces, tabs and line breaks."
     do
-        while at >= 0 and at < codes.len() and (codes.at(at) == 32 or codes.at(at) == 9 or codes.at(at) == 10 or codes.at(at) == 13) do
+        while at >= 0 and at < codes.len() and (codes.at(at) == 32 or codes.at(at) == 9 or codes.at(at) == 10 or codes.at(
+            at
+        ) == 13) do
             at = at + 1
         end while
     end space
@@ -376,7 +378,11 @@ impl Json
                 if i > 0 then
                     out = out + ","
                 end if
-                out = out + Json.newline(pretty: pretty, indent: indent + 1) + Json.emit(data: items.at(i), pretty: pretty, indent: indent + 1)
+                out = out + Json.newline(pretty: pretty, indent: indent + 1) + Json.emit(
+                    data: items.at(i),
+                    pretty: pretty,
+                    indent: indent + 1
+                )
             end for
             out + Json.newline(pretty: pretty, indent: indent) + "]"
         case Data.Table(entries) then
@@ -390,7 +396,11 @@ impl Json
                 end if
                 let e = entries.at(i)
                 let gap = if pretty then ": " else ":" end if
-                out = out + Json.newline(pretty: pretty, indent: indent + 1) + Json.quote(e.key) + gap + Json.emit(data: e.value, pretty: pretty, indent: indent + 1)
+                out = out + Json.newline(pretty: pretty, indent: indent + 1) + Json.quote(e.key) + gap + Json.emit(
+                    data: e.value,
+                    pretty: pretty,
+                    indent: indent + 1
+                )
             end for
             out + Json.newline(pretty: pretty, indent: indent) + "}"
         end match

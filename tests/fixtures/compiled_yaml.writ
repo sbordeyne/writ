@@ -47,7 +47,11 @@ test "typed documents and writing" do
     let text = "image: rust:1\nretries: 2\nsteps:\n  - name: build\n    run: cargo build\n  - run: |\n      cargo test\n"
     let job: Result<Job, Yaml.Error> = Yaml.decode(text)
     assert job == Ok(
-        Job { image: "rust:1", retries: 2, steps: [Step { name: Some("build"), run: "cargo build" }, Step { name: None, run: "cargo test\n" }] }
+        Job {
+            image: "rust:1",
+            retries: 2,
+            steps: [Step { name: Some("build"), run: "cargo build" }, Step { name: None, run: "cargo test\n" }]
+        }
     )
     let written = Yaml.encode(job.unwrap())
     assert written == "image: rust:1\nretries: 2\nsteps:\n  - name: build\n    run: cargo build\n  - run: \"cargo test\\n\"\n"

@@ -14,9 +14,12 @@ do
 end sample
 
 test "streams other tools made" do
-    let z = Zlib.decompress(bytes: Hex.decode(
-        "78da0b2fca2c5148cecf2d284a2d2e4e2d5628c9c80412a915257a0ae1a352a352a352a352d8a4181899985958d9d83938b9b87978f9f8050485844544c5c42524a5a46564e5e4151495945554d5d43534b5b47574f5f40d0c8d8c4d4ccdcc2d2cadac6d6cedec1d1c9d9c5d5cdddc3d3cbdbc7d7cfdfc030283824342c3c22322a3a26362e3e2131293925352d3d23332b3b27372f3f20b0a8b8a4b4acbca2b2aabaa6b6aebea1b1a9b9a5b5adbda3b3abbba7b7afbfa274c9c3479cad469d367cc9c357bcedc79f3172c5cb478c9d265cb57ac5cb57acdda75eb376cdcb479cbd66ddb77ecdcb57bcfde7dfb0f1c3c74f8c8d163c74f9c3c75faccd973e72f5cbc74f9cad56bd76fdcbc75fbcedd7bf71f3c7cf4f8c9d367cf5fbc7cf5facddb77ef3f7cfcf4f9cbd76fdf7ffcfcf5fbcfdf7fff4b32521552f35200175e157f"
-    ).unwrap(), max_size: 10_000)
+    let z = Zlib.decompress(
+        bytes: Hex.decode(
+            "78da0b2fca2c5148cecf2d284a2d2e4e2d5628c9c80412a915257a0ae1a352a352a352a352d8a4181899985958d9d83938b9b87978f9f8050485844544c5c42524a5a46564e5e4151495945554d5d43534b5b47574f5f40d0c8d8c4d4ccdcc2d2cadac6d6cedec1d1c9d9c5d5cdddc3d3cbdbc7d7cfdfc030283824342c3c22322a3a26362e3e2131293925352d3d23332b3b27372f3f20b0a8b8a4b4acbca2b2aabaa6b6aebea1b1a9b9a5b5adbda3b3abbba7b7afbfa274c9c3479cad469d367cc9c357bcedc79f3172c5cb478c9d265cb57ac5cb57acdda75eb376cdcb479cbd66ddb77ecdcb57bcfde7dfb0f1c3c74f8c8d163c74f9c3c75faccd973e72f5cbc74f9cad56bd76fdcbc75fbcedd7bf71f3c7cf4f8c9d367cf5fbc7cf5facddb77ef3f7cfcf4f9cbd76fdf7ffcfcf5fbcfdf7fff4b32521552f35200175e157f"
+        ).unwrap(),
+        max_size: 10_000
+    )
     assert z == Ok(sample())
     let g = Gzip.decompress(
         bytes: Hex.decode("1f8b08000000000002ffcb48cdc9c95748afca2c50c8186552c20400131653a24a010000").unwrap(),
@@ -40,7 +43,11 @@ test "bombs and damage" do
     let data = sample()
     let packed = Zlib.compress(bytes: data, level: 6)
     assert Zlib.decompress(bytes: packed, max_size: 100).is_err()
-    assert Gzip.decompress(bytes: "plain text, not gzip at all".to_bytes(), max_size: 10) == Err(Deflate.Error { at: 0, message: "not a gzip file" })
+    assert Gzip.decompress(bytes: "plain text, not gzip at all".to_bytes(), max_size: 10) == Err(
+        Deflate.Error { at: 0, message: "not a gzip file" }
+    )
     let damaged = packed.slice(from: 0, to: packed.len() - 1).concat(Bytes.of([0]))
-    assert Zlib.decompress(bytes: damaged, max_size: 10_000) == Err(Deflate.Error { at: packed.len() - 4, message: "the Adler-32 does not match" })
+    assert Zlib.decompress(bytes: damaged, max_size: 10_000) == Err(
+        Deflate.Error { at: packed.len() - 4, message: "the Adler-32 does not match" }
+    )
 end test

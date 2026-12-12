@@ -212,7 +212,13 @@ impl Toml
                 let child = Toml.insert(node: Data.Table([]), path: path, from: from + 1, value: value, names: names)?
                 return Ok(Data.Table(entries.push(Data.Entry { key, value: child })))
             end if
-            let child = Toml.insert(node: entries.at(found).value, path: path, from: from + 1, value: value, names: names)?
+            let child = Toml.insert(
+                node: entries.at(found).value,
+                path: path,
+                from: from + 1,
+                value: value,
+                names: names
+            )?
             Ok(Data.Table(entries.set(index: found, item: Data.Entry { key, value: child })))
         case List(items) then
             if not names.arrays.contains(here) or items.len() == 0 then
@@ -619,7 +625,9 @@ impl Toml
                     k = k + 1
                 end while
                 if Toml.newline(codes: codes, at: k) == 0 then
-                    return Err(Toml.error(codes: codes, at: at, message: "only spaces may follow a line-ending backslash"))
+                    return Err(
+                        Toml.error(codes: codes, at: at, message: "only spaces may follow a line-ending backslash")
+                    )
                 end if
                 at = k
                 Toml.gap_spaces(codes: codes, at: at)
@@ -716,10 +724,14 @@ impl Toml
             token = token.push(codes.at(at))
             at = at + 1
         end while
-        if Toml.is_date(token) and at + 1 < codes.len() and codes.at(at) == 32 and codes.at(at + 1) >= 48 and codes.at(at + 1) <= 57 then
+        if Toml.is_date(token) and at + 1 < codes.len() and codes.at(at) == 32 and codes.at(at + 1) >= 48 and codes.at(
+            at + 1
+        ) <= 57 then
             token = token.push(84)
             at = at + 1
-            while at < codes.len() and (Toml.bare(codes.at(at)) or codes.at(at) == 43 or codes.at(at) == 46 or codes.at(at) == 58) do
+            while at < codes.len() and (Toml.bare(codes.at(at)) or codes.at(at) == 43 or codes.at(at) == 46 or codes.at(
+                at
+            ) == 58) do
                 token = token.push(codes.at(at))
                 at = at + 1
             end while
@@ -1082,7 +1094,10 @@ impl Toml
                 match Toml.tables(v)
                 case Some(list) then
                     for sub in list do
-                        Toml.add(out: out, text: if out.len() > 0 then "\n" else "" end if + "[[" + Toml.joined(here) + "]]\n")
+                        Toml.add(
+                            out: out,
+                            text: if out.len() > 0 then "\n" else "" end if + "[[" + Toml.joined(here) + "]]\n"
+                        )
                         Toml.section(out: out, entries: sub, path: here)
                     end for
                 case None then

@@ -56,7 +56,10 @@ impl Log
     do
         let name = ["DEBUG", "INFO", "WARN", "ERROR"].at(level)
         var text = f"level={name} msg={Log.text_value(Data.Text(message))}"
-        var entries = [Data.Entry { key: "level", value: Data.Text(name) }, Data.Entry { key: "msg", value: Data.Text(message) }]
+        var entries = [
+            Data.Entry { key: "level", value: Data.Text(name) },
+            Data.Entry { key: "msg", value: Data.Text(message) }
+        ]
         for f in fields do
             text = text + f" {f.name}={Log.text_value(f.value)}"
             entries = entries.push(Data.Entry { key: f.name, value: f.value })

@@ -83,7 +83,14 @@ impl Process
             ""
         end match
         let ms = (command.timeout.nanos / 1_000_000).max(1)
-        let raw = self.spawn(program: command.program, args: command.args, env: env, dir: dir, stdin: command.stdin, timeout_ms: ms)
+        let raw = self.spawn(
+            program: command.program,
+            args: command.args,
+            env: env,
+            dir: dir,
+            stdin: command.stdin,
+            timeout_ms: ms
+        )
         if raw.kind == 0 then
             Ok(Process.Output { status: raw.status, stdout: raw.stdout, stderr: raw.stderr })
         else if raw.kind == 1 then

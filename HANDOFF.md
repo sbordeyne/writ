@@ -200,8 +200,8 @@ Ranked by how much they will hurt the next milestones.
 3. ~~**Patterns cannot be module-qualified.**~~ *Resolved in task 1.3.* `case bank.Account { .. }` fails with "expected `then`, found
    `.`", while expressions accept `bank.Account { ... }`. Allow a lower-case module prefix when it is
    followed by `.UpperName`.
-4. **The formatter never wraps long lines.** The `withdraw` signature in `examples/bank.writ` is 116
-   characters. Needs a decision (Q1).
+4. ~~**The formatter never wraps long lines.**~~ *Resolved: signatures, calls, list and record literals wrap
+   at column 120 (D036, D166). Operator chains and long strings still run past it.*
 5. **The formatter drops blank lines inside bodies.** Deliberate for now (Q6).
 6. ~~**`writ fix` silently drops overlapping edits,**~~ *Resolved in task 1.3 (D022, D023).* and hitting the 100-diagnostic cap is silent too. Report
    both.

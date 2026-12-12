@@ -570,7 +570,11 @@ impl Graph
         for k in order.sort_by(fn(k) do links.cost.at(k) end fn) do
             if sets.union(a: links.from.at(k), b: links.to.at(k)) then
                 out = out.push(
-                    Graph.Link { from: links.nodes.at(links.from.at(k)), to: links.nodes.at(links.to.at(k)), cost: links.cost.at(k) }
+                    Graph.Link {
+                        from: links.nodes.at(links.from.at(k)),
+                        to: links.nodes.at(links.to.at(k)),
+                        cost: links.cost.at(k)
+                    }
                 )
             end if
         end for

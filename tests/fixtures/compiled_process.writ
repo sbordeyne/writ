@@ -21,7 +21,10 @@ test "stubbed programs"(process: Process) do
         output: Process.Output { status: 0, stdout: "git version 2.47.0\n".to_bytes(), stderr: Bytes.empty() }
     )
     assert version(process) == "git version 2.47.0"
-    process.stub(program: "git", output: Process.Output { status: 128, stdout: Bytes.empty(), stderr: "fatal".to_bytes() })
+    process.stub(
+        program: "git",
+        output: Process.Output { status: 128, stdout: Bytes.empty(), stderr: "fatal".to_bytes() }
+    )
     assert version(process) == "failed with 128"
 end test
 
@@ -37,5 +40,7 @@ test "narrowed to some programs"(process: Process) do
     assert version(git_only) == "ok"
     let nothing = git_only.only(["rm"])
     assert version(nothing) == "NotAllowed { program: git }"
-    assert nothing.run(Process.Command.of(program: "rm", args: ["-rf", "/"])) == Err(Process.Error.NotAllowed { program: "rm" })
+    assert nothing.run(Process.Command.of(program: "rm", args: ["-rf", "/"])) == Err(
+        Process.Error.NotAllowed { program: "rm" }
+    )
 end test

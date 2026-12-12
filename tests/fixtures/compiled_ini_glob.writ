@@ -42,7 +42,9 @@ end test
 
 test "globs" do
     let g = Glob.new("src/**/*.writ")
-    assert g.matches("src/a.writ") and g.matches("src/x/y/b.writ") and not g.matches("src/a.rs") and not g.matches("lib/a.writ")
+    assert g.matches("src/a.writ") and g.matches("src/x/y/b.writ") and not g.matches("src/a.rs") and not g.matches(
+        "lib/a.writ"
+    )
     assert Glob.new("*.{png,jpg}").filter(["a.png", "b.jpg", "c.gif", "d/e.png"]) == ["a.png", "b.jpg"]
     assert Glob.new("file?.[!0-4]").matches("file1.7") and not Glob.new("file?.[!0-4]").matches("file1.3")
     assert Glob.new("a\\*b").matches("a*b") and not Glob.new("a\\*b").matches("axb")

@@ -55,6 +55,8 @@ struct Printer {
     out: String,
     indent: usize,
     at_line_start: bool,
+    /// Set inside `f"..."` holes, which cannot span lines, and in probes.
+    flat: bool,
 }
 
 impl Printer {
@@ -66,6 +68,26 @@ impl Printer {
             self.at_line_start = false;
         }
         self.out.push_str(s);
+    }
+
+    /// Whether something `width` wide, starting at the cursor, goes past the
+    /// line width and must be wrapped (Q1, D036).
+    fn too_wide(&self, width: usize) -> bool {
+        !self.flat && self.column() + width > LINE_WIDTH
+    }
+
+    /// `too_wide`, for a list of `items` (nothing to wrap when empty).
+    fn wraps<T>(&self, items: &[T], width: usize) -> bool {
+        !items.is_empty() && self.too_wide(width)
+    }
+
+    /// The column the next character goes to.
+    fn column(&self) -> usize {
+        if self.at_line_start || self.out.is_empty() {
+            return self.indent * 4;
+        }
+        let line = self.out.rsplit('\n').next().unwrap_or("");
+        line.chars().count()
     }
 
     fn nl(&mut self) {
@@ -297,7 +319,7 @@ impl Printer {
 
     /// Signature line plus one clause per line; leaves the cursor at a line start.
     fn fn_sig(&mut self, sig: &FnSig) {
-        let wrap = first_line_width(|p| p.fn_header(sig, false)) > LINE_WIDTH;
+        let wrap = self.wraps(&sig.params, first_line_width(|p| p.fn_header(sig, false)));
         self.fn_header(sig, wrap);
         self.nl();
         self.indent += 1;
@@ -515,7 +537,9 @@ impl Printer {
                         StrPart::Text(t) => self.w(&escape(t, true)),
                         StrPart::Expr(e) => {
                             self.w("{");
+                            let flat = std::mem::replace(&mut self.flat, true);
                             self.expr(e, 0);
+                            self.flat = flat;
                             self.w("}");
                         }
                     }
@@ -527,14 +551,8 @@ impl Printer {
                 self.w(name);
             }
             ExprKind::List(items) => {
-                self.w("[");
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        self.w(", ");
-                    }
-                    self.expr(item, 0);
-                }
-                self.w("]");
+                let wrap = self.wraps(items, first_line_width(|p| p.list_items(items, false)));
+                self.list_items(items, wrap);
             }
             ExprKind::Unary { op, operand } => match op {
                 UnaryOp::Neg => {
@@ -548,10 +566,13 @@ impl Printer {
             },
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs),
             ExprKind::Call { callee, args } => {
-                let wrap = first_line_width(|p| {
-                    p.expr(callee, 9);
-                    p.args_with(args, false);
-                }) > LINE_WIDTH;
+                let wrap = self.wraps(
+                    args,
+                    first_line_width(|p| {
+                        p.expr(callee, 9);
+                        p.args_with(args, false);
+                    }),
+                );
                 self.expr(callee, 9);
                 self.args_with(args, wrap);
             }
@@ -565,14 +586,24 @@ impl Printer {
                 self.w("?");
             }
             ExprKind::Record { ctor, fields } => {
+                let wrap = self.too_wide(first_line_width(|p| {
+                    p.expr(ctor, 9);
+                    p.w(" ");
+                    p.field_inits(fields, false);
+                }));
                 self.expr(ctor, 9);
                 self.w(" ");
-                self.field_inits(fields);
+                self.field_inits(fields, wrap);
             }
             ExprKind::With { base, fields } => {
+                let wrap = self.too_wide(first_line_width(|p| {
+                    p.expr(base, 9);
+                    p.w(" with ");
+                    p.field_inits(fields, false);
+                }));
                 self.expr(base, 9);
                 self.w(" with ");
-                self.field_inits(fields);
+                self.field_inits(fields, wrap);
             }
             ExprKind::If {
                 branches,
@@ -684,6 +715,31 @@ impl Printer {
         self.expr(e, 3);
     }
 
+    /// `[a, b]` on one line, or one item per line when `wrap`.
+    fn list_items(&mut self, items: &[Expr], wrap: bool) {
+        self.w("[");
+        if wrap {
+            self.nl();
+            self.indent += 1;
+        }
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 && !wrap {
+                self.w(", ");
+            }
+            self.expr(item, 0);
+            if wrap {
+                if i + 1 < items.len() {
+                    self.w(",");
+                }
+                self.nl();
+            }
+        }
+        if wrap {
+            self.indent -= 1;
+        }
+        self.w("]");
+    }
+
     fn args(&mut self, args: &[Arg]) {
         self.args_with(args, false);
     }
@@ -698,14 +754,19 @@ impl Printer {
         });
     }
 
-    fn field_inits(&mut self, fields: &[FieldInit]) {
+    /// `{ a: 1, b }` on one line, or one field per line when `wrap` (D036).
+    fn field_inits(&mut self, fields: &[FieldInit], wrap: bool) {
         if fields.is_empty() {
             self.w("{}");
             return;
         }
-        self.w("{ ");
+        self.w(if wrap { "{" } else { "{ " });
+        if wrap {
+            self.nl();
+            self.indent += 1;
+        }
         for (i, f) in fields.iter().enumerate() {
-            if i > 0 {
+            if i > 0 && !wrap {
                 self.w(", ");
             }
             self.w(&f.name.name);
@@ -714,8 +775,19 @@ impl Printer {
                 self.w(": ");
                 self.expr(&f.value, 0);
             }
+            if wrap {
+                if i + 1 < fields.len() {
+                    self.w(",");
+                }
+                self.nl();
+            }
         }
-        self.w(" }");
+        if wrap {
+            self.indent -= 1;
+            self.w("}");
+        } else {
+            self.w(" }");
+        }
     }
 
     fn if_expr(&mut self, branches: &[IfBranch], else_block: Option<&Block>) {
@@ -934,7 +1006,10 @@ const LINE_WIDTH: usize = 120;
 
 /// Width of the first line of `render`'s output, without indentation.
 fn first_line_width(render: impl FnOnce(&mut Printer)) -> usize {
-    let mut probe = Printer::default();
+    let mut probe = Printer {
+        flat: true,
+        ..Printer::default()
+    };
     render(&mut probe);
     probe.out.lines().next().map_or(0, |l| l.chars().count())
 }

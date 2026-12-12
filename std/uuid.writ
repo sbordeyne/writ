@@ -54,7 +54,9 @@ impl Uuid
     do
         let cs = text.codes()
         if cs.len() != 36 then
-            return Err(Uuid.Error { at: if cs.len() < 36 then cs.len() else 36 end if, message: "a UUID has 36 characters" })
+            return Err(
+                Uuid.Error { at: if cs.len() < 36 then cs.len() else 36 end if, message: "a UUID has 36 characters" }
+            )
         end if
         var digits: List<Int> = List.empty()
         for i in 0..36 do

@@ -595,7 +595,10 @@ impl Regex
                     Regex.emit(node: options.at(i), program: program)
                     jumps = jumps.push(program.len())
                     program = program.push(Regex.Inst.Jump(-1))
-                    program = program.set(index: split, item: Regex.Inst.Split { first: split + 1, second: program.len() })
+                    program = program.set(
+                        index: split,
+                        item: Regex.Inst.Split { first: split + 1, second: program.len() }
+                    )
                 else
                     Regex.emit(node: options.at(i), program: program)
                 end if
@@ -662,7 +665,17 @@ impl Regex
             decreases cs.len() + 1 - pos
         do
             if matched.is_none() and (not anchored or pos == start) then
-                Regex.add(program: program, cs: cs, pcs: pcs, caps: caps, seen: seen, mark: pos, pc: 0, saved: none, pos: pos)
+                Regex.add(
+                    program: program,
+                    cs: cs,
+                    pcs: pcs,
+                    caps: caps,
+                    seen: seen,
+                    mark: pos,
+                    pc: 0,
+                    saved: none,
+                    pos: pos
+                )
             end if
             if pcs.len() == 0 and (anchored or matched.is_some()) then
                 break
@@ -718,10 +731,40 @@ impl Regex
         seen = seen.set(index: pc, item: mark)
         match program.at(pc)
         case Jump(target) then
-            Regex.add(program: program, cs: cs, pcs: pcs, caps: caps, seen: seen, mark: mark, pc: target, saved: saved, pos: pos)
+            Regex.add(
+                program: program,
+                cs: cs,
+                pcs: pcs,
+                caps: caps,
+                seen: seen,
+                mark: mark,
+                pc: target,
+                saved: saved,
+                pos: pos
+            )
         case Split { first, second } then
-            Regex.add(program: program, cs: cs, pcs: pcs, caps: caps, seen: seen, mark: mark, pc: first, saved: saved, pos: pos)
-            Regex.add(program: program, cs: cs, pcs: pcs, caps: caps, seen: seen, mark: mark, pc: second, saved: saved, pos: pos)
+            Regex.add(
+                program: program,
+                cs: cs,
+                pcs: pcs,
+                caps: caps,
+                seen: seen,
+                mark: mark,
+                pc: first,
+                saved: saved,
+                pos: pos
+            )
+            Regex.add(
+                program: program,
+                cs: cs,
+                pcs: pcs,
+                caps: caps,
+                seen: seen,
+                mark: mark,
+                pc: second,
+                saved: saved,
+                pos: pos
+            )
         case Save(slot) then
             Regex.add(
                 program: program,
@@ -736,7 +779,17 @@ impl Regex
             )
         case Assert(kind) then
             if Regex.holds(kind: kind, cs: cs, pos: pos) then
-                Regex.add(program: program, cs: cs, pcs: pcs, caps: caps, seen: seen, mark: mark, pc: pc + 1, saved: saved, pos: pos)
+                Regex.add(
+                    program: program,
+                    cs: cs,
+                    pcs: pcs,
+                    caps: caps,
+                    seen: seen,
+                    mark: mark,
+                    pc: pc + 1,
+                    saved: saved,
+                    pos: pos
+                )
             end if
         case _ then
             pcs = pcs.push(pc)

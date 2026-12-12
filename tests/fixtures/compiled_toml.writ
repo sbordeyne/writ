@@ -50,9 +50,27 @@ end entry
 test "scalars" do
     let text = "n = 1_000\nhex = 0xff\noct = 0o17\nbin = 0b101\nneg = -17\nf = -0.5\ne = 1e3\nyes = true\nwhen = 1979-05-27T07:32:00Z\nlocal = 1979-05-27 07:32:00\n"
     let expected = Data.Table(
-        [entry(key: "n", value: Data.Int(1000)), entry(key: "hex", value: Data.Int(255)), entry(key: "oct", value: Data.Int(15)), entry(key: "bin", value: Data.Int(5)), entry(key: "neg", value: Data.Int(-17)), entry(key: "f", value: Data.Float(-0.5)), entry(key: "e", value: Data.Float(1000.0)), entry(key: "yes", value: Data.Bool(true)), entry(key: "when", value: Data.Time(
-            Time.DateTime { date: Time.Date { year: 1979, month: 5, day: 27 }, time: Time.TimeOfDay { hour: 7, minute: 32, second: 0, nano: 0 }, offset: 0 }
-        )), entry(key: "local", value: Data.Text("1979-05-27T07:32:00"))]
+        [
+            entry(key: "n", value: Data.Int(1000)),
+            entry(key: "hex", value: Data.Int(255)),
+            entry(key: "oct", value: Data.Int(15)),
+            entry(key: "bin", value: Data.Int(5)),
+            entry(key: "neg", value: Data.Int(-17)),
+            entry(key: "f", value: Data.Float(-0.5)),
+            entry(key: "e", value: Data.Float(1000.0)),
+            entry(key: "yes", value: Data.Bool(true)),
+            entry(
+                key: "when",
+                value: Data.Time(
+                    Time.DateTime {
+                        date: Time.Date { year: 1979, month: 5, day: 27 },
+                        time: Time.TimeOfDay { hour: 7, minute: 32, second: 0, nano: 0 },
+                        offset: 0
+                    }
+                )
+            ),
+            entry(key: "local", value: Data.Text("1979-05-27T07:32:00"))
+        ]
     )
     assert Toml.parse(text) == Ok(expected)
     assert shown("big = 123_456_789_012_345_678_901_234_567_890") == "Table([Entry { key: big, value: Int(123456789012345678901234567890) }])"
@@ -95,7 +113,12 @@ test "typed configuration" do
     let text = "title = \"app\"\nratio = 1\n\n[server]\nhost = \"localhost\"\nport = 8080\ntags = [\"a\"]\n\n[[replicas]]\nhost = \"r1\"\nport = 9000\ntags = []\ndebug = true\n"
     assert config(text) == "Config { title: app, ratio: 1, server: Server { host: localhost, port: 8080, tags: [a], debug: None }, replicas: [Server { host: r1, port: 9000, tags: [], debug: Some(true) }] }"
     assert config("title = \"app\"\nratio = 1.5\nreplicas = []\n[server]\nhost = \"h\"\nport = 0\ntags = []\n") == "Shape(Error { path: server.port, expected: Int where 1..65_536, found: 0 })"
-    let c = Config { title: "t", ratio: 0.5, server: Server { host: "h", port: 1, tags: [], debug: None }, replicas: [] }
+    let c = Config {
+        title: "t",
+        ratio: 0.5,
+        server: Server { host: "h", port: 1, tags: [], debug: None },
+        replicas: []
+    }
     let back: Result<Config, Toml.Error> = Toml.decode(Toml.encode(c))
     assert back == Ok(c)
 end test

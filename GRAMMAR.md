@@ -430,8 +430,11 @@ of a program:
 
 * 4-space indentation, no trailing whitespace, a single blank line between declarations, a final newline.
 * `use` declarations sorted and deduplicated, then one blank line.
-* A function signature or a call whose one-line form, measured alone, is over 120 columns puts each parameter
-  or argument on its own line, indented by 4, with no trailing comma, and `)` on its own line.
+* A function signature, call, list literal or record literal (`{ }` of a constructor or `with`) that would end
+  past column 120, counting its indentation and what precedes it on the line, puts each parameter, argument,
+  item or field on its own line, indented by 4, with no trailing comma, and the closing `)`, `]` or `}` on its
+  own line. Empty lists never wrap, and nothing wraps inside an `f"..."` hole, which cannot span lines.
+  Operator chains are not broken.
 * Function headers: signature on one line, then one clause per line indented by 4 in the order
   `requires`, `ensures`, `decreases`, `intent`, then `do` alone on its own line. Adding a clause therefore never moves
   `do`, which keeps diffs minimal.

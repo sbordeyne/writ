@@ -54,7 +54,12 @@ impl Semver
             core = core.slice(from: 0, to: k)
             for id in build do
                 if not Semver.identifier_ok(id) then
-                    return Err(Semver.Error { at: k + 1, message: "build metadata has identifiers of letters, digits and - only" })
+                    return Err(
+                        Semver.Error {
+                            at: k + 1,
+                            message: "build metadata has identifiers of letters, digits and - only"
+                        }
+                    )
                 end if
             end for
         case None then
@@ -67,7 +72,10 @@ impl Semver
             for id in pre do
                 if not Semver.identifier_ok(id) or (Semver.numeric(id) and id.len() > 1 and id.starts_with("0")) then
                     return Err(
-                        Semver.Error { at: k + 1, message: "a pre-release identifier is letters, digits and -, and a number has no leading zero" }
+                        Semver.Error {
+                            at: k + 1,
+                            message: "a pre-release identifier is letters, digits and -, and a number has no leading zero"
+                        }
                     )
                 end if
             end for

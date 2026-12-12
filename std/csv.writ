@@ -43,7 +43,9 @@ impl Csv
                     quoted = false
                     i = i + 1
                     if i < cs.len() and cs.at(i) != separator and cs.at(i) != 10 and cs.at(i) != 13 then
-                        return Err(Csv.Error.Syntax { row: rows.len() + 1, message: "a closing quote must end its field" })
+                        return Err(
+                            Csv.Error.Syntax { row: rows.len() + 1, message: "a closing quote must end its field" }
+                        )
                     end if
                 else
                     field = field.push(c)
@@ -143,7 +145,9 @@ impl Csv
         for r in 1..rows.len() do
             let row = rows.at(r)
             if row.len() != header.len() then
-                return Err(Csv.Error.Syntax { row: r + 1, message: f"{row.len()} fields where the header has {header.len()}" })
+                return Err(
+                    Csv.Error.Syntax { row: r + 1, message: f"{row.len()} fields where the header has {header.len()}" }
+                )
             end if
             var entries: List<Data.Entry> = List.empty()
             for k in 0..header.len() do

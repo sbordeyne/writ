@@ -206,7 +206,13 @@ impl Time
         if second > 59 then
             return Err(Time.Error { at: 17, message: "leap seconds are not supported" })
         end if
-        Ok(Time.DateTime { date: Time.Date { year, month, day }, time: Time.TimeOfDay { hour, minute, second, nano }, offset })
+        Ok(
+            Time.DateTime {
+                date: Time.Date { year, month, day },
+                time: Time.TimeOfDay { hour, minute, second, nano },
+                offset
+            }
+        )
     end parse_rfc3339
 
     fn number(codes: List<Int>, at: Int, count: Int) -> Result<Int, Time.Error>
@@ -215,7 +221,9 @@ impl Time
         var n = 0
         for i in at..at + count do
             if i >= codes.len() or codes.at(i) < 48 or codes.at(i) > 57 then
-                return Err(Time.Error { at: if i < codes.len() then i else codes.len() end if, message: "expected a digit" })
+                return Err(
+                    Time.Error { at: if i < codes.len() then i else codes.len() end if, message: "expected a digit" }
+                )
             end if
             n = n * 10 + codes.at(i) - 48
         end for
@@ -376,7 +384,16 @@ impl Time.Instant
         let days = Time.floor_div(a: local, b: day)
         let rest = local - days * day
         let seconds = rest / 1_000_000_000
-        Time.DateTime { date: Time.from_days(days), time: Time.TimeOfDay { hour: seconds / 3_600, minute: seconds / 60 % 60, second: seconds % 60, nano: rest % 1_000_000_000 }, offset }
+        Time.DateTime {
+            date: Time.from_days(days),
+            time: Time.TimeOfDay {
+                hour: seconds / 3_600,
+                minute: seconds / 60 % 60,
+                second: seconds % 60,
+                nano: rest % 1_000_000_000
+            },
+            offset
+        }
     end at_offset
 
     pub fn utc(self) -> Time.DateTime

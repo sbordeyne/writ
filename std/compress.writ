@@ -71,7 +71,12 @@ impl Deflate
                 let len = reader.data.at(reader.at) + reader.data.at(reader.at + 1) * 256
                 let nlen = reader.data.at(reader.at + 2) + reader.data.at(reader.at + 3) * 256
                 if len + nlen != 65_535 then
-                    return Err(Deflate.Error { at: reader.at, message: "a stored block's length does not match its complement" })
+                    return Err(
+                        Deflate.Error {
+                            at: reader.at,
+                            message: "a stored block's length does not match its complement"
+                        }
+                    )
                 end if
                 reader.at = reader.at + 4
                 if reader.at + len > reader.data.len() then
@@ -101,7 +106,13 @@ impl Deflate
                 for _ in 0..30 do
                     dist = dist.push(5)
                 end for
-                Deflate.codes(r: reader, out: out, lit: Deflate.huffman(lengths), dist: Deflate.huffman(dist), max_size: max_size)?
+                Deflate.codes(
+                    r: reader,
+                    out: out,
+                    lit: Deflate.huffman(lengths),
+                    dist: Deflate.huffman(dist),
+                    max_size: max_size
+                )?
             else if kind == 2 then
                 let nlit = Deflate.bits(r: reader, n: 5)? + 257
                 let ndist = Deflate.bits(r: reader, n: 5)? + 1
@@ -148,7 +159,13 @@ impl Deflate
                         dist = dist.push(lengths.at(i))
                     end if
                 end for
-                Deflate.codes(r: reader, out: out, lit: Deflate.huffman(lit), dist: Deflate.huffman(dist), max_size: max_size)?
+                Deflate.codes(
+                    r: reader,
+                    out: out,
+                    lit: Deflate.huffman(lit),
+                    dist: Deflate.huffman(dist),
+                    max_size: max_size
+                )?
             else
                 return Err(Deflate.Error { at: reader.at, message: "an invalid block type" })
             end if
@@ -156,13 +173,111 @@ impl Deflate
         Ok(out)
     end inflate
 
-    fn codes(var r: Reader, var out: List<Int>, lit: Huffman, dist: Huffman, max_size: Int) -> Result<Unit, Deflate.Error>
+    fn codes(
+        var r: Reader,
+        var out: List<Int>,
+        lit: Huffman,
+        dist: Huffman,
+        max_size: Int
+    ) -> Result<Unit, Deflate.Error>
         intent "Decodes literals and back-references until the end-of-block code."
     do
-        let len_base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+        let len_base = [
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            13,
+            15,
+            17,
+            19,
+            23,
+            27,
+            31,
+            35,
+            43,
+            51,
+            59,
+            67,
+            83,
+            99,
+            115,
+            131,
+            163,
+            195,
+            227,
+            258
+        ]
         let len_extra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
-        let dist_base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1_025, 1_537, 2_049, 3_073, 4_097, 6_145, 8_193, 12_289, 16_385, 24_577]
-        let dist_extra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+        let dist_base = [
+            1,
+            2,
+            3,
+            4,
+            5,
+            7,
+            9,
+            13,
+            17,
+            25,
+            33,
+            49,
+            65,
+            97,
+            129,
+            193,
+            257,
+            385,
+            513,
+            769,
+            1_025,
+            1_537,
+            2_049,
+            3_073,
+            4_097,
+            6_145,
+            8_193,
+            12_289,
+            16_385,
+            24_577
+        ]
+        let dist_extra = [
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            2,
+            2,
+            3,
+            3,
+            4,
+            4,
+            5,
+            5,
+            6,
+            6,
+            7,
+            7,
+            8,
+            8,
+            9,
+            9,
+            10,
+            10,
+            11,
+            11,
+            12,
+            12,
+            13,
+            13
+        ]
         while true do
             let sym = Deflate.decode(r: r, h: lit)?
             if sym < 256 then
@@ -355,7 +470,37 @@ impl Deflate
     fn length(var w: Writer, len: Int)
         intent "Writes a match length: its code, then its extra bits."
     do
-        let base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+        let base = [
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            13,
+            15,
+            17,
+            19,
+            23,
+            27,
+            31,
+            35,
+            43,
+            51,
+            59,
+            67,
+            83,
+            99,
+            115,
+            131,
+            163,
+            195,
+            227,
+            258
+        ]
         let extra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
         var k = 28
         while base.at(k) > len
@@ -370,7 +515,38 @@ impl Deflate
     fn distance(var w: Writer, dist: Int)
         intent "Writes a match distance: its 5-bit code (reversed, as Huffman codes are), then its extra bits."
     do
-        let base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1_025, 1_537, 2_049, 3_073, 4_097, 6_145, 8_193, 12_289, 16_385, 24_577]
+        let base = [
+            1,
+            2,
+            3,
+            4,
+            5,
+            7,
+            9,
+            13,
+            17,
+            25,
+            33,
+            49,
+            65,
+            97,
+            129,
+            193,
+            257,
+            385,
+            513,
+            769,
+            1_025,
+            1_537,
+            2_049,
+            3_073,
+            4_097,
+            6_145,
+            8_193,
+            12_289,
+            16_385,
+            24_577
+        ]
         let extra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
         var k = 29
         while base.at(k) > dist
@@ -440,7 +616,16 @@ impl Gzip
         let crc = Checksum.crc32(bytes)
         let n = bytes.len() % 4_294_967_296
         let trailer = Bytes.of(
-            [crc % 256, crc / 256 % 256, crc / 65_536 % 256, crc / 16_777_216, n % 256, n / 256 % 256, n / 65_536 % 256, n / 16_777_216]
+            [
+                crc % 256,
+                crc / 256 % 256,
+                crc / 65_536 % 256,
+                crc / 16_777_216,
+                n % 256,
+                n / 256 % 256,
+                n / 65_536 % 256,
+                n / 16_777_216
+            ]
         )
         header.concat(Deflate.compress(bytes: bytes, level: level)).concat(trailer)
     end compress

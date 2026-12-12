@@ -2,7 +2,12 @@ use std.diff.Diff
 use std.stats.Stats
 
 test "line diffs" do
-    assert Diff.lines(before: "a\nb\nc", after: "a\nc\nd") == [Diff.Edit.Same("a"), Diff.Edit.Removed("b"), Diff.Edit.Same("c"), Diff.Edit.Added("d")]
+    assert Diff.lines(before: "a\nb\nc", after: "a\nc\nd") == [
+        Diff.Edit.Same("a"),
+        Diff.Edit.Removed("b"),
+        Diff.Edit.Same("c"),
+        Diff.Edit.Added("d")
+    ]
     assert Diff.lines(before: "", after: "") == []
     assert Diff.unified(before: "same\n", after: "same\n", from: "a", to: "b", context: 3) == ""
     let a = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n"

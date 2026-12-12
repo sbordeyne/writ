@@ -35,9 +35,13 @@ test "uuids" do
     assert u.unwrap().to_string() == "123e4567-e89b-42d3-a456-426614174000"
     assert u.unwrap().version() == 4
     assert Uuid.nil().to_string() == "00000000-0000-0000-0000-000000000000"
-    assert Uuid.parse("123e4567-e89b-42d3-a456-42661417400") == Err(Uuid.Error { at: 35, message: "a UUID has 36 characters" })
+    assert Uuid.parse("123e4567-e89b-42d3-a456-42661417400") == Err(
+        Uuid.Error { at: 35, message: "a UUID has 36 characters" }
+    )
     assert Uuid.parse("123e4567+e89b-42d3-a456-426614174000") == Err(Uuid.Error { at: 8, message: "expected -" })
-    assert Uuid.parse("123e4567-e89b-42d3-a456-42661417400g") == Err(Uuid.Error { at: 35, message: "expected a hexadecimal digit" })
+    assert Uuid.parse("123e4567-e89b-42d3-a456-42661417400g") == Err(
+        Uuid.Error { at: 35, message: "expected a hexadecimal digit" }
+    )
 end test
 
 test "new uuids"(random: Random, clock: Clock) do

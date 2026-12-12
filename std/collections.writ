@@ -459,7 +459,12 @@ impl<K: Ord, V> SortedMap<K, V>
             match left
             case Branch { left: ll, key: lk, value: lv, right: lr, .. } then
                 if SortedMap.height(ll) >= SortedMap.height(lr) then
-                    return SortedMap.make(left: ll, key: lk, value: lv, right: SortedMap.make(left: lr, key: key, value: value, right: right))
+                    return SortedMap.make(
+                        left: ll,
+                        key: lk,
+                        value: lv,
+                        right: SortedMap.make(left: lr, key: key, value: value, right: right)
+                    )
                 end if
                 match lr
                 case Branch { left: lrl, key: lrk, value: lrv, right: lrr, .. } then
@@ -480,7 +485,12 @@ impl<K: Ord, V> SortedMap<K, V>
             match right
             case Branch { left: rl, key: rk, value: rv, right: rr, .. } then
                 if SortedMap.height(rr) >= SortedMap.height(rl) then
-                    return SortedMap.make(left: SortedMap.make(left: left, key: key, value: value, right: rl), key: rk, value: rv, right: rr)
+                    return SortedMap.make(
+                        left: SortedMap.make(left: left, key: key, value: value, right: rl),
+                        key: rk,
+                        value: rv,
+                        right: rr
+                    )
                 end if
                 match rl
                 case Branch { left: rll, key: rlk, value: rlv, right: rlr, .. } then
@@ -509,9 +519,19 @@ impl<K: Ord, V> SortedMap<K, V>
         case Branch { left, key: k, value: v, right, .. } then
             let c = key.compare(k)
             if c == Less then
-                SortedMap.balance(left: SortedMap.put(node: left, key: key, value: value), key: k, value: v, right: right)
+                SortedMap.balance(
+                    left: SortedMap.put(node: left, key: key, value: value),
+                    key: k,
+                    value: v,
+                    right: right
+                )
             else if c == Greater then
-                SortedMap.balance(left: left, key: k, value: v, right: SortedMap.put(node: right, key: key, value: value))
+                SortedMap.balance(
+                    left: left,
+                    key: k,
+                    value: v,
+                    right: SortedMap.put(node: right, key: key, value: value)
+                )
             else
                 SortedMap.make(left: left, key: key, value: value, right: right)
             end if

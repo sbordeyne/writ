@@ -84,7 +84,10 @@ do
     Http.Router.new().route(pattern: "GET /notes", handler: fn(r) do Http.respond(list_notes(db.read_only())) end fn).route(
         pattern: "GET /notes/{id}",
         handler: fn(r) do Http.respond(show_note(req: r, db: db.read_only())) end fn
-    ).route(pattern: "POST /notes", handler: fn(r) do Http.respond(create_note(req: r, db: db, log: log)) end fn)
+    ).route(
+        pattern: "POST /notes",
+        handler: fn(r) do Http.respond(create_note(req: r, db: db, log: log)) end fn
+    )
 end api
 
 pub fn main(listen: Net.Listen, db: Db.Write, log: Log) -> Result<Unit, String>
@@ -107,7 +110,12 @@ end call
 
 test "notes are created, listed and shown"(db: Db.Write, log: Log) do
     let app = api(db: db, log: log)
-    let created = call(app: app, method: "POST", target: "/notes", body: "{\"title\": \"milk\", \"body\": \"2 litres\"}")
+    let created = call(
+        app: app,
+        method: "POST",
+        target: "/notes",
+        body: "{\"title\": \"milk\", \"body\": \"2 litres\"}"
+    )
     assert created.status == 201 and created.text_body() == "{\"id\":1,\"title\":\"milk\",\"body\":\"2 litres\"}"
     assert call(app: app, method: "GET", target: "/notes/1", body: "").text_body() == created.text_body()
     assert call(app: app, method: "GET", target: "/notes", body: "").text_body() == "[" + created.text_body() + "]"

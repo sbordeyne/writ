@@ -128,7 +128,10 @@ impl Url
             for c in host.codes() do
                 if c > 126 or c == 32 or c == 37 or c == 60 or c == 62 or c == 94 or c == 124 then
                     return Err(
-                        Url.Error { at: i + 1, message: "the host has a character a host cannot hold (international domain names are not supported yet)" }
+                        Url.Error {
+                            at: i + 1,
+                            message: "the host has a character a host cannot hold (international domain names are not supported yet)"
+                        }
                     )
                 end if
             end for
@@ -315,7 +318,10 @@ impl Url.Query
             match part.find("=")
             case Some(k) then
                 pairs = pairs.push(
-                    Url.Param { name: Url.Query.decoded(part.slice(from: 0, to: k)), value: Url.Query.decoded(part.slice(from: k + 1, to: part.len())) }
+                    Url.Param {
+                        name: Url.Query.decoded(part.slice(from: 0, to: k)),
+                        value: Url.Query.decoded(part.slice(from: k + 1, to: part.len()))
+                    }
                 )
             case None then
                 pairs = pairs.push(Url.Param { name: Url.Query.decoded(part), value: "" })

@@ -34,7 +34,10 @@ impl Config
             let name = line.slice(from: 0, to: eq.unwrap()).trim()
             if not Config.name_ok(name) then
                 return Err(
-                    Config.Error.Syntax { line: line_no, message: f"{name} is not a variable name: letters, digits and _, not starting with a digit" }
+                    Config.Error.Syntax {
+                        line: line_no,
+                        message: f"{name} is not a variable name: letters, digits and _, not starting with a digit"
+                    }
                 )
             end if
             let rest = line.slice(from: eq.unwrap() + 1, to: line.len()).trim()
@@ -87,7 +90,9 @@ impl Config
                 end match
             end if
         end for
-        entries.push(Data.Entry { key, value: Data.Table(Config.put(entries: [], path: path, at: at + 1, value: value)) })
+        entries.push(
+            Data.Entry { key, value: Data.Table(Config.put(entries: [], path: path, at: at + 1, value: value)) }
+        )
     end put
 
     fn value(text: String, line: Int where >= 1) -> Result<String, Config.Error>

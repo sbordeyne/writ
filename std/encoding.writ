@@ -19,7 +19,9 @@ impl Base64
             decreases bytes.len() - i
         do
             let n = bytes.len() - i
-            let x = bytes.at(i) * 65_536 + if n > 1 then bytes.at(i + 1) * 256 else 0 end if + if n > 2 then bytes.at(i + 2) else 0 end if
+            let x = bytes.at(i) * 65_536 + if n > 1 then bytes.at(i + 1) * 256 else 0 end if + if n > 2 then bytes.at(
+                i + 2
+            ) else 0 end if
             out = out.push(alphabet.at(x / 262_144))
             out = out.push(alphabet.at(x / 4_096 % 64))
             out = out.push(if n > 1 then alphabet.at(x / 64 % 64) else 61 end if)

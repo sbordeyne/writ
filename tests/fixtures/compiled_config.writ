@@ -40,7 +40,10 @@ test "variables that do not fit" do
     let vars = Map.empty().insert(key: "APP_NAME", value: "x").insert(key: "APP_DEBUG", value: "no").insert(
         key: "APP_DB__HOST",
         value: "h"
-    ).insert(key: "APP_DB__PORT", value: "1")
+    ).insert(
+        key: "APP_DB__PORT",
+        value: "1"
+    )
     assert shown(Config.from_vars(vars: vars, prefix: "APP_")) == "Shape(Error { path: debug, expected: Bool, found: \"no\" })"
 end test
 

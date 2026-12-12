@@ -62,7 +62,11 @@ end test
 
 test "records, enums and lists" do
     let people = [Person { name: "bo", age: 40 }, Person { name: "al", age: 50 }, Person { name: "bo", age: 30 }]
-    assert people.sort() == [Person { name: "al", age: 50 }, Person { name: "bo", age: 30 }, Person { name: "bo", age: 40 }]
+    assert people.sort() == [
+        Person { name: "al", age: 50 },
+        Person { name: "bo", age: 30 },
+        Person { name: "bo", age: 40 }
+    ]
     let ranks = [High { level: 2, tags: ["x"] }, Mid("b"), Low, High { level: 2, tags: [] }, Mid("a")]
     assert f"{ranks.sort()}" == "[Low, Mid(a), Mid(b), High { level: 2, tags: [] }, High { level: 2, tags: [x] }]"
     assert [[2, 1], [1, 5, 0], [1, 5], []].sort() == [[], [1, 5], [1, 5, 0], [2, 1]]

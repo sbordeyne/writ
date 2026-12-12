@@ -230,7 +230,13 @@ impl Http.Request
             ""
         end match
         if not kind.starts_with("application/json") and not kind.contains("+json") then
-            return Err(Http.Problem { status: 415, title: "Unsupported Media Type", detail: "expected Content-Type: application/json" })
+            return Err(
+                Http.Problem {
+                    status: 415,
+                    title: "Unsupported Media Type",
+                    detail: "expected Content-Type: application/json"
+                }
+            )
         end if
         let text = self.text()?
         match Json.parse(text)
@@ -240,7 +246,11 @@ impl Http.Request
                 Ok(v)
             case Err(e) then
                 Err(
-                    Http.Problem { status: 422, title: "Unprocessable Content", detail: f"{e.path}: expected {e.expected}, found {e.found}" }
+                    Http.Problem {
+                        status: 422,
+                        title: "Unprocessable Content",
+                        detail: f"{e.path}: expected {e.expected}, found {e.found}"
+                    }
                 )
             end match
         case Err(e) then
@@ -279,13 +289,21 @@ impl Http.Response
     pub fn text(status: Int where 100..600, body: String) -> Http.Response
         intent "A plain text response."
     do
-        Http.Response { status, headers: Http.Headers.none().add(name: "Content-Type", value: "text/plain; charset=utf-8"), body: body.to_bytes() }
+        Http.Response {
+            status,
+            headers: Http.Headers.none().add(name: "Content-Type", value: "text/plain; charset=utf-8"),
+            body: body.to_bytes()
+        }
     end text
 
     pub fn json<T: ToData>(status: Int where 100..600, value: T) -> Http.Response
         intent "A JSON response of the value."
     do
-        Http.Response { status, headers: Http.Headers.none().add(name: "Content-Type", value: "application/json"), body: Json.encode(value).to_bytes() }
+        Http.Response {
+            status,
+            headers: Http.Headers.none().add(name: "Content-Type", value: "application/json"),
+            body: Json.encode(value).to_bytes()
+        }
     end json
 
     pub fn empty(status: Int where 100..600) -> Http.Response
@@ -297,16 +315,28 @@ impl Http.Response
     pub fn redirect(status: Int where 300..400, location: String) -> Http.Response
         intent "A redirection to location."
     do
-        Http.Response { status, headers: Http.Headers.none().add(name: "Location", value: location), body: Bytes.empty() }
+        Http.Response {
+            status,
+            headers: Http.Headers.none().add(name: "Location", value: location),
+            body: Bytes.empty()
+        }
     end redirect
 
     pub fn problem(p: Http.Problem) -> Http.Response
         intent "The problem as application/problem+json (RFC 9457)."
     do
         let doc = Data.Table(
-            [Data.Entry { key: "status", value: Data.Int(p.status) }, Data.Entry { key: "title", value: Data.Text(p.title) }, Data.Entry { key: "detail", value: Data.Text(p.detail) }]
+            [
+                Data.Entry { key: "status", value: Data.Int(p.status) },
+                Data.Entry { key: "title", value: Data.Text(p.title) },
+                Data.Entry { key: "detail", value: Data.Text(p.detail) }
+            ]
         )
-        Http.Response { status: p.status, headers: Http.Headers.none().add(name: "Content-Type", value: "application/problem+json"), body: Json.write(data: doc, style: Json.Style.Compact).to_bytes() }
+        Http.Response {
+            status: p.status,
+            headers: Http.Headers.none().add(name: "Content-Type", value: "application/problem+json"),
+            body: Json.write(data: doc, style: Json.Style.Compact).to_bytes()
+        }
     end problem
 
     pub fn with_header(self, name: String, value: String) -> Http.Response
@@ -374,9 +404,15 @@ impl Http
                 match Http.parse_request(incoming.bytes)
                 case Ok(req) then
                     let r = handler(req)
-                    listen.reply(id: incoming.id, bytes: Http.write_response(response: r, head_only: req.method == Http.Method.Head))
+                    listen.reply(
+                        id: incoming.id,
+                        bytes: Http.write_response(response: r, head_only: req.method == Http.Method.Head)
+                    )
                 case Err(p) then
-                    listen.reply(id: incoming.id, bytes: Http.write_response(response: Http.Response.problem(p), head_only: false))
+                    listen.reply(
+                        id: incoming.id,
+                        bytes: Http.write_response(response: Http.Response.problem(p), head_only: false)
+                    )
                 end match
             end match
         end while
@@ -386,8 +422,62 @@ impl Http
     pub fn reason(status: Int) -> String
         intent "The reason phrase of a status code."
     do
-        let known = [200, 201, 202, 204, 301, 302, 303, 304, 307, 308, 400, 401, 403, 404, 405, 409, 410, 413, 415, 422, 429, 500, 501, 502, 503, 504]
-        let names = ["OK", "Created", "Accepted", "No Content", "Moved Permanently", "Found", "See Other", "Not Modified", "Temporary Redirect", "Permanent Redirect", "Bad Request", "Unauthorized", "Forbidden", "Not Found", "Method Not Allowed", "Conflict", "Gone", "Content Too Large", "Unsupported Media Type", "Unprocessable Content", "Too Many Requests", "Internal Server Error", "Not Implemented", "Bad Gateway", "Service Unavailable", "Gateway Timeout"]
+        let known = [
+            200,
+            201,
+            202,
+            204,
+            301,
+            302,
+            303,
+            304,
+            307,
+            308,
+            400,
+            401,
+            403,
+            404,
+            405,
+            409,
+            410,
+            413,
+            415,
+            422,
+            429,
+            500,
+            501,
+            502,
+            503,
+            504
+        ]
+        let names = [
+            "OK",
+            "Created",
+            "Accepted",
+            "No Content",
+            "Moved Permanently",
+            "Found",
+            "See Other",
+            "Not Modified",
+            "Temporary Redirect",
+            "Permanent Redirect",
+            "Bad Request",
+            "Unauthorized",
+            "Forbidden",
+            "Not Found",
+            "Method Not Allowed",
+            "Conflict",
+            "Gone",
+            "Content Too Large",
+            "Unsupported Media Type",
+            "Unprocessable Content",
+            "Too Many Requests",
+            "Internal Server Error",
+            "Not Implemented",
+            "Bad Gateway",
+            "Service Unavailable",
+            "Gateway Timeout"
+        ]
         for i in 0..known.len() do
             if known.at(i) == status then
                 return names.at(i)
@@ -477,7 +567,13 @@ impl Http
             return Err(Http.Problem.bad_request("the body is shorter than Content-Length"))
         end if
         Ok(
-            Http.Request { method: Http.Method.parse(first.at(0)), url, headers, body: bytes.slice(from: split + 4, to: split + 4 + length), params: Map.empty() }
+            Http.Request {
+                method: Http.Method.parse(first.at(0)),
+                url,
+                headers,
+                body: bytes.slice(from: split + 4, to: split + 4 + length),
+                params: Map.empty()
+            }
         )
     end parse_request
 
@@ -606,7 +702,10 @@ impl Http.Router
         end if
         Http.Response.problem(
             Http.Problem { status: 405, title: "Method Not Allowed", detail: f"{wanted} is not allowed here" }
-        ).with_header(name: "Allow", value: allowed.join(", "))
+        ).with_header(
+            name: "Allow",
+            value: allowed.join(", ")
+        )
     end handle
 end impl
 
@@ -703,7 +802,11 @@ impl Http
                 let response = next(req)
                 log.info(
                     message: "request",
-                    fields: [Log.field(name: "method", value: req.method.name()), Log.field(name: "path", value: req.url.path), Log.field(name: "status", value: response.status)]
+                    fields: [
+                        Log.field(name: "method", value: req.method.name()),
+                        Log.field(name: "path", value: req.url.path),
+                        Log.field(name: "status", value: response.status)
+                    ]
                 )
                 response
             end fn
@@ -732,7 +835,16 @@ impl Http
                     Http.Response.empty(204).with_header(name: "Access-Control-Allow-Origin", value: origin.unwrap()).with_header(
                         name: "Access-Control-Allow-Methods",
                         value: "GET, HEAD, POST, PUT, PATCH, DELETE"
-                    ).with_header(name: "Access-Control-Allow-Headers", value: asked).with_header(name: "Access-Control-Max-Age", value: "600").with_header(name: "Vary", value: "Origin")
+                    ).with_header(
+                        name: "Access-Control-Allow-Headers",
+                        value: asked
+                    ).with_header(
+                        name: "Access-Control-Max-Age",
+                        value: "600"
+                    ).with_header(
+                        name: "Vary",
+                        value: "Origin"
+                    )
                 else
                     let response = next(req)
                     if allowed then
@@ -766,10 +878,18 @@ impl Http
                 case None then
                     ""
                 end match
-                let textual = kind.starts_with("text/") or kind.contains("json") or kind.contains("xml") or kind.contains("javascript")
+                let textual = kind.starts_with("text/") or kind.contains("json") or kind.contains("xml") or kind.contains(
+                    "javascript"
+                )
                 if accepts and textual and response.body.len() >= 512 and response.headers.get("Content-Encoding").is_none() then
                     let packed = Gzip.compress(bytes: response.body, level: 6)
-                    response with { body: packed, headers: response.headers.set(name: "Content-Encoding", value: "gzip").add(name: "Vary", value: "Accept-Encoding") }
+                    response with {
+                        body: packed,
+                        headers: response.headers.set(name: "Content-Encoding", value: "gzip").add(
+                            name: "Vary",
+                            value: "Accept-Encoding"
+                        )
+                    }
                 else
                     response
                 end if
@@ -792,11 +912,17 @@ impl Http
             end if
             match fs.read_bytes(path)
             case Ok(b) then
-                Http.Response { status: 200, headers: Http.Headers.none().add(name: "Content-Type", value: Http.media_type(path)), body: b }
+                Http.Response {
+                    status: 200,
+                    headers: Http.Headers.none().add(name: "Content-Type", value: Http.media_type(path)),
+                    body: b
+                }
             case Err(Fs.Error.NotFound { .. }) then
                 Http.Response.problem(Http.Problem.not_found("no such file"))
             case Err(Fs.Error.PermissionDenied { .. }) then
-                Http.Response.problem(Http.Problem { status: 403, title: "Forbidden", detail: "this file cannot be read" })
+                Http.Response.problem(
+                    Http.Problem { status: 403, title: "Forbidden", detail: "this file cannot be read" }
+                )
             case Err(_) then
                 Http.Response.problem(
                     Http.Problem { status: 500, title: "Internal Server Error", detail: "the file could not be read" }
@@ -814,8 +940,50 @@ impl Http
         case None then
             ""
         end match
-        let known = ["html", "htm", "css", "js", "mjs", "json", "txt", "md", "csv", "xml", "svg", "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "wasm", "woff2"]
-        let types = ["text/html; charset=utf-8", "text/html; charset=utf-8", "text/css; charset=utf-8", "text/javascript; charset=utf-8", "text/javascript; charset=utf-8", "application/json", "text/plain; charset=utf-8", "text/markdown; charset=utf-8", "text/csv; charset=utf-8", "application/xml", "image/svg+xml", "image/png", "image/jpeg", "image/jpeg", "image/gif", "image/webp", "image/x-icon", "application/pdf", "application/wasm", "font/woff2"]
+        let known = [
+            "html",
+            "htm",
+            "css",
+            "js",
+            "mjs",
+            "json",
+            "txt",
+            "md",
+            "csv",
+            "xml",
+            "svg",
+            "png",
+            "jpg",
+            "jpeg",
+            "gif",
+            "webp",
+            "ico",
+            "pdf",
+            "wasm",
+            "woff2"
+        ]
+        let types = [
+            "text/html; charset=utf-8",
+            "text/html; charset=utf-8",
+            "text/css; charset=utf-8",
+            "text/javascript; charset=utf-8",
+            "text/javascript; charset=utf-8",
+            "application/json",
+            "text/plain; charset=utf-8",
+            "text/markdown; charset=utf-8",
+            "text/csv; charset=utf-8",
+            "application/xml",
+            "image/svg+xml",
+            "image/png",
+            "image/jpeg",
+            "image/jpeg",
+            "image/gif",
+            "image/webp",
+            "image/x-icon",
+            "application/pdf",
+            "application/wasm",
+            "font/woff2"
+        ]
         for i in 0..known.len() do
             if known.at(i) == ext then
                 return types.at(i)

@@ -43,7 +43,18 @@ test "references" do
     let joined = ["g", "./g", "g/", "/g", "//g", "?y", "g?y", "#s", "../g", "../../../g"].map(
         fn(r) do base.join(r).unwrap().to_string() end fn
     )
-    assert joined == ["http://a/b/c/g", "http://a/b/c/g", "http://a/b/c/g/", "http://a/g", "http://g/", "http://a/b/c/d;p?y", "http://a/b/c/g?y", "http://a/b/c/d;p?q#s", "http://a/b/g", "http://a/g"]
+    assert joined == [
+        "http://a/b/c/g",
+        "http://a/b/c/g",
+        "http://a/b/c/g/",
+        "http://a/g",
+        "http://g/",
+        "http://a/b/c/d;p?y",
+        "http://a/b/c/g?y",
+        "http://a/b/c/d;p?q#s",
+        "http://a/b/g",
+        "http://a/g"
+    ]
 end test
 
 test "queries" do
@@ -57,6 +68,8 @@ end test
 test "percent encoding" do
     assert Percent.encode("a b/é~") == "a%20b%2F%C3%A9~"
     assert Percent.decode("%C3%A9%20") == Ok("é ")
-    assert Percent.decode("%G1") == Err(Percent.Error { at: 0, message: "% must be followed by two hexadecimal digits" })
+    assert Percent.decode("%G1") == Err(
+        Percent.Error { at: 0, message: "% must be followed by two hexadecimal digits" }
+    )
     assert Percent.decode("%FF") == Err(Percent.Error { at: 0, message: "the bytes are not UTF-8" })
 end test

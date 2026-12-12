@@ -19,7 +19,24 @@ pub fn hashes() -> List<Int>
 do
     let big = 1_000_000_000_000_000_000_000
     let ok: Result<Int, String> = Ok(3)
-    [0.hash(), -7.hash(), big.hash(), (-big).hash(), "".hash(), "héllo".hash(), true.hash(), false.hash(), [1, 2].hash(), [[1], []].hash(), Point { x: 1, y: -2 }.hash(), Plain.hash(), Named("a").hash(), Pair { left: Point { x: 0, y: 0 }, right: [3] }.hash(), Some(Unit).hash(), ok.hash()]
+    [
+        0.hash(),
+        -7.hash(),
+        big.hash(),
+        (-big).hash(),
+        "".hash(),
+        "héllo".hash(),
+        true.hash(),
+        false.hash(),
+        [1, 2].hash(),
+        [[1], []].hash(),
+        Point { x: 1, y: -2 }.hash(),
+        Plain.hash(),
+        Named("a").hash(),
+        Pair { left: Point { x: 0, y: 0 }, right: [3] }.hash(),
+        Some(Unit).hash(),
+        ok.hash()
+    ]
 end hashes
 
 pub fn squares(n: Int where >= 0) -> Map<Int, Int>

@@ -437,3 +437,26 @@ end transfer_between_accounts
     assert_eq!(assert_round_trip(src), expected);
     assert_eq!(assert_round_trip(expected), expected);
 }
+
+#[test]
+fn long_lines_wrap_where_they_end() {
+    let long = "a_rather_long_argument_name";
+    let src = format!(
+        "fn f() -> Int\ndo\n    if true then\n        let total = combine(first: {long}, second: {long}, third: {long})\n        let items = [{long}, {long}, {long}, {long}]\n        let p = Point {{ x: {long}, y: {long}, z: {long}, w: {long} }}\n        let s = f\"{{combine(first: {long}, second: {long}, third: {long})}}\"\n        total.unwrap()\n    end if\nend f\n"
+    );
+    let out = assert_round_trip(&src);
+    assert!(
+        out.contains(&format!("combine(\n            first: {long},\n")),
+        "{out}"
+    );
+    assert!(out.contains(&format!("[\n            {long},\n")), "{out}");
+    assert!(
+        out.contains(&format!("Point {{\n            x: {long},\n")),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("f\"{{combine(first: {long}, ")),
+        "{out}"
+    );
+    assert!(out.contains("total.unwrap()\n"), "{out}");
+}

@@ -117,7 +117,9 @@ impl Yaml
         var quote = 0
         for i in 0..cs.len() do
             let c = cs.at(i)
-            if quote == 0 and (c == 34 or c == 39) and (i == 0 or cs.at(i - 1) == 32 or cs.at(i - 1) == 58 or cs.at(i - 1) == 45 or cs.at(i - 1) == 91 or cs.at(i - 1) == 123 or cs.at(i - 1) == 44) then
+            if quote == 0 and (c == 34 or c == 39) and (i == 0 or cs.at(i - 1) == 32 or cs.at(i - 1) == 58 or cs.at(
+                i - 1
+            ) == 45 or cs.at(i - 1) == 91 or cs.at(i - 1) == 123 or cs.at(i - 1) == 44) then
                 quote = c
             else if quote == c and (c == 39 or cs.at(i - 1) != 92) then
                 quote = 0
@@ -231,15 +233,24 @@ impl Yaml
                 if next < lines.len() and lines.at(next).indent > indent then
                     at = next
                     value = Yaml.block(lines: lines, at: at, indent: lines.at(next).indent)?
-                else if next < lines.len() and lines.at(next).indent == indent and (lines.at(next).text == "-" or lines.at(next).text.starts_with("- ")) then
+                else if next < lines.len() and lines.at(next).indent == indent and (lines.at(next).text == "-" or lines.at(
+                    next
+                ).text.starts_with(
+                    "- "
+                )) then
                     at = next
                     value = Yaml.block_sequence(lines: lines, at: at, indent: indent)?
                 end if
             else if value_text.starts_with("|") or value_text.starts_with(">") then
-                value = Data.Text(Yaml.block_scalar(lines: lines, at: at, indent: indent, header: value_text, line: line)?)
+                value = Data.Text(
+                    Yaml.block_scalar(lines: lines, at: at, indent: indent, header: value_text, line: line)?
+                )
             else
                 let at_value = line with { indent: line.indent + line.text.len() - value_text.len() }
-                value = Yaml.inline(text: Yaml.continued(lines: lines, at: at, indent: indent, first: value_text), line: at_value)?
+                value = Yaml.inline(
+                    text: Yaml.continued(lines: lines, at: at, indent: indent, first: value_text),
+                    line: at_value
+                )?
             end if
             entries = entries.push(Data.Entry { key, value })
         end while
@@ -253,14 +264,22 @@ impl Yaml
             return first
         end if
         var out = first
-        while at < lines.len() and not lines.at(at).text.is_empty() and lines.at(at).indent > indent and Yaml.key_split(lines.at(at).text).is_none() and not lines.at(at).text.starts_with("- ") do
+        while at < lines.len() and not lines.at(at).text.is_empty() and lines.at(at).indent > indent and Yaml.key_split(
+            lines.at(at).text
+        ).is_none() and not lines.at(at).text.starts_with("- ") do
             out = out + " " + lines.at(at).text
             at = at + 1
         end while
         out
     end continued
 
-    fn block_scalar(lines: List<Line>, var at: Int, indent: Int, header: String, line: Line) -> Result<String, Yaml.Error>
+    fn block_scalar(
+        lines: List<Line>,
+        var at: Int,
+        indent: Int,
+        header: String,
+        line: Line
+    ) -> Result<String, Yaml.Error>
         intent "A literal (|) or folded (>) block scalar: the lines indented more than its key, with the header's chomping (- strips the final line breaks, + keeps them, default keeps one)."
     do
         let literal = header.starts_with("|")
@@ -381,7 +400,13 @@ impl Yaml
         let value = Yaml.flow(codes: cs, at: at, line: line, depth: 0)?
         Yaml.space(codes: cs, at: at)
         if at < cs.len() then
-            return Err(Yaml.Error.Syntax { line: line.number, column: line.indent + at + 1, message: "unexpected text after a value" })
+            return Err(
+                Yaml.Error.Syntax {
+                    line: line.number,
+                    column: line.indent + at + 1,
+                    message: "unexpected text after a value"
+                }
+            )
         end if
         Ok(value)
     end inline
@@ -485,7 +510,9 @@ impl Yaml
         end if
         let start = at
         var stop = at
-        while at < codes.len() and not ((depth > 0 and (codes.at(at) == 44 or codes.at(at) == 93 or codes.at(at) == 125)) or (depth > 0 and codes.at(at) == 58 and (at + 1 == codes.len() or codes.at(at + 1) == 32 or codes.at(at + 1) == 44))) do
+        while at < codes.len() and not ((depth > 0 and (codes.at(at) == 44 or codes.at(at) == 93 or codes.at(at) == 125)) or (depth > 0 and codes.at(
+            at
+        ) == 58 and (at + 1 == codes.len() or codes.at(at + 1) == 32 or codes.at(at + 1) == 44))) do
             at = at + 1
             if codes.at(at - 1) != 32 then
                 stop = at
@@ -749,7 +776,9 @@ impl Yaml
                 control = true
             end if
         end for
-        let plain_ok = not control and not s.is_empty() and s == s.trim() and Yaml.resolve(s) == Data.Text(s) and not s.contains(": ") and not s.contains(" #") and not s.ends_with(":") and not s.contains("\n")
+        let plain_ok = not control and not s.is_empty() and s == s.trim() and Yaml.resolve(s) == Data.Text(s) and not s.contains(
+            ": "
+        ) and not s.contains(" #") and not s.ends_with(":") and not s.contains("\n")
         let first = if s.is_empty() then "" else s.slice(from: 0, to: 1) end if
         let indicator = "-?:,[]{}#&*!|>'\"%@`".contains(first)
         if plain_ok and not indicator then

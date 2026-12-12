@@ -81,7 +81,14 @@ test "decoding enums and collections" do
 end test
 
 test "encoding" do
-    let u = User { user_id: 1, name: "bo", score: 0.5, tags: [], address: Address { city: "Oslo", zip: Some("0150") }, nickname: None }
+    let u = User {
+        user_id: 1,
+        name: "bo",
+        score: 0.5,
+        tags: [],
+        address: Address { city: "Oslo", zip: Some("0150") },
+        nickname: None
+    }
     assert Json.encode(u) == "{\"userId\":1,\"name\":\"bo\",\"score\":0.5,\"tags\":[],\"address\":{\"city\":\"Oslo\",\"zip\":\"0150\"}}"
     assert Json.encode([Dot, Circle(2.0), Rect { width: 1, height: 2 }]) == "[\"Dot\",{\"Circle\":2.0},{\"Rect\":{\"width\":1,\"height\":2}}]"
     let m = Map.empty().insert(key: 1, value: "x")
