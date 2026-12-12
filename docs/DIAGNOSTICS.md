@@ -34,6 +34,7 @@ modules that import it.
 | `E0206` | error | Assignment, `var self` call or `var` argument, inside a lambda, changing a variable the lambda captured: the lambda has its own copy, so the change is lost | – |
 | `W0200` | warning | Unused import | remove the `use` line |
 | `W0201` | warning | Unused variable: `let`, `var`, a `for` variable or a pattern binding. Parameters are part of a signature and are never reported. | replace a pattern or loop binding with `_`; a `let` has no automatic fix, since removing it could drop a side effect |
+| `W0202` | warning | A statement calls a function that only computes its result (no `var self` or `var` parameter, no capability, no function parameter) and drops it: `xs.push(1)` does not change `xs`. | – (keep the result, e.g. `xs = xs.push(1)`, or remove the call) |
 
 Warnings do not fail `writ check` unless `--deny-warnings` is given.
 

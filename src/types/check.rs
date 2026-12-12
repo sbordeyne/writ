@@ -147,6 +147,8 @@ struct Fcx<'e, 'a, 'o> {
     frames: Vec<Vec<(String, String)>>,
     /// Index in `frames` of the first frame of each enclosing lambda.
     lambda_frames: Vec<usize>,
+    /// Spans of calls whose callee only computes its result (W0202).
+    pure_calls: std::collections::HashSet<Span>,
     holes: Vec<PendingHole>,
     /// Unannotated `let` bindings, checked for unsolved types at the end: (name, span, type).
     inferred_lets: Vec<(String, Span, Ty)>,
@@ -174,6 +176,7 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             receiver: None,
             frames: vec![Vec::new()],
             lambda_frames: Vec::new(),
+            pure_calls: std::collections::HashSet::new(),
             holes: Vec::new(),
             obligations: Vec::new(),
             inferred_lets: Vec::new(),
@@ -210,6 +213,56 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
         if let Some(frame) = self.frames.last_mut() {
             frame.push((name.to_string(), id));
         }
+    }
+
+    /// Whether a function only computes its result: it changes no argument
+    /// (`var`), takes no capability and no function, which could act.
+    fn pure_sig(&self, module: usize, sig: &FnSig) -> bool {
+        sig.ret.is_some()
+            && sig.params.iter().all(|p| match p {
+                Param::SelfParam(_) => true,
+                Param::VarSelf(_) => false,
+                Param::Named { ty, mutable, .. } => {
+                    let t = self.env.lower(module, ty);
+                    !*mutable
+                        && !matches!(t, Ty::Fn(..))
+                        && !super::caps::mentions_capability(self.env, &t)
+                }
+            })
+    }
+
+    /// W0202: a statement that calls a pure function and drops its result.
+    fn unused_result(&mut self, e: &Expr, t: &Ty) {
+        let ExprKind::Call { callee, .. } = &e.kind else {
+            return;
+        };
+        if !self.pure_calls.contains(&e.span) {
+            return;
+        }
+        let t = self.infer.zonk(t);
+        if matches!(&t, Ty::Error | Ty::Var(_)) || t == Ty::prim(ty::UNIT) {
+            return;
+        }
+        let name = match &callee.kind {
+            ExprKind::Field { name, .. } => name.name.clone(),
+            ExprKind::Name(n) => n.clone(),
+            _ => return,
+        };
+        let message = format!(
+            "the result of `{name}` is dropped: it returns `{}` and changes nothing, so this line has no effect",
+            self.show(&t)
+        );
+        let help = match &callee.kind {
+            ExprKind::Field { base, .. } if matches!(base.kind, ExprKind::Name(_)) => format!(
+                "keep it, e.g. `{0} = {0}.{name}(...)`, or remove the call",
+                match &base.kind {
+                    ExprKind::Name(b) => b.as_str(),
+                    _ => "x",
+                }
+            ),
+            _ => "keep the result in a binding, or remove the call".to_string(),
+        };
+        self.report(Diagnostic::warning(codes::UNUSED_RESULT, e.span, message).with_help(help));
     }
 
     /// Whether local `id` was bound outside the innermost enclosing lambda.
@@ -578,7 +631,8 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
             }
             StmtKind::Assert(e) => self.check(e, &bool_ty),
             StmtKind::Expr(e) => {
-                self.infer(e);
+                let t = self.infer(e);
+                self.unused_result(e, &t);
             }
             StmtKind::Break | StmtKind::Continue | StmtKind::Note(_) => {}
         }
@@ -1134,6 +1188,9 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
                 };
             }
             if let Some(Item::Fn { module, sig }) = self.env.items.get(&def) {
+                if self.pure_sig(*module, sig) {
+                    self.pure_calls.insert(e.span);
+                }
                 let map = self.fresh_map(&self.env.generic_ids(*module, &sig.generics), e.span);
                 let params = self.sig_params(*module, sig, &map);
                 self.args(&params, args, e.span, &sig.name.name);
@@ -1275,6 +1332,10 @@ impl<'e, 'a, 'o> Fcx<'e, 'a, 'o> {
                 self.report(d);
             }
             self.out.method_refs.push((name.span, target));
+        }
+        if !super::caps::is_capability(self.env, &recv) && self.pure_sig(method.module, method.sig)
+        {
+            self.pure_calls.insert(span);
         }
         let (mut map, owner) = self.instantiate(method, span);
         if !bound_receiver {

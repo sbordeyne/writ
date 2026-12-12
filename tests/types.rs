@@ -648,3 +648,12 @@ fn a_variant_named_like_a_type_matches_unqualified() {
         "use std.data.Data\n\nfn kind(d: Data) -> Int\ndo\n    match d\n    case Null then\n        0\n    case Bool(_) then\n        1\n    case Int(n) then\n        n\n    case Float(_) then\n        2\n    case Text(_) then\n        3\n    case Bytes(_) then\n        4\n    case List(_) then\n        5\n    case Table(_) then\n        6\n    case Time(_) then\n        7\n    end match\nend kind\n",
     );
 }
+
+#[test]
+fn dropping_a_pure_result_is_a_warning() {
+    let src = "use std.console.Console\n\nfn f(console: Console) -> Int\ndo\n    var xs = [1]\n    xs.push(2)\n    xs = xs.push(3)\n    xs.map(fn(x) do x end fn)\n    console.print(\"x\")\n    xs.len()\nend f\n";
+    let report = check_source("main", src);
+    let warnings: Vec<&str> = report.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(warnings, vec!["W0202"], "{}", rendered(&report));
+    assert!(rendered(&report).contains("`xs = xs.push(...)`"));
+}

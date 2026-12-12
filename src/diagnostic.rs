@@ -62,6 +62,7 @@ pub mod codes {
     pub const NOT_COMPILED: &str = "E0600";
     pub const UNUSED_IMPORT: &str = "W0200";
     pub const UNUSED_VARIABLE: &str = "W0201";
+    pub const UNUSED_RESULT: &str = "W0202";
     pub const UNREACHABLE_ARM: &str = "W0300";
     pub const UNUSED_CAPABILITY: &str = "W0400";
     pub const REFUTED: &str = "W0500";

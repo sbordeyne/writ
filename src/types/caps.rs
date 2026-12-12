@@ -34,12 +34,12 @@ pub struct FnCaps {
     pub capabilities: Vec<CapParam>,
 }
 
-fn is_capability(env: &Env, t: &Ty) -> bool {
+pub(crate) fn is_capability(env: &Env, t: &Ty) -> bool {
     matches!(t, Ty::Named(def, _) if env.implements(def, &DefId(CAPABILITY.to_string())))
 }
 
 /// True if a capability appears anywhere in `t` (`List<Db.Write>` too).
-fn mentions_capability(env: &Env, t: &Ty) -> bool {
+pub(crate) fn mentions_capability(env: &Env, t: &Ty) -> bool {
     match t {
         Ty::Named(_, args) => {
             is_capability(env, t) || args.iter().any(|a| mentions_capability(env, a))
