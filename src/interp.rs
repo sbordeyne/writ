@@ -2714,6 +2714,16 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Str(Rc::from(parts.join(&sep).as_str()))
             }
             ("std.json::Json", "compact", None) => Str(Rc::from("")),
+            ("std.http::Http", "head_parts", None) => {
+                let head = match arg(0) {
+                    Some(Str(s)) => s.to_string(),
+                    _ => String::new(),
+                };
+                let parts = crate::text::http_head(&head);
+                List(Rc::new(
+                    parts.iter().map(|p| Str(Rc::from(p.as_str()))).collect(),
+                ))
+            }
             ("std.tasks::Tasks", "forking", None) => Bool(false),
             ("std.tasks::Tasks", "cores", None) => {
                 let real = std::thread::available_parallelism().map_or(1, |n| n.get() as i128);

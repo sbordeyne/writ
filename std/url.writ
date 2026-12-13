@@ -304,6 +304,104 @@ impl Url
         end if
     end resolve_dots
 
+    pub fn http_target(host: String, target: String) -> Option<Url>
+        intent "What Url.parse(\"http://\" + host + target) gives, built directly, for the plain case servers see most: a host of letters, digits, dots and dashes with an optional numeric port, and a target of printable ASCII from / without %, backslash, #, quotes, <, >, backquote, braces or a dot segment. None otherwise, when the full parse must decide."
+    do
+        let colon = host.find(":")
+        let name = match colon
+        case Some(k) then
+            host.slice(from: 0, to: k)
+        case None then
+            host
+        end match
+        if name.is_empty() or not Url.plain(text: name, path: false) then
+            return None
+        end if
+        var port: Option<Int where 1..65_536> = None
+        match colon
+        case Some(k) then
+            let digits = host.slice(from: k + 1, to: host.len())
+            if not digits.is_empty() then
+                if digits.len() > 5 or not Url.digits(digits) then
+                    return None
+                end if
+                match digits.to_int()
+                case Ok(n) then
+                    if n > 65_535 then
+                        return None
+                    end if
+                    if n > 0 and n != 80 then
+                        port = Some(n)
+                    end if
+                case Err(_) then
+                    return None
+                end match
+            end if
+        case None then
+            port = None
+        end match
+        if not target.starts_with("/") or not Url.plain(text: target, path: true) or target.contains("/.") then
+            return None
+        end if
+        let mark = target.find("?")
+        let path = match mark
+        case Some(k) then
+            target.slice(from: 0, to: k)
+        case None then
+            target
+        end match
+        let query = match mark
+        case Some(k) then
+            Url.Query.parse(target.slice(from: k + 1, to: target.len()))
+        case None then
+            Url.Query { pairs: [] }
+        end match
+        Some(Url { scheme: "http", user: None, host: name.to_lower(), port, path, query, fragment: None })
+    end http_target
+
+    fn plain(text: String, path: Bool) -> Bool
+        intent "True if every character of a host name (letters, digits, . and -) or of a target (printable ASCII except % \\ # \" < > ` { } and space) is plain."
+    do
+        let b = text.to_bytes()
+        for i in 0..b.len() do
+            let c = b.at(i)
+            let letter = (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57)
+            let ok = if path then
+                (
+                    c > 32
+                    and c < 127
+                    and c != 37
+                    and c != 92
+                    and c != 35
+                    and c != 34
+                    and c != 60
+                    and c != 62
+                    and c != 96
+                    and c != 123
+                    and c != 125
+                )
+            else
+                letter or c == 46 or c == 45
+            end if
+            if not ok then
+                return false
+            end if
+        end for
+        true
+    end plain
+
+    fn digits(text: String) -> Bool
+        intent "True if text is only ASCII digits."
+    do
+        let b = text.to_bytes()
+        for i in 0..b.len() do
+            if b.at(i) < 48 or b.at(i) > 57 then
+                return false
+            end if
+        end for
+        true
+    end digits
+
     fn needs_encoding(b: Bytes) -> Bool
         intent "True if a byte of a path must be percent-encoded, as encode_path decides."
     do

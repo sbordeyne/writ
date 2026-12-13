@@ -1,0 +1,78 @@
+use std.http.Http
+use std.url.Url
+
+fn same_as_parse(host: String, target: String) -> Bool
+    intent "True if the fast path, when it answers, agrees with the full parse."
+do
+    match Url.http_target(host: host, target: target)
+    case Some(u) then
+        Url.parse("http://" + host + target) == Ok(u)
+    case None then
+        true
+    end match
+end same_as_parse
+
+test "the fast target path agrees with Url.parse" do
+    let hosts = [
+        "localhost",
+        "LocalHost:8080",
+        "a.b-c.example",
+        "x:80",
+        "x:0",
+        "x:",
+        "x:65535",
+        "x:65536",
+        "x:+1",
+        "[::1]:8080",
+        "user@x",
+        "ex%41mple",
+        ""
+    ]
+    let targets = [
+        "/",
+        "/todos/1",
+        "/todos?owner_id=1&x=y",
+        "/a/./b",
+        "/a/../b",
+        "/sp ace",
+        "/q?a=%41&b=c+d",
+        "/frag#x",
+        "/back\\\\slash",
+        "/ok/path_with-chars~!$&'()*+,;=:@",
+        "/é",
+        "/?",
+        "/a?b?c"
+    ]
+    var answered = 0
+    for h in hosts do
+        for t in targets do
+            assert same_as_parse(host: h, target: t)
+            if Url.http_target(host: h, target: t).is_some() then
+                answered = answered + 1
+            end if
+        end for
+    end for
+    assert answered > 20
+end test
+
+fn request(head: String) -> Result<Http.Request, Http.Problem>
+    intent "A request with that head and no body."
+do
+    Http.parse_request((head + "\r\n\r\n").to_bytes())
+end request
+
+test "request heads are read as before" do
+    let r = request("GET /todos/1?x=1 HTTP/1.1\r\nHost:  Example.COM:8080 \r\nX-Two:a: b\r\nEmpty:\r\n　Spaced　: v ").unwrap()
+    assert r.url.host == "example.com" and r.url.port == Some(8_080) and r.url.path == "/todos/1"
+    assert (
+        r.headers.get("x-two") == Some("a: b")
+        and r.headers.get("empty") == Some("")
+        and r.headers.get("Spaced") == Some("v")
+    )
+    assert request("GET /x HTTP/2.0") == Err(Http.Problem.bad_request("a malformed request line"))
+    assert request("GET  /x HTTP/1.1") == Err(Http.Problem.bad_request("a malformed request line"))
+    assert request("GET /x HTTP/1.1\r\nNo colon here") == Err(
+        Http.Problem.bad_request("a malformed header line: No colon here")
+    )
+    assert request("GET /x HTTP/1.1\r\nA: 1\r\n\r\nB: 2").is_ok()
+end test

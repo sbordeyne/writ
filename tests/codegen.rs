@@ -124,6 +124,7 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
         "tests/fixtures/compiled_strings.writ",
         "tests/fixtures/compiled_tasks.writ",
         "tests/fixtures/compiled_options.writ",
+        "tests/fixtures/compiled_parsing.writ",
         "tests/fixtures/compiled_sql.writ",
     ];
     // Fixtures are independent: check them on a few threads at a time.

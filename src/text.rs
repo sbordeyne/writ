@@ -110,3 +110,21 @@ pub(crate) fn json_quote(s: &str) -> String {
     out.push('"');
     out
 }
+
+/// `Http.head_parts`: as the C runtime's `writ_http_head` (see there).
+pub(crate) fn http_head(head: &str) -> Vec<String> {
+    let lines: Vec<&str> = head.split("\r\n").collect();
+    let first: Vec<&str> = lines[0].split(' ').collect();
+    if first.len() != 3 || !first[2].starts_with("HTTP/1.") {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = first.iter().map(|p| p.to_string()).collect();
+    for line in &lines[1..] {
+        let Some(colon) = line.find(':') else {
+            return vec![line.to_string()];
+        };
+        out.push(line[..colon].trim_matches(white).to_string());
+        out.push(line[colon + 1..].trim_matches(white).to_string());
+    }
+    out
+}

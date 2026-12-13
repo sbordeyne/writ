@@ -3032,6 +3032,19 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 };
                 return Ok(cx.set(ret, Rvalue::Runtime { op, args }));
             }
+            if owner.0 == "std.http::Http" && name.name == "head_parts" {
+                let ret = self.ty_of(cx, e)?;
+                let Ty::Obj(list) = ret else {
+                    return Err(self.unsupported(m, name.span, "`Http.head_parts` here"));
+                };
+                let values = self.args(cx, args)?;
+                let args = values.into_iter().map(|(_, v, _)| v).collect();
+                let op = RtOp::Native {
+                    name: "writ_http_head",
+                    list: Some(list),
+                };
+                return Ok(cx.set(ret, Rvalue::Runtime { op, args }));
+            }
             if owner.0 == "std.json::Json" && name.name == "compact" {
                 let ret = self.ty_of(cx, e)?;
                 let values = self.args(cx, args)?;

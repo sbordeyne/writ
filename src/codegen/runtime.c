@@ -984,6 +984,7 @@ obj *writ_str_slice(const obj *s, int64_t from_word, int64_t to_word) {
 }
 
 static obj *push_text(obj *l, const char *b, int64_t n);
+static obj *list_append(obj *l, int64_t item);
 
 obj *writ_str_split(const obj *s, const obj *sep, const writ_desc *list) {
     obj *l = writ_list_new(list, 4);
@@ -1039,6 +1040,61 @@ static obj *trimmed(const obj *s, int front, int back) {
 }
 
 obj *writ_str_trim(const obj *s) { return trimmed(s, 1, 1); }
+
+/* The bytes from..to of b without White_Space at either end, as a new string. */
+static obj *trimmed_range(const unsigned char *b, int64_t from, int64_t to) {
+    int len;
+    while (from < to && white(scalar_at(b, from, &len))) from += len;
+    while (to > from) {
+        int64_t at = to - 1;
+        while (at > from && (b[at] & 0xC0) == 0x80) at--;
+        if (!white(scalar_at(b, at, &len))) break;
+        to = at;
+    }
+    return new_string((const char *)b + from, (size_t)(to - from));
+}
+
+/* `Http.head_parts(head)`: what Http.parse_request reads from a request head, in one pass:
+ * [method, target, version, name, value, ...] with names and values trimmed; [] when the request
+ * line is not three parts ending in HTTP/1.x, [line] for the first header line without a colon.
+ * Lines end with CR LF, as `head.split("\r\n")` would cut them. */
+obj *writ_http_head(const obj *head, const writ_desc *list) {
+    const unsigned char *b = (const unsigned char *)bytes(head);
+    int64_t n = blen(head), line_end = n;
+    for (int64_t i = 0; i + 1 < n; i++)
+        if (b[i] == '\r' && b[i + 1] == '\n') { line_end = i; break; }
+    int64_t sp1 = -1, sp2 = -1, spaces = 0;
+    for (int64_t i = 0; i < line_end; i++)
+        if (b[i] == ' ') {
+            spaces++;
+            if (sp1 < 0) sp1 = i;
+            else if (sp2 < 0) sp2 = i;
+        }
+    obj *out = writ_list_new(list, 8);
+    if (spaces != 2 || line_end - (sp2 + 1) < 7 || memcmp(b + sp2 + 1, "HTTP/1.", 7) != 0) return out;
+    out = push_text(out, (const char *)b, sp1);
+    out = push_text(out, (const char *)b + sp1 + 1, sp2 - sp1 - 1);
+    out = push_text(out, (const char *)b + sp2 + 1, line_end - sp2 - 1);
+    int64_t at = line_end + 2;
+    while (line_end < n) {
+        int64_t end = n;
+        for (int64_t i = at; i + 1 < n; i++)
+            if (b[i] == '\r' && b[i + 1] == '\n') { end = i; break; }
+        int64_t colon = -1;
+        for (int64_t i = at; i < end; i++)
+            if (b[i] == ':') { colon = i; break; }
+        if (colon < 0) {
+            writ_release(out);
+            obj *bad = writ_list_new(list, 1);
+            return push_text(bad, (const char *)b + at, end - at);
+        }
+        out = list_append(out, (int64_t)trimmed_range(b, at, colon));
+        out = list_append(out, (int64_t)trimmed_range(b, colon + 1, end));
+        line_end = end;
+        at = end + 2;
+    }
+    return out;
+}
 obj *writ_str_trim_start(const obj *s) { return trimmed(s, 1, 0); }
 obj *writ_str_trim_end(const obj *s) { return trimmed(s, 0, 1); }
 

@@ -78,6 +78,7 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_list_join", &['p', 'p'], &['p']),
     ("writ_json_quote", &['p'], &['p']),
     ("writ_json_compact", &['p'], &['p']),
+    ("writ_http_head", &['p', 'p'], &['p']),
     ("writ_tasks_cores", &[], &['i']),
     ("writ_tasks_forking", &[], &['i']),
     ("writ_tasks_fork", &[], &['i']),
