@@ -311,6 +311,13 @@ pub enum RtOp {
     ProcessSpawn(usize),
     /// Tests only: `process, program, output`.
     ProcessStub,
+    /// A socket primitive of `std.net` (D281): runtime function `func` called
+    /// with the arguments after the capability, then the descriptor of the
+    /// `std.net::Raw` of type `raw` it returns; without `raw`, Unit.
+    NetSocket {
+        func: &'static str,
+        raw: Option<usize>,
+    },
     /// `listen, port`: the next request, a `Result<Option<Net.Incoming>,
     /// String>` of type `res`.
     ListenAccept(usize),

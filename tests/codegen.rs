@@ -124,6 +124,7 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
         "tests/fixtures/compiled_strings.writ",
         "tests/fixtures/compiled_sql.writ",
         "tests/fixtures/compiled_net_address.writ",
+        "tests/fixtures/compiled_net_stream.writ",
     ];
     // Fixtures are independent: check them on a few threads at a time.
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -520,5 +521,74 @@ fn built_programs_talk_http_like_writ_run() {
         text(&compiled).contains("Err(NotText)"),
         "{}",
         text(&compiled)
+    );
+}
+
+/// Echoes what one connection sends, until it closes.
+fn echo_once() -> (u16, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port");
+    let port = listener.local_addr().expect("an address").port();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("a connection");
+        let mut chunk = [0u8; 1024];
+        while let Ok(n) = stream.read(&mut chunk) {
+            if n == 0 || stream.write_all(&chunk[..n]).is_err() {
+                break;
+            }
+        }
+    });
+    (port, handle)
+}
+
+/// Runs `program(port)` built and under `writ run`, each against a fresh
+/// server from `serve`: their outputs.
+fn built_and_run(
+    name: &str,
+    serve: fn() -> (u16, std::thread::JoinHandle<()>),
+    program: &dyn Fn(u16) -> String,
+) -> (String, String) {
+    let (port, server) = serve();
+    let dir = Dir::new(name);
+    let out = writ_build(&dir.0, &program(port), &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let compiled = Command::new(dir.0.join("app"))
+        .output()
+        .expect("the program runs");
+    server.join().expect("the server");
+    let (port2, server) = serve();
+    let path = dir.0.join("interpreted.writ");
+    std::fs::write(&path, program(port2)).expect("the source");
+    let interpreted = Command::new(env!("CARGO_BIN_EXE_writ"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .expect("writ runs");
+    server.join().expect("the server");
+    let text = |o: &std::process::Output| {
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
+    };
+    (text(&compiled), text(&interpreted))
+}
+
+#[test]
+fn built_programs_use_tcp_streams_like_writ_run() {
+    if !have_cc() {
+        return;
+    }
+    let program = |port: u16| {
+        format!(
+            "use std.console.Console\nuse std.net.Net\n\npub fn main(console: Console, net: Net)\n    intent \"Talks to a local echo server.\"\ndo\n    console.print(f\"literal: {{net.resolve(\"[::1]\")}}\")\n    console.print(f\"lookup: {{net.resolve(\"localhost\").is_ok()}}\")\n    console.print(f\"closed port: {{net.connect(host: \"127.0.0.1\", port: 1, timeout_ms: 1_000).is_err()}}\")\n    let stream = net.connect(host: \"127.0.0.1\", port: {port}, timeout_ms: 2_000).unwrap()\n    console.print(f\"sent: {{stream.send(net: net, bytes: \"hello\\nworld\".to_bytes(), timeout_ms: 2_000)}}\")\n    var reader = Net.Reader.of(stream)\n    console.print(f\"line: {{reader.read_until(net: net, delimiter: \"\\n\".to_bytes(), limit: 100, timeout_ms: 2_000)}}\")\n    console.print(f\"rest: {{reader.read_exactly(net: net, count: 5, timeout_ms: 2_000)}}\")\n    console.print(f\"silence: {{reader.read_some(net: net, max: 10, timeout_ms: 100)}}\")\n    stream.close(net)\n    console.print(f\"closed: {{stream.receive(net: net, max: 10, timeout_ms: 100)}}\")\nend main\n"
+        )
+    };
+    let (compiled, interpreted) = built_and_run("tcp", echo_once, &program);
+    assert_eq!(compiled, interpreted);
+    assert_eq!(
+        compiled,
+        "literal: Ok([V6(1)])\nlookup: true\nclosed port: true\nsent: Ok(Unit)\nline: Ok(Bytes(68 65 6c 6c 6f))\nrest: Ok(Bytes(77 6f 72 6c 64))\nsilence: Err(Timeout)\nclosed: Err(Closed)\n"
     );
 }

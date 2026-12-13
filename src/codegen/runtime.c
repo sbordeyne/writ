@@ -3495,6 +3495,323 @@ obj *writ_net_request(const obj *url_obj, const obj *body, int64_t timeout, cons
 }
 #endif
 
+/* ------------------------------------------------------------ sockets */
+
+/* `std.net` DNS lookups and TCP client streams (D281), as the interpreter
+ * has them (src/sockets.rs). Each primitive returns a `std.net::Raw`: code
+ * 0 done, 1 timed out, 2 failed with a message, 3 closed; a connection
+ * number; bytes. Addresses are encoded as a length byte (4 or 16) and the
+ * address. Tests talk to scripted peers and stubbed names instead. Kept
+ * apart from the HTTP client and the listening server. */
+
+static obj *sock_raw(const writ_desc *raw, int64_t code, int64_t id, const char *b, size_t n, const char *message) {
+    obj *r = writ_alloc(raw, 4);
+    r->slots[0] = code << 1;
+    r->slots[1] = id << 1;
+    r->slots[2] = (int64_t)new_bytes(b ? b : "", n);
+    r->slots[3] = (int64_t)new_string(message ? message : "", message ? strlen(message) : 0);
+    return r;
+}
+
+static obj *sock_code(const writ_desc *raw, int64_t code) { return sock_raw(raw, code, 0, NULL, 0, NULL); }
+
+/* A small Int word as a C integer; a big one (never a valid port, id or
+ * time here) as the largest. */
+static int64_t sock_int(int64_t w) { return IS_BIG(w) ? INT64_MAX : w >> 1; }
+
+static char *sock_c_string(const obj *s) {
+    char *c = malloc((size_t)blen(s) + 1);
+    if (!c) out_of_memory();
+    memcpy(c, bytes(s), (size_t)blen(s));
+    c[blen(s)] = 0;
+    return c;
+}
+
+#ifdef WRIT_TESTS
+typedef struct sock_peer {
+    char *host;          /* NULL once connected to */
+    int64_t port;
+    buf incoming, sent;
+    size_t at;
+    int open;
+} sock_peer;
+
+static sock_peer *sock_peers; /* scripted, in order; a connection's number is its index + 1 */
+static size_t sock_peers_len;
+static char **sock_names;     /* host, encoded addresses, host... (as buf data) */
+static buf *sock_found;
+static size_t sock_names_len;
+
+static sock_peer *sock_find(int64_t id_word) {
+    int64_t id = sock_int(id_word);
+    if (id < 1 || (size_t)id > sock_peers_len || sock_peers[id - 1].host) return NULL;
+    return &sock_peers[id - 1];
+}
+
+void writ_net_script(const obj *host, int64_t port, const obj *incoming) {
+    grow(&sock_peers, sock_peers_len, sizeof(sock_peer));
+    sock_peer *p = &sock_peers[sock_peers_len++];
+    memset(p, 0, sizeof *p);
+    p->host = sock_c_string(host);
+    p->port = sock_int(port);
+    put(&p->incoming, bytes(incoming), (size_t)blen(incoming));
+}
+
+void writ_net_stub_lookup(const obj *host, const obj *found) {
+    char *h = sock_c_string(host);
+    for (size_t i = 0; i < sock_names_len; i++) {
+        if (strcmp(sock_names[i], h)) continue;
+        free(h);
+        sock_found[i].len = 0;
+        put(&sock_found[i], bytes(found), (size_t)blen(found));
+        return;
+    }
+    grow(&sock_names, sock_names_len, sizeof(char *));
+    grow(&sock_found, sock_names_len, sizeof(buf));
+    sock_names[sock_names_len] = h;
+    memset(&sock_found[sock_names_len], 0, sizeof(buf));
+    put(&sock_found[sock_names_len++], bytes(found), (size_t)blen(found));
+}
+
+obj *writ_net_lookup(const obj *host, const writ_desc *raw) {
+    char *h = sock_c_string(host);
+    for (size_t i = 0; i < sock_names_len; i++) {
+        if (strcmp(sock_names[i], h)) continue;
+        free(h);
+        return sock_raw(raw, 0, 0, sock_found[i].data, sock_found[i].len, NULL);
+    }
+    buf m = {0};
+    put(&m, "no address stubbed for ", 23);
+    put(&m, h, strlen(h));
+    put(&m, "", 1);
+    obj *r = sock_raw(raw, 2, 0, NULL, 0, m.data);
+    free(m.data), free(h);
+    return r;
+}
+
+obj *writ_net_open(const obj *host, int64_t port, int64_t timeout, const writ_desc *raw) {
+    (void)timeout;
+    char *h = sock_c_string(host);
+    for (size_t i = 0; i < sock_peers_len; i++) {
+        if (!sock_peers[i].host || strcmp(sock_peers[i].host, h) || sock_peers[i].port != sock_int(port)) continue;
+        free(sock_peers[i].host);
+        sock_peers[i].host = NULL;
+        sock_peers[i].open = 1;
+        free(h);
+        return sock_raw(raw, 0, (int64_t)i + 1, NULL, 0, NULL);
+    }
+    char m[512];
+    snprintf(m, sizeof m, "no peer scripted for %s port %lld", h, (long long)sock_int(port));
+    free(h);
+    return sock_raw(raw, 2, 0, NULL, 0, m);
+}
+
+obj *writ_net_transmit(int64_t id, const obj *b, int64_t timeout, const writ_desc *raw) {
+    (void)timeout;
+    sock_peer *p = sock_find(id);
+    if (!p || !p->open) return sock_code(raw, 3);
+    put(&p->sent, bytes(b), (size_t)blen(b));
+    return sock_code(raw, 0);
+}
+
+obj *writ_net_take(int64_t id, int64_t max_word, int64_t timeout, const writ_desc *raw) {
+    (void)timeout;
+    sock_peer *p = sock_find(id);
+    if (!p || !p->open || p->at == p->incoming.len) return sock_code(raw, 3);
+    size_t max = (size_t)sock_int(max_word), left = p->incoming.len - p->at;
+    if (max > 1 << 20) max = 1 << 20;
+    size_t n = max < left ? max : left;
+    obj *r = sock_raw(raw, 0, sock_int(id), p->incoming.data + p->at, n, NULL);
+    p->at += n;
+    return r;
+}
+
+void writ_net_shut(int64_t id) {
+    sock_peer *p = sock_find(id);
+    if (p) p->open = 0;
+}
+
+obj *writ_net_sent(int64_t id, const writ_desc *raw) {
+    sock_peer *p = sock_find(id);
+    return sock_raw(raw, 0, sock_int(id), p ? p->sent.data : NULL, p ? p->sent.len : 0, NULL);
+}
+#else
+void writ_net_script(const obj *host, int64_t port, const obj *incoming) { (void)host, (void)port, (void)incoming; }
+void writ_net_stub_lookup(const obj *host, const obj *found) { (void)host, (void)found; }
+
+static int *sock_fds; /* by connection number - 1; -1 once closed */
+static size_t sock_fds_len;
+
+static int sock_fd(int64_t id_word) {
+    int64_t id = sock_int(id_word);
+    if (id < 1 || (size_t)id > sock_fds_len) return -1;
+    return sock_fds[id - 1];
+}
+
+/* A getaddrinfo failure as Rust words it. */
+static obj *sock_lookup_failed(const writ_desc *raw, int g) {
+    char m[512];
+    snprintf(m, sizeof m, "failed to lookup address information: %s", gai_strerror(g));
+    return sock_raw(raw, 2, 0, NULL, 0, m);
+}
+
+static obj *sock_os_failed(const writ_desc *raw, int code) {
+    obj *m = os_message(code);
+    char *c = sock_c_string(m);
+    writ_release(m);
+    obj *r = sock_raw(raw, 2, 0, NULL, 0, c);
+    free(c);
+    return r;
+}
+
+obj *writ_net_lookup(const obj *host, const writ_desc *raw) {
+    char *h = sock_c_string(host);
+    struct addrinfo hints = {0}, *addrs = NULL;
+    hints.ai_socktype = SOCK_STREAM;
+    int g = getaddrinfo(h, NULL, &hints, &addrs);
+    free(h);
+    if (g) return sock_lookup_failed(raw, g);
+    buf out = {0};
+    for (struct addrinfo *a = addrs; a; a = a->ai_next) {
+        unsigned char entry[17];
+        size_t n;
+        if (a->ai_family == AF_INET) {
+            entry[0] = 4;
+            memcpy(entry + 1, &((struct sockaddr_in *)a->ai_addr)->sin_addr, 4);
+        } else if (a->ai_family == AF_INET6) {
+            entry[0] = 16;
+            memcpy(entry + 1, &((struct sockaddr_in6 *)a->ai_addr)->sin6_addr, 16);
+        } else {
+            continue;
+        }
+        n = (size_t)entry[0] + 1;
+        int seen = 0;
+        for (size_t at = 0; at < out.len && !seen; at += (size_t)(unsigned char)out.data[at] + 1) {
+            seen = !memcmp(out.data + at, entry, n) && (size_t)(unsigned char)out.data[at] + 1 == n;
+        }
+        if (!seen) put(&out, (const char *)entry, n);
+    }
+    freeaddrinfo(addrs);
+    obj *r = sock_raw(raw, 0, 0, out.data, out.len, NULL);
+    free(out.data);
+    return r;
+}
+
+obj *writ_net_open(const obj *host, int64_t port_word, int64_t timeout, const writ_desc *raw) {
+    int64_t ms = sock_int(timeout);
+    int64_t deadline = ms > INT64_MAX / 2 ? INT64_MAX / 2 : now_ms() + ms;
+    char *h = sock_c_string(host);
+    char port[24];
+    snprintf(port, sizeof port, "%lld", (long long)sock_int(port_word));
+    struct addrinfo hints = {0}, *addrs = NULL;
+    hints.ai_socktype = SOCK_STREAM;
+    int g = getaddrinfo(h, port, &hints, &addrs);
+    if (g) {
+        free(h);
+        return sock_lookup_failed(raw, g);
+    }
+    int fd = -1, code = 0;
+    for (struct addrinfo *a = addrs; a && fd < 0; a = a->ai_next) {
+        if (now_ms() >= deadline) { code = -2; break; }
+        fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd < 0) { code = errno; continue; }
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) break;
+        if (errno == EINPROGRESS) {
+            int w = wait_for(fd, POLLOUT, deadline);
+            int err = 0;
+            socklen_t len = sizeof err;
+            if (w > 0 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && !err) break;
+            code = w == 0 ? -2 : (err ? err : errno);
+        } else {
+            code = errno;
+        }
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(addrs);
+    if (fd < 0) {
+        obj *r;
+        if (code == -2) r = sock_code(raw, 1);
+        else if (code) r = sock_os_failed(raw, code);
+        else {
+            char m[512];
+            snprintf(m, sizeof m, "no addresses found for %s", h);
+            r = sock_raw(raw, 2, 0, NULL, 0, m);
+        }
+        free(h);
+        return r;
+    }
+    free(h);
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+#ifdef SO_NOSIGPIPE
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    sock_fds = realloc(sock_fds, (sock_fds_len + 1) * sizeof(int));
+    if (!sock_fds) out_of_memory();
+    sock_fds[sock_fds_len++] = fd;
+    return sock_raw(raw, 0, (int64_t)sock_fds_len, NULL, 0, NULL);
+}
+
+obj *writ_net_transmit(int64_t id, const obj *b, int64_t timeout, const writ_desc *raw) {
+    int fd = sock_fd(id);
+    if (fd < 0) return sock_code(raw, 3);
+    int64_t ms = sock_int(timeout);
+    int64_t deadline = ms > INT64_MAX / 2 ? INT64_MAX / 2 : now_ms() + ms;
+    size_t sent = 0, n = (size_t)blen(b);
+    while (sent < n) {
+        int w = wait_for(fd, POLLOUT, deadline);
+        if (w == 0) return sock_code(raw, 1);
+        if (w < 0) return sock_os_failed(raw, errno);
+#ifdef MSG_NOSIGNAL
+        ssize_t k = send(fd, bytes(b) + sent, n - sent, MSG_NOSIGNAL);
+#else
+        ssize_t k = send(fd, bytes(b) + sent, n - sent, 0);
+#endif
+        if (k < 0) {
+            if (errno == EAGAIN || errno == EINTR) continue;
+            return sock_os_failed(raw, errno);
+        }
+        sent += (size_t)k;
+    }
+    return sock_code(raw, 0);
+}
+
+obj *writ_net_take(int64_t id, int64_t max_word, int64_t timeout, const writ_desc *raw) {
+    int fd = sock_fd(id);
+    if (fd < 0) return sock_code(raw, 3);
+    int64_t ms = sock_int(timeout);
+    int64_t deadline = ms > INT64_MAX / 2 ? INT64_MAX / 2 : now_ms() + ms;
+    size_t max = (size_t)sock_int(max_word);
+    if (max > 1 << 20) max = 1 << 20;
+    if (max < 1) max = 1;
+    char *data = malloc(max);
+    if (!data) out_of_memory();
+    for (;;) {
+        int w = wait_for(fd, POLLIN, deadline);
+        if (w == 0) { free(data); return sock_code(raw, 1); }
+        if (w < 0) { free(data); return sock_os_failed(raw, errno); }
+        ssize_t k = recv(fd, data, max, 0);
+        if (k < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+        obj *r = k < 0 ? sock_os_failed(raw, errno)
+               : k == 0 ? sock_code(raw, 3)
+               : sock_raw(raw, 0, sock_int(id), data, (size_t)k, NULL);
+        free(data);
+        return r;
+    }
+}
+
+void writ_net_shut(int64_t id) {
+    int fd = sock_fd(id);
+    if (fd < 0) return;
+    close(fd);
+    sock_fds[sock_int(id) - 1] = -1;
+}
+
+obj *writ_net_sent(int64_t id, const writ_desc *raw) { return sock_raw(raw, 0, sock_int(id), NULL, 0, NULL); }
+#endif
+
 /* ------------------------------------------------------------ processes */
 
 /* `std.process`: programs run with fork and exec, or under tests the

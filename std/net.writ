@@ -8,11 +8,13 @@ pub record Net.Response
 end Response
 
 pub enum Net.Error
-    intent "Why a request failed."
+    intent "Why a network operation failed. Closed: the stream ended or was closed. TooLong: more than limit bytes came without the delimiter looked for."
     Timeout
     Unreachable { message: String }
     InvalidUrl { url: String }
     NotText
+    Closed
+    TooLong { limit: Int }
 end Error
 
 impl Capability for Net
@@ -701,4 +703,246 @@ impl Net.HostPort
             end match
         end match
     end split
+end impl
+
+pub record Net.Stream
+    intent "An open TCP connection made by net.connect: its number in the runtime, and the host and port it was opened to. Sending and receiving take the Net capability."
+    id: Int
+    host: String
+    port: Int where 1..65_536
+end Stream
+
+pub record Net.Reader
+    intent "A stream and the bytes received from it but not yet consumed, for protocol parsers: exact counts and delimited parts. Each wait for data lasts at most the timeout given."
+    stream: Net.Stream
+    pending: Bytes
+end Reader
+
+record Raw
+    intent "What a socket primitive reports: code 0 done, 1 timed out, 2 failed with message, 3 closed; id a connection number; bytes received, sent, or the addresses found (each a length byte, 4 or 16, then the address)."
+    code: Int
+    id: Int
+    bytes: Bytes
+    message: String
+end Raw
+
+impl Raw
+    fn check(self) -> Result<Raw, Net.Error>
+        intent "The report when it is a success, else the error it tells."
+    do
+        if self.code == 0 then
+            Ok(self)
+        else if self.code == 1 then
+            Err(Net.Error.Timeout)
+        else if self.code == 3 then
+            Err(Net.Error.Closed)
+        else
+            Err(Net.Error.Unreachable { message: self.message })
+        end if
+    end check
+end impl
+
+impl Net
+    pub fn resolve(self, host: String) -> Result<List<Net.Ip>, Net.Error>
+        intent "The addresses of host from the OS resolver (getaddrinfo), in its order, without repeats. An address (192.0.2.1, ::1, [::1]) is its own answer, without a lookup. The resolver's own time limits apply, as getaddrinfo cannot be given one. Tests answer from net.stub_host; other names are Unreachable."
+    do
+        match Net.literal(host)
+        case Some(ip) then
+            return Ok([ip])
+        case None then
+            note "a name: ask the resolver"
+        end match
+        let found = self.lookup(host).check()?
+        var out: List<Net.Ip> = List.empty()
+        var at = 0
+        while at < found.bytes.len()
+            decreases found.bytes.len() - at
+        do
+            let size = found.bytes.at(at)
+            match Net.Ip.from_bytes(found.bytes.slice(from: at + 1, to: (at + 1 + size).min(found.bytes.len())))
+            case Some(ip) then
+                out = out.push(ip)
+            case None then
+                return Err(Net.Error.Unreachable { message: "the resolver gave a malformed address" })
+            end match
+            at = at + 1 + size
+        end while
+        Ok(out)
+    end resolve
+
+    pub fn connect(
+        self,
+        host: String,
+        port: Int where 1..65_536,
+        timeout_ms: Int where > 0
+    ) -> Result<Net.Stream, Net.Error>
+        intent "Opens a TCP connection to host (a name, resolved as resolve does, or an address, IPv6 in brackets or not) and port, trying each address in turn, all within timeout_ms. Tests connect to the peers net.script set up, in order; other hosts are Unreachable."
+    do
+        let target = match Net.literal(host)
+        case Some(ip) then
+            ip.to_string()
+        case None then
+            host
+        end match
+        let opened = self.open(host: target, port: port, timeout_ms: timeout_ms).check()?
+        Ok(Net.Stream { id: opened.id, host: target, port })
+    end connect
+
+    pub fn script(self, host: String, port: Int where 1..65_536, receive: Bytes)
+        intent "Tests only: the next net.connect to host and port succeeds; the peer sends receive (then closes its side), and records what it is sent (net.sent)."
+    do
+        let target = match Net.literal(host)
+        case Some(ip) then
+            ip.to_string()
+        case None then
+            host
+        end match
+        self.script_peer(host: target, port: port, incoming: receive)
+    end script
+
+    pub fn sent(self, stream: Net.Stream) -> Bytes
+        intent "Tests only: everything sent on a scripted stream so far, in order."
+    do
+        self.sent_on(stream.id).bytes
+    end sent
+
+    pub fn stub_host(self, host: String, addresses: List<Net.Ip>)
+        intent "Tests only: net.resolve(host) answers addresses. Unstubbed names are Unreachable."
+    do
+        var found = Bytes.empty()
+        for ip in addresses do
+            found = found.concat(Bytes.of([ip.bits() / 8])).concat(ip.to_bytes())
+        end for
+        self.stub_lookup(host: host, found: found)
+    end stub_host
+
+    fn literal(host: String) -> Option<Net.Ip>
+        intent "The address host writes, brackets around IPv6 allowed, or None for a name."
+    do
+        let bare = if host.starts_with("[") and host.ends_with("]") then
+            host.slice(from: 1, to: host.len() - 1)
+        else
+            host
+        end if
+        Net.Ip.parse(bare).ok()
+    end literal
+
+    extern fn lookup(self, host: String) -> Raw
+        intent "The OS resolver's addresses for host, or the stubbed ones."
+
+    extern fn open(self, host: String, port: Int, timeout_ms: Int) -> Raw
+        intent "A TCP connection's number, or why it could not be opened."
+
+    extern fn transmit(self, id: Int, bytes: Bytes, timeout_ms: Int) -> Raw
+        intent "Sends every byte on connection id; code 3 when it is closed."
+
+    extern fn take(self, id: Int, max: Int, timeout_ms: Int) -> Raw
+        intent "Up to max bytes from connection id, waiting at most timeout_ms; code 3 at the end of the stream."
+
+    extern fn shut(self, id: Int)
+        intent "Closes connection id."
+
+    extern fn script_peer(self, host: String, port: Int, incoming: Bytes)
+        intent "Tests: the next connection to host and port receives incoming."
+
+    extern fn sent_on(self, id: Int) -> Raw
+        intent "Tests: the bytes sent on connection id."
+
+    extern fn stub_lookup(self, host: String, found: Bytes)
+        intent "Tests: host resolves to found, encoded as lookup returns addresses."
+end impl
+
+impl Net.Stream
+    pub fn send(self, net: Net, bytes: Bytes, timeout_ms: Int where > 0) -> Result<Unit, Net.Error>
+        intent "Sends all of bytes, waiting at most timeout_ms for room. Err(Closed) after close."
+    do
+        net.transmit(id: self.id, bytes: bytes, timeout_ms: timeout_ms).check()?
+        Ok(Unit)
+    end send
+
+    pub fn receive(self, net: Net, max: Int where >= 1, timeout_ms: Int where > 0) -> Result<Bytes, Net.Error>
+        intent "Waits at most timeout_ms for bytes and returns those that came: at least one, at most max (and at most 65 536 a call). Err(Closed) once the peer has closed its side and everything was read, or after close; Err(Timeout) when nothing came."
+    do
+        let got = net.take(id: self.id, max: max.min(65_536), timeout_ms: timeout_ms).check()?
+        if got.bytes.len() == 0 then
+            return Err(Net.Error.Closed)
+        end if
+        Ok(got.bytes)
+    end receive
+
+    pub fn close(self, net: Net)
+        intent "Closes the connection; closing it again does nothing."
+    do
+        net.shut(self.id)
+    end close
+end impl
+
+impl Net.Reader
+    pub fn of(stream: Net.Stream) -> Net.Reader
+        intent "A reader of stream with nothing pending."
+    do
+        Net.Reader { stream, pending: Bytes.empty() }
+    end of
+
+    pub fn read_some(var self, net: Net, max: Int where >= 1, timeout_ms: Int where > 0) -> Result<Bytes, Net.Error>
+        intent "Up to max bytes: the pending ones if any, else what the next receive brings."
+    do
+        if self.pending.len() == 0 then
+            self.pending = self.stream.receive(net: net, max: max, timeout_ms: timeout_ms)?
+        end if
+        let count = self.pending.len().min(max)
+        let out = self.pending.slice(from: 0, to: count)
+        self.pending = self.pending.slice(from: count, to: self.pending.len())
+        Ok(out)
+    end read_some
+
+    pub fn read_exactly(
+        var self,
+        net: Net,
+        count: Int where >= 0,
+        timeout_ms: Int where > 0
+    ) -> Result<Bytes, Net.Error>
+        intent "The next count bytes, receiving until they are all there. Err(Closed) if the stream ends first."
+    do
+        while self.pending.len() < count do
+            let more = self.stream.receive(net: net, max: 65_536, timeout_ms: timeout_ms)?
+            self.pending = self.pending.concat(more)
+        end while
+        let out = self.pending.slice(from: 0, to: count)
+        self.pending = self.pending.slice(from: count, to: self.pending.len())
+        Ok(out)
+    end read_exactly
+
+    pub fn read_until(
+        var self,
+        net: Net,
+        delimiter: Bytes,
+        limit: Int where >= 0,
+        timeout_ms: Int where > 0
+    ) -> Result<Bytes, Net.Error>
+        requires delimiter.len() > 0
+        intent "The bytes before the next delimiter, which is consumed too. Err(TooLong) when limit bytes come without one; Err(Closed) if the stream ends first."
+    do
+        var from = 0
+        while true do
+            match self.pending.slice(from: from, to: self.pending.len()).find(delimiter)
+            case Some(k) then
+                let end_at = from + k
+                if end_at > limit then
+                    return Err(Net.Error.TooLong { limit })
+                end if
+                let out = self.pending.slice(from: 0, to: end_at)
+                self.pending = self.pending.slice(from: end_at + delimiter.len(), to: self.pending.len())
+                return Ok(out)
+            case None then
+                if self.pending.len() > limit + delimiter.len() then
+                    return Err(Net.Error.TooLong { limit })
+                end if
+                from = (self.pending.len() - delimiter.len() + 1).max(0)
+                let more = self.stream.receive(net: net, max: 65_536, timeout_ms: timeout_ms)?
+                self.pending = self.pending.concat(more)
+            end match
+        end while
+        Err(Net.Error.TooLong { limit })
+    end read_until
 end impl
