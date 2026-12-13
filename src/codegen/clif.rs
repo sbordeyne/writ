@@ -342,6 +342,31 @@ pub(super) fn kind(t: Ty) -> u8 {
     }
 }
 
+/// True when values of type `t` are an `Option` kept off the heap (D197): `Some(x)` is `x`
+/// itself and `None` is null. That holds when the payload is a heap value that is never null
+/// (not a capability, which may be, nor another such option).
+pub(super) fn nullable(types: &[ObjType], t: usize) -> bool {
+    let ObjType::Data { def, variants, .. } = &types[t] else {
+        return false;
+    };
+    if def != "std.prelude::Option" || variants.len() != 2 || variants[0].fields.len() != 1 {
+        return false;
+    }
+    match variants[0].fields[0].1 {
+        Ty::Str => true,
+        Ty::Obj(p) => !matches!(types[p], ObjType::Cap { .. }) && !nullable(types, p),
+        _ => false,
+    }
+}
+
+/// The runtime's field kind for `t`: `kind`, or `o` for a nullable option.
+pub(super) fn kind_in(types: &[ObjType], t: Ty) -> u8 {
+    match t {
+        Ty::Obj(n) if nullable(types, n) => b'o',
+        _ => kind(t),
+    }
+}
+
 impl Backend<'_> {
     fn clif_ty(&self, t: Ty) -> Type {
         match t {
@@ -845,6 +870,11 @@ impl Gen<'_, '_, '_> {
         self.b.switch_to_block(done);
     }
 
+    /// Whether `o` is a nullable option (D197).
+    fn nullable_operand(&self, o: &Operand) -> bool {
+        matches!(self.operand_ty(o), Ty::Obj(t) if t != usize::MAX && nullable(&self.backend.program.types, t))
+    }
+
     fn operand_ty(&self, o: &Operand) -> Ty {
         match o {
             Operand::Local(l) => self.var_tys[*l],
@@ -1160,6 +1190,16 @@ impl Gen<'_, '_, '_> {
             Rvalue::Field {
                 obj,
                 ty,
+                variant: _,
+                index: _,
+            } if nullable(&self.backend.program.types, *ty) => {
+                let o = self.operand(obj)?;
+                self.retain(o, Ty::Obj(*ty));
+                o
+            }
+            Rvalue::Field {
+                obj,
+                ty,
                 variant,
                 index,
             } => {
@@ -1174,6 +1214,12 @@ impl Gen<'_, '_, '_> {
                     .ok_or("a field of something other than a record")?;
                 self.retain(bits, field_ty);
                 self.value_of_slot(bits, field_ty)
+            }
+            Rvalue::Tag(o) if self.nullable_operand(o) => {
+                let o = self.operand(o)?;
+                let none = self.b.ins().icmp_imm_s(IntCC::Equal, o, 0);
+                let none = self.b.ins().uextend(types::I64, none);
+                self.b.ins().ishl_imm_u(none, 1)
             }
             Rvalue::Tag(o) => {
                 let o = self.operand(o)?;
@@ -1353,6 +1399,12 @@ impl Gen<'_, '_, '_> {
     }
 
     fn new_obj(&mut self, ty: usize, variant: usize, fields: &[Operand]) -> Result<Value, String> {
+        if nullable(&self.backend.program.types, ty) {
+            return match fields.first() {
+                Some(f) => self.owned(f),
+                None => Ok(self.b.ins().iconst(self.backend.ptr, 0)),
+            };
+        }
         if fields.is_empty() {
             let id = self.backend.unit(ty, variant)?;
             return Ok(self.data_addr(id));
@@ -1428,12 +1480,18 @@ impl Gen<'_, '_, '_> {
                 self.call1("writ_str_to_int", &[values[0], ok, err])?
             }
             RtOp::Display(ty) => {
-                let k = self.b.ins().iconst(types::I64, i64::from(kind(ty)));
+                let k = self.b.ins().iconst(
+                    types::I64,
+                    i64::from(kind_in(&self.backend.program.types, ty)),
+                );
                 let bits = self.slot_of(values[0], ty);
                 self.call1("writ_display", &[k, bits])?
             }
             RtOp::Compare(ty) => {
-                let k = self.b.ins().iconst(types::I64, i64::from(kind(ty)));
+                let k = self.b.ins().iconst(
+                    types::I64,
+                    i64::from(kind_in(&self.backend.program.types, ty)),
+                );
                 let a = self.slot_of(values[0], ty);
                 let b = self.slot_of(values[1], ty);
                 let c = self.call1("writ_compare", &[k, a, b])?;
@@ -1570,7 +1628,10 @@ impl Gen<'_, '_, '_> {
                 self.call1("writ_bytes_to_text", &[values[0], ok, err, why])?
             }
             RtOp::Hash(ty) => {
-                let k = self.b.ins().iconst(types::I64, i64::from(kind(ty)));
+                let k = self.b.ins().iconst(
+                    types::I64,
+                    i64::from(kind_in(&self.backend.program.types, ty)),
+                );
                 let bits = self.slot_of(values[0], ty);
                 let h = self.call1("writ_hash", &[k, bits])?;
                 self.b.ins().ishl_imm_u(h, 1)
@@ -1743,7 +1804,10 @@ impl Gen<'_, '_, '_> {
                 unit(self)
             }
             RtOp::MainError(ty) => {
-                let k = self.b.ins().iconst(types::I64, i64::from(kind(ty)));
+                let k = self.b.ins().iconst(
+                    types::I64,
+                    i64::from(kind_in(&self.backend.program.types, ty)),
+                );
                 let bits = self.slot_of(values[0], ty);
                 self.call("writ_main_error", &[k, bits]);
                 unit(self)
@@ -1752,7 +1816,13 @@ impl Gen<'_, '_, '_> {
     }
 
     /// The `Some` descriptor and the static `None` of an `Option` type.
+    /// The `Some` descriptor and static `None` the runtime builds an option with; both null for a
+    /// nullable option, which the runtime then returns as the payload or null (D197).
     fn option_parts(&mut self, opt: usize) -> Result<(Value, Value), String> {
+        if nullable(&self.backend.program.types, opt) {
+            let null = self.b.ins().iconst(self.backend.ptr, 0);
+            return Ok((null, null));
+        }
         let some = self.backend.desc(opt, 0)?;
         let none = self.backend.unit(opt, 1)?;
         Ok((self.data_addr(some), self.data_addr(none)))
@@ -1907,13 +1977,13 @@ pub(super) fn desc_parts(types: &[ObjType], ty: usize, variant: usize) -> DescPa
                 names.push(0);
             }
             let positional = v.fields.len() == 1 && v.fields[0].0 == "0";
-            let kinds: Vec<u8> = v.fields.iter().map(|(_, t)| kind(*t)).collect();
+            let kinds: Vec<u8> = v.fields.iter().map(|(_, t)| kind_in(types, *t)).collect();
             (0, v.name.clone(), kinds, names, positional, v.fields.len())
         }
         ObjType::List { item } => (
             1,
             "List".to_string(),
-            vec![kind(*item)],
+            vec![kind_in(types, *item)],
             Vec::new(),
             false,
             0,
@@ -1931,7 +2001,7 @@ pub(super) fn desc_parts(types: &[ObjType], ty: usize, variant: usize) -> DescPa
         ObjType::Map { key, value } => (
             5,
             "Map".to_string(),
-            vec![kind(*key), kind(*value)],
+            vec![kind_in(types, *key), kind_in(types, *value)],
             Vec::new(),
             false,
             0,
@@ -1940,14 +2010,14 @@ pub(super) fn desc_parts(types: &[ObjType], ty: usize, variant: usize) -> DescPa
         ObjType::Set { item } => (
             6,
             "Set".to_string(),
-            vec![kind(*item), b'u'],
+            vec![kind_in(types, *item), b'u'],
             Vec::new(),
             false,
             0,
         ),
         ObjType::Closure { captures } => {
             let mut kinds = vec![b'u'];
-            kinds.extend(captures.iter().map(|t| kind(*t)));
+            kinds.extend(captures.iter().map(|t| kind_in(types, *t)));
             let names = vec![0; kinds.len()];
             let n = kinds.len();
             (4, "<function>".to_string(), kinds, names, false, n)

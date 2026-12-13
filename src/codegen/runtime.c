@@ -34,7 +34,9 @@
 
 enum { KIND_DATA = 0, KIND_LIST = 1, KIND_STRING = 2, KIND_BIG = 3, KIND_FN = 4, KIND_MAP = 5, KIND_SET = 6, KIND_BYTES = 7 };
 /* Field kinds, one letter each in writ_desc.kinds. */
-enum { F_INT = 'i', F_FLOAT = 'f', F_BOOL = 'b', F_UNIT = 'u', F_HEAP = 'h' };
+enum { F_INT = 'i', F_FLOAT = 'f', F_BOOL = 'b', F_UNIT = 'u', F_HEAP = 'h', F_OPT = 'o' };
+/* F_OPT: an Option of a heap value kept off the heap (D197): the payload's pointer for Some, null
+ * for None. Functions returning an Option get a null `some` descriptor and `none` for it. */
 
 typedef struct writ_desc {
     int64_t kind;
@@ -133,7 +135,7 @@ static char item_kind(const obj *list) { return list->desc->kinds[0]; }
 
 /* The object a slot of this kind holds, if any. */
 static obj *slot_obj(char kind, int64_t bits) {
-    if (kind == F_HEAP) return (obj *)bits;
+    if (kind == F_HEAP || kind == F_OPT) return (obj *)bits;
     if (kind == F_INT && IS_BIG(bits)) return BIG(bits);
     return NULL;
 }
@@ -709,8 +711,26 @@ static void put_value(buf *b, char kind, int64_t bits) {
     case F_FLOAT: memcpy(&x, &bits, sizeof x); put_float(b, x); break;
     case F_BOOL: bits ? put(b, "true", 4) : put(b, "false", 5); break;
     case F_UNIT: put(b, "Unit", 4); break;
+    case F_OPT:
+        if (!bits) {
+            put(b, "None", 4);
+        } else {
+            put(b, "Some(", 5);
+            put_obj(b, (const obj *)bits);
+            put(b, ")", 1);
+        }
+        break;
     default: put_obj(b, (const obj *)bits);
     }
+}
+
+/* `Some(payload)` as the caller's option type wants it: boxed with `some`, or the payload itself
+ * when `some` is null (a nullable option, D197). The payload's reference moves in. */
+static obj *some_of(const writ_desc *some, int64_t payload) {
+    if (!some) return (obj *)payload;
+    obj *o = writ_alloc(some, 1);
+    o->slots[0] = payload;
+    return o;
 }
 
 static obj *finish(buf *b) {
@@ -1199,9 +1219,7 @@ obj *writ_str_from_codes(const obj *list, const writ_desc *some, obj *none) {
         }
         put_scalar(&b, (uint32_t)c);
     }
-    obj *o = writ_alloc(some, 1);
-    o->slots[0] = (int64_t)finish(&b);
-    return o;
+    return some_of(some, (int64_t)finish(&b));
 }
 
 /* `text.to_int()`: `Ok(n)` or `Err("not an integer: <text>")`, built with
@@ -1255,7 +1273,8 @@ static int value_eq(char kind, int64_t a, int64_t b) {
     case F_FLOAT: memcpy(&x, &a, sizeof x); memcpy(&y, &b, sizeof y); return x == y;
     case F_UNIT: return 1;
     case F_INT: return IS_BIG(a) && IS_BIG(b) ? writ_int_cmp(a, b) == 0 : a == b;
-    case F_HEAP: return (int)writ_eq((const obj *)a, (const obj *)b);
+    case F_HEAP:
+    case F_OPT: return (int)writ_eq((const obj *)a, (const obj *)b);
     default: return a == b;
     }
 }
@@ -1300,6 +1319,10 @@ static int value_cmp(char kind, int64_t a, int64_t b) {
         return (a > b) - (a < b);
     case F_BOOL: return (a > b) - (a < b);
     case F_HEAP: return obj_cmp((const obj *)a, (const obj *)b);
+    case F_OPT:
+        /* Some (variant 0) before None (variant 1). */
+        if (!a || !b) return (a == 0) - (b == 0);
+        return obj_cmp((const obj *)a, (const obj *)b);
     default: return 0;
     }
 }
@@ -1348,6 +1371,11 @@ static void fnv_word(uint64_t *h, int64_t w) {
 
 /* `hash`'s encoding, as the interpreter's: a tag byte, then the value. */
 static void hash_into(char kind, int64_t bits, uint64_t *h) {
+    if (kind == F_OPT) {
+        fnv(h, bits ? "S" : "N", 1);
+        if (bits) hash_into(F_HEAP, bits, h);
+        return;
+    }
     switch (kind) {
     case F_INT: {
         buf b = {0};
@@ -1580,9 +1608,7 @@ obj *writ_map_get(const obj *m, int64_t key, const writ_desc *some, obj *none) {
     int64_t i = map_find(m, key);
     if (i < 0) return none;
     writ_retain(slot_obj(m->desc->kinds[1], VAL(m, i)));
-    obj *o = writ_alloc(some, 1);
-    o->slots[0] = VAL(m, i);
-    return o;
+    return some_of(some, VAL(m, i));
 }
 
 /* A new map without `key`'s old entry and with (key, value) last, as the
@@ -2696,16 +2722,13 @@ obj *writ_console_errors(void) {
 /* `Some(text)` with the descriptor given, or the static `None`. */
 static obj *some_text(const writ_desc *some, obj *none, const char *b, size_t n) {
     if (!b) return none;
-    obj *o = writ_alloc(some, 1);
-    o->slots[0] = (int64_t)new_string(b, n);
-    return o;
+    return some_of(some, (int64_t)new_string(b, n));
 }
 
 obj *writ_console_read_line(const writ_desc *some, obj *none) {
 #ifdef WRIT_TESTS
     if (fake_input_at == fake_input_len) return none;
-    obj *fed = writ_alloc(some, 1);
-    fed->slots[0] = (int64_t)fake_input[fake_input_at];
+    obj *fed = some_of(some, (int64_t)fake_input[fake_input_at]);
     fake_input[fake_input_at++] = NULL;
     return fed;
 #endif
@@ -2753,10 +2776,8 @@ obj *writ_env_get(const obj *env, const obj *name, const writ_desc *some, obj *n
 #ifdef WRIT_TESTS
     for (size_t i = 0; i < fake_vars_len; i += 2) {
         if (writ_str_cmp(fake_vars[i], name)) continue;
-        obj *o = writ_alloc(some, 1);
         writ_retain(fake_vars[i + 1]);
-        o->slots[0] = (int64_t)fake_vars[i + 1];
-        return o;
+        return some_of(some, (int64_t)fake_vars[i + 1]);
     }
     return none;
 #endif
@@ -3781,8 +3802,7 @@ static obj *accepted(int64_t id, obj *bytes, obj *peer, const writ_desc *ok, con
     inc->slots[0] = id << 1;
     inc->slots[1] = (int64_t)bytes;
     inc->slots[2] = (int64_t)peer;
-    obj *s = writ_alloc(some, 1);
-    s->slots[0] = (int64_t)inc;
+    obj *s = some_of(some, (int64_t)inc);
     obj *r = writ_alloc(ok, 1);
     r->slots[0] = (int64_t)s;
     return r;

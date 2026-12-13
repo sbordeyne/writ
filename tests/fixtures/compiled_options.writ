@@ -1,0 +1,50 @@
+use std.collections.Map
+use std.collections.Set
+
+pub record Person
+    intent "Someone, maybe with a nickname."
+    name: String
+    nick: Option<String>
+    tags: List<Option<String>>
+end Person
+
+fn nick_of(p: Person) -> String
+    intent "The nickname or the name."
+do
+    match p.nick
+    case Some(n) then
+        n
+    case None then
+        p.name
+    end match
+end nick_of
+
+test "options of heap values behave as values" do
+    let a = Person { name: "Ada", nick: Some("ada"), tags: [Some("x"), None, Some("y")] }
+    let b = Person { name: "Bob", nick: None, tags: [] }
+    assert nick_of(a) == "ada" and nick_of(b) == "Bob"
+    assert a.tags.at(1) == None and a.tags.at(2) == Some("y")
+    assert a != b and a == Person { name: "Ada", nick: Some("ada"), tags: [Some("x"), None, Some("y")] }
+    assert [Some("b"), None, Some("a")].sort() == [Some("a"), Some("b"), None]
+    let nested: Option<Option<String>> = Some(None)
+    assert nested != None and nested == Some(None)
+    let counts: Option<Int> = Some(3)
+    assert counts.unwrap_or(0) == 3
+end test
+
+test "maps and sets of options" do
+    let m: Map<String, Option<String>> = Map.empty().insert(key: "k", value: Some("v")).insert(key: "e", value: None)
+    assert m.get("k") == Some(Some("v")) and m.get("e") == Some(None) and m.get("x") == None
+    let s = Set.of([Some("a"), None, Some("a"), None])
+    assert s.len() == 2 and s.contains(None)
+end test
+
+test "display of options in lists and records" do
+    let a = Person { name: "Ada", nick: Some("ada"), tags: [Some("x"), None] }
+    assert f"{a}" == "nope"
+end test
+
+test "display of nested options" do
+    let nested: List<Option<Option<String>>> = [Some(Some("x")), Some(None), None]
+    assert f"{nested}" == "nope"
+end test

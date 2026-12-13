@@ -8,8 +8,8 @@
 //! turns into registers. `Bool` and `Unit` are `i1`, heap values `ptr`.
 
 use super::clif::{
-    DescParts, RUNTIME_FUNCS, desc_parts, fs_table_descs, kind, listen_types, net_table_descs,
-    small, sql_row_descs, sql_types, symbol,
+    DescParts, RUNTIME_FUNCS, desc_parts, fs_table_descs, kind_in, listen_types, net_table_descs,
+    nullable, small, sql_row_descs, sql_types, symbol,
 };
 use super::ir::{
     Func, MAX_DEPTH, ObjType, Op, Operand, Part, Program, RtOp, Rvalue, Site, Stmt, Ty,
@@ -952,6 +952,11 @@ impl Gen<'_, '_> {
                 variant,
                 fields,
             } => self.new_obj(*ty, *variant, fields)?,
+            Rvalue::Field { obj, ty, .. } if nullable(&self.m.program.types, *ty) => {
+                let o = self.operand(obj);
+                self.retain(o.clone(), Ty::Obj(*ty))?;
+                self.coerce(o, T::Ptr)
+            }
             Rvalue::Field {
                 obj,
                 ty,
@@ -965,6 +970,14 @@ impl Gen<'_, '_> {
                     .ok_or("a field of something other than a record")?;
                 self.retain(bits.clone(), field_ty)?;
                 self.coerce(bits, lty(field_ty))
+            }
+            Rvalue::Tag(o) if matches!(o, Operand::Local(l) if matches!(self.tys[*l], Ty::Obj(t) if nullable(&self.m.program.types, t))) =>
+            {
+                let p = self.operand(o);
+                let p = self.coerce(p, T::Ptr);
+                let none = self.val(T::Flag, &format!("icmp eq ptr {}, null", p.s));
+                let word = self.val(T::Word, &format!("zext i1 {} to i64", none.s));
+                self.val(T::Word, &format!("shl i64 {}, 1", word.s))
             }
             Rvalue::Tag(o) | Rvalue::TypeId(o) => {
                 let o = self.operand(o);
@@ -1118,6 +1131,15 @@ impl Gen<'_, '_> {
     }
 
     fn new_obj(&mut self, ty: usize, variant: usize, fields: &[Operand]) -> Result<V, String> {
+        if nullable(&self.m.program.types, ty) {
+            return match fields.first() {
+                Some(f) => {
+                    let v = self.owned(f)?;
+                    Ok(self.coerce(v, T::Ptr))
+                }
+                None => Ok(V::new(T::Ptr, "null")),
+            };
+        }
         if fields.is_empty() {
             return Ok(V::new(T::Ptr, self.m.unit(ty, variant)));
         }
@@ -1137,6 +1159,9 @@ impl Gen<'_, '_> {
 
     /// The `Some` descriptor and the static `None` of an `Option` type.
     fn option_parts(&mut self, opt: usize) -> (V, V) {
+        if nullable(&self.m.program.types, opt) {
+            return (V::new(T::Ptr, "null"), V::new(T::Ptr, "null"));
+        }
         let some = self.desc_value(opt, 0);
         (some, V::new(T::Ptr, self.m.unit(opt, 1)))
     }
@@ -1201,16 +1226,25 @@ impl Gen<'_, '_> {
             }
             RtOp::Display(ty) => {
                 let bits = slot(self, 0);
-                self.call1("writ_display", &[V::word(i64::from(kind(ty))), bits])?
+                self.call1(
+                    "writ_display",
+                    &[V::word(i64::from(kind_in(&self.m.program.types, ty))), bits],
+                )?
             }
             RtOp::Compare(ty) => {
                 let (a, b) = (slot(self, 0), slot(self, 1));
-                let c = self.call1("writ_compare", &[V::word(i64::from(kind(ty))), a, b])?;
+                let c = self.call1(
+                    "writ_compare",
+                    &[V::word(i64::from(kind_in(&self.m.program.types, ty))), a, b],
+                )?;
                 self.small_int(&c)
             }
             RtOp::Hash(ty) => {
                 let bits = slot(self, 0);
-                let h = self.call1("writ_hash", &[V::word(i64::from(kind(ty))), bits])?;
+                let h = self.call1(
+                    "writ_hash",
+                    &[V::word(i64::from(kind_in(&self.m.program.types, ty))), bits],
+                )?;
                 self.small_int(&h)
             }
             RtOp::ListLen => {
@@ -1504,7 +1538,10 @@ impl Gen<'_, '_> {
             }
             RtOp::MainError(ty) => {
                 let bits = slot(self, 0);
-                self.call("writ_main_error", &[V::word(i64::from(kind(ty))), bits])?;
+                self.call(
+                    "writ_main_error",
+                    &[V::word(i64::from(kind_in(&self.m.program.types, ty))), bits],
+                )?;
                 unit
             }
         })
