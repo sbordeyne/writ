@@ -1,0 +1,115 @@
+use std.net.Net
+
+fn ip(text: String) -> Net.Ip
+    intent "An address the test knows is valid."
+do
+    Net.Ip.parse(text).unwrap()
+end ip
+
+fn round(text: String) -> String
+    intent "The address parsed and written back, or the error."
+do
+    match Net.Ip.parse(text)
+    case Ok(a) then
+        a.to_string()
+    case Err(e) then
+        "error: " + e.message
+    end match
+end round
+
+fn net(text: String) -> Net.Cidr
+    intent "A network the test knows is valid."
+do
+    Net.Cidr.parse(text).unwrap()
+end net
+
+test "IPv4 addresses parse and print" do
+    assert ip("192.0.2.1") == Net.Ip.V4(0xC0000201)
+    assert round("0.0.0.0") == "0.0.0.0"
+    assert round("255.255.255.255") == "255.255.255.255"
+    assert round("01.2.3.4").starts_with("error: an IPv4 address is four numbers")
+    assert round("1.2.3").starts_with("error")
+    assert round("1.2.3.256").starts_with("error")
+    assert round("1.2.3.4.5").starts_with("error")
+    assert round("1.2.3.-4").starts_with("error")
+    assert ip("10.0.0.1").to_bytes() == Bytes.of([10, 0, 0, 1])
+    assert Net.Ip.from_bytes(Bytes.of([127, 0, 0, 1])) == Some(ip("127.0.0.1"))
+    assert Net.Ip.from_bytes(Bytes.of([1, 2, 3])) == None
+end test
+
+test "IPv6 addresses parse and print in RFC 5952 form" do
+    assert round("::") == "::"
+    assert round("::1") == "::1"
+    assert round("2001:DB8:0:0:0:0:0:1") == "2001:db8::1"
+    assert round("2001:db8:0:0:1:0:0:1") == "2001:db8::1:0:0:1"
+    assert round("2001:0db8:0000:0000:0000:ff00:0042:8329") == "2001:db8::ff00:42:8329"
+    assert round("2001:db8:0:1:1:1:1:1") == "2001:db8:0:1:1:1:1:1"
+    assert round("fe80::") == "fe80::"
+    assert round("1:0:0:2:0:0:0:3") == "1:0:0:2::3"
+    assert round("::ffff:192.0.2.1") == "::ffff:192.0.2.1"
+    assert round("::ffff:c000:0201") == "::ffff:192.0.2.1"
+    assert round("64:ff9b::192.0.2.33") == "64:ff9b::c000:221"
+    assert round("1:2:3:4:5:6:7:8") == "1:2:3:4:5:6:7:8"
+    assert round("1::2::3") == "error: :: may appear only once in an IPv6 address"
+    assert round("1:2:3:4:5:6:7") == "error: an IPv6 address has eight groups, or :: for a run of zero groups"
+    assert round("1:2:3:4::5:6:7:8").starts_with("error: an IPv6 address with ::")
+    assert round("12345::").starts_with("error: each IPv6 group")
+    assert round("fe80::1%eth0") == "error: zones (the part after %) are not supported"
+    assert ip("::1").to_bytes().len() == 16
+    assert ip("::ffff:10.1.2.3").unmapped() == ip("10.1.2.3")
+    assert ip("::1").is_v6() and ip("1.1.1.1").is_v4()
+end test
+
+test "classifications" do
+    assert ip("127.0.0.1").is_loopback() and ip("::1").is_loopback() and ip("::ffff:127.0.0.1").is_loopback()
+    assert not ip("128.0.0.1").is_loopback()
+    assert ip("10.1.2.3").is_private() and ip("172.31.255.255").is_private() and ip("192.168.0.1").is_private()
+    assert not ip("172.32.0.1").is_private()
+    assert ip("fd12:3456::1").is_private()
+    assert ip("169.254.1.1").is_link_local() and ip("fe80::1").is_link_local()
+    assert ip("224.0.0.251").is_multicast() and ip("ff02::fb").is_multicast()
+    assert ip("255.255.255.255").is_broadcast()
+    assert ip("0.0.0.0").is_unspecified() and ip("::").is_unspecified()
+    assert ip("192.0.2.7").is_documentation() and ip("2001:db8::7").is_documentation()
+    assert ip("8.8.8.8").is_global() and ip("2606:4700::1111").is_global()
+    assert not ip("100.64.0.1").is_global()
+    assert not ip("10.0.0.1").is_global()
+    assert not ip("::ffff:10.0.0.1").is_global()
+end test
+
+test "networks" do
+    let n = net("192.168.1.0/24")
+    assert n.contains(ip("192.168.1.200")) and not n.contains(ip("192.168.2.1"))
+    assert not n.contains(ip("::ffff:192.168.1.1"))
+    assert n.size() == 256
+    assert n.first().to_string() == "192.168.1.0" and n.last().to_string() == "192.168.1.255"
+    assert n.mask().to_string() == "255.255.255.0"
+    assert n.to_string() == "192.168.1.0/24"
+    assert Net.Cidr.parse("192.168.1.10/24").unwrap_err().message == "the address has bits set past the prefix; the network is 192.168.1.0/24"
+    assert Net.Cidr.of(address: ip("192.168.1.10"), prefix: 24) == n
+    assert Net.Cidr.parse("10.0.0.0/33").unwrap_err().message == "the prefix length is a number from 0 to 32"
+    assert Net.Cidr.parse("10.0.0.0").is_err()
+    assert net("10.0.0.0/8").covers(net("10.20.0.0/16")) and not net("10.20.0.0/16").covers(net("10.0.0.0/8"))
+    assert net("10.0.0.0/8").overlaps(net("10.20.0.0/16")) and not net("10.0.0.0/8").overlaps(net("11.0.0.0/8"))
+    assert net("0.0.0.0/0").contains(ip("1.2.3.4"))
+    let v6 = net("2001:db8::/32")
+    assert v6.contains(ip("2001:db8:ffff::1")) and v6.size() == 2.pow(96)
+    assert v6.last().to_string() == "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"
+    assert v6.mask().to_string() == "ffff:ffff::"
+    let quarters = net("10.0.0.0/24").subnets(26)
+    assert quarters.len() == 4 and quarters.at(3).to_string() == "10.0.0.192/26"
+end test
+
+test "hosts and ports" do
+    assert Net.HostPort.parse("example.com:443") == Ok(Net.HostPort { host: "example.com", port: 443 })
+    assert Net.HostPort.parse("[2001:db8::1]:8080").unwrap().host == "2001:db8::1"
+    assert Net.HostPort.parse("127.0.0.1:0").unwrap().port == 0
+    assert Net.HostPort.parse("::1:80").unwrap_err().message == "an IPv6 host must be in brackets, like [::1]:8080"
+    assert Net.HostPort.parse("example.com").unwrap_err().message == "a port is needed, as in host:port"
+    assert Net.HostPort.parse("example.com:65536").is_err() and Net.HostPort.parse("example.com:+1").is_err()
+    assert Net.HostPort.parse("[1.2.3.4]:80").is_err() and Net.HostPort.parse("[::1]80").is_err()
+    assert Net.HostPort.parse(":80").unwrap_err().message == "the host is empty"
+    assert Net.HostPort.parse_or(text: "[::1]", default_port: 80).unwrap().to_string() == "[::1]:80"
+    assert Net.HostPort.parse_or(text: "example.com", default_port: 80).unwrap().to_string() == "example.com:80"
+    assert Net.HostPort { host: "::1", port: 8080 }.to_string() == "[::1]:8080"
+end test
