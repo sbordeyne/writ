@@ -1,0 +1,252 @@
+use std.collections.Map
+use std.http.Http
+use std.net.Net
+use std.random.Rng
+use std.url.Url
+use std.websocket.WebSocket
+
+fn frame(fin: Bool, opcode: WebSocket.Opcode, payload: Bytes) -> Bytes
+    intent "A server frame (unmasked)."
+do
+    WebSocket.encode(frame: WebSocket.Frame { fin, opcode, payload }, mask: None)
+end frame
+
+fn answer() -> Bytes
+    intent "A server's answer to the RFC 6455 sample key."
+do
+    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n".to_bytes()
+end answer
+
+fn sample_key() -> Bytes
+    intent "The RFC 6455 sample nonce."
+do
+    "the sample nonce".to_bytes()
+end sample_key
+
+fn sent_frames(all: Bytes) -> List<WebSocket.Decoded>
+    intent "The frames a client sent after its handshake, from everything it sent."
+do
+    var rest = all.slice(from: all.find("\r\n\r\n".to_bytes()).unwrap() + 4, to: all.len())
+    var out: List<WebSocket.Decoded> = List.empty()
+    while rest.len() > 0 do
+        let d = WebSocket.decode(bytes: rest, max_payload: 1_000).unwrap().unwrap()
+        out = out.push(d)
+        rest = rest.slice(from: d.size, to: rest.len())
+    end while
+    out
+end sent_frames
+
+fn request(headers: List<Http.Header>) -> Http.Request
+    intent "A GET request for /chat with these headers."
+do
+    Http.Request {
+        method: Http.Method.Get,
+        url: Url.parse("http://example.test/chat").unwrap(),
+        headers: Http.Headers { items: headers },
+        body: Bytes.empty(),
+        params: Map.empty(),
+        peer: ""
+    }
+end request
+
+test "accept keys follow RFC 6455 (SHA-1 and Base64)" do
+    assert WebSocket.accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    assert WebSocket.accept_key("") == "Kfh9QIsMVZcl6xEPYxPHzW8SZ8w="
+    assert WebSocket.accept_key("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx") == "99gX3QyMZHXHV2SvvZibEfXBmGw="
+    assert WebSocket.accept_key("AAAAAAAAAAAAAAAAAAAAAA==") == "ICX+Yqv66kxgM0FcWaLWlFLwTAI="
+end test
+
+test "frames encode and decode, masked or not" do
+    let hello = WebSocket.Frame { fin: true, opcode: WebSocket.Opcode.TextFrame, payload: "Hello".to_bytes() }
+    assert WebSocket.encode(frame: hello, mask: None) == Bytes.of([0x81, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f])
+    let masked = WebSocket.encode(frame: hello, mask: Some(Bytes.of([0x37, 0xfa, 0x21, 0x3d])))
+    assert masked == Bytes.of([0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58])
+    let back = WebSocket.decode(bytes: masked, max_payload: 1_000).unwrap().unwrap()
+    assert back.frame == hello and back.masked and back.size == 11
+    assert WebSocket.decode(bytes: masked.slice(from: 0, to: 6), max_payload: 1_000) == Ok(None)
+    let big = WebSocket.Frame {
+        fin: false,
+        opcode: WebSocket.Opcode.BinaryFrame,
+        payload: Bytes.of(List.empty()).concat("x".to_bytes())
+    }
+    assert WebSocket.decode(bytes: WebSocket.encode(frame: big, mask: None), max_payload: 125).unwrap().unwrap().frame == big
+    var long: List<Int> = List.empty()
+    for i in 0..300 do
+        long = long.push(i % 256)
+    end for
+    let medium = WebSocket.Frame { fin: true, opcode: WebSocket.Opcode.BinaryFrame, payload: Bytes.of(long) }
+    let wire = WebSocket.encode(frame: medium, mask: Some(Bytes.of([1, 2, 3, 4])))
+    assert wire.at(1) == 0xfe and wire.at(2) == 1 and wire.at(3) == 44
+    assert WebSocket.decode(bytes: wire, max_payload: 1_000).unwrap().unwrap().frame == medium
+    assert WebSocket.decode(bytes: wire, max_payload: 200) == Err(
+        WebSocket.Error.Protocol { message: "a frame of 300 bytes is over the limit of 200" }
+    )
+    assert WebSocket.decode(bytes: Bytes.of([0xc1, 0x00]), max_payload: 125).is_err()
+    assert WebSocket.decode(bytes: Bytes.of([0x83, 0x00]), max_payload: 125) == Err(
+        WebSocket.Error.Protocol { message: "unknown opcode 3" }
+    )
+    assert WebSocket.decode(bytes: Bytes.of([0x09, 0x00]), max_payload: 125).is_err()
+    assert WebSocket.decode(bytes: Bytes.of([0x82, 0x7e, 0x00, 0x05]), max_payload: 125).is_err()
+    assert WebSocket.close_payload(code: 1_000, reason: "bye") == Bytes.of([0x03, 0xe8, 0x62, 0x79, 0x65])
+end test
+
+test "a client handshakes, reassembles fragments and answers pings and closes"(net: Net) do
+    let incoming = answer().concat(frame(fin: false, opcode: WebSocket.Opcode.TextFrame, payload: "Hel".to_bytes())).concat(
+        frame(fin: true, opcode: WebSocket.Opcode.PingFrame, payload: "p".to_bytes())
+    ).concat(
+        frame(fin: true, opcode: WebSocket.Opcode.ContinuationFrame, payload: "lo".to_bytes())
+    ).concat(
+        frame(fin: true, opcode: WebSocket.Opcode.BinaryFrame, payload: Bytes.of([1, 2]))
+    ).concat(
+        frame(
+            fin: true,
+            opcode: WebSocket.Opcode.CloseFrame,
+            payload: WebSocket.close_payload(code: 1_001, reason: "away")
+        )
+    )
+    net.script(host: "chat.test", port: 8080, receive: incoming)
+    var client = WebSocket.connect_with(
+        net: net,
+        url: "ws://chat.test:8080/room?id=7",
+        key: sample_key(),
+        masks: Rng.seeded(1),
+        timeout_ms: 500
+    ).unwrap()
+    assert client.send_text(net: net, text: "hi", timeout_ms: 500).is_ok()
+    assert client.receive(net: net, timeout_ms: 500) == Ok(WebSocket.Message.Ping("p".to_bytes()))
+    assert client.receive(net: net, timeout_ms: 500) == Ok(WebSocket.Message.Text("Hello"))
+    assert client.receive(net: net, timeout_ms: 500) == Ok(WebSocket.Message.Binary(Bytes.of([1, 2])))
+    assert client.receive(net: net, timeout_ms: 500) == Ok(WebSocket.Message.Close { code: 1_001, reason: "away" })
+    assert client.receive(net: net, timeout_ms: 500) == Err(WebSocket.Error.Closed)
+    assert client.send_text(net: net, text: "late", timeout_ms: 500) == Err(WebSocket.Error.Closed)
+    let stream = client.reader.stream
+    let all = net.sent(stream)
+    let head = all.slice(from: 0, to: all.find("\r\n\r\n".to_bytes()).unwrap() + 4).to_text().unwrap_or("")
+    assert head == "GET /room?id=7 HTTP/1.1\r\nHost: chat.test:8080\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    let frames = sent_frames(net.sent(stream))
+    assert frames.len() == 3
+    assert frames.at(0).masked and frames.at(0).frame.payload == "hi".to_bytes()
+    assert frames.at(1).frame == WebSocket.Frame {
+        fin: true,
+        opcode: WebSocket.Opcode.PongFrame,
+        payload: "p".to_bytes()
+    }
+    assert frames.at(2).frame.payload == Bytes.of([0x03, 0xe9])
+end test
+
+test "a client closes, waiting for the server's close"(net: Net) do
+    let incoming = answer().concat(
+        frame(fin: true, opcode: WebSocket.Opcode.TextFrame, payload: "late news".to_bytes())
+    ).concat(
+        frame(fin: true, opcode: WebSocket.Opcode.CloseFrame, payload: WebSocket.close_payload(code: 1_000, reason: ""))
+    )
+    net.script(host: "chat.test", port: 80, receive: incoming)
+    var client = WebSocket.connect_with(
+        net: net,
+        url: "ws://chat.test/",
+        key: sample_key(),
+        masks: Rng.seeded(2),
+        timeout_ms: 500
+    ).unwrap()
+    assert client.close(net: net, code: 1_000, reason: "done", timeout_ms: 500) == Ok(Unit)
+    assert client.close(net: net, code: 1_000, reason: "done", timeout_ms: 500) == Ok(Unit)
+    let frames = sent_frames(net.sent(client.reader.stream))
+    assert frames.len() == 1 and frames.at(0).frame.payload == WebSocket.close_payload(code: 1_000, reason: "done")
+end test
+
+test "handshakes and frames that break the rules are refused"(net: Net) do
+    let refused = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_bytes()
+    net.script(host: "chat.test", port: 80, receive: refused)
+    let first = WebSocket.connect_with(
+        net: net,
+        url: "ws://chat.test/",
+        key: sample_key(),
+        masks: Rng.seeded(3),
+        timeout_ms: 500
+    )
+    assert first.unwrap_err() == WebSocket.Error.Handshake { message: "the server answered HTTP/1.1 403 Forbidden" }
+    let wrong = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: nope\r\n\r\n".to_bytes()
+    net.script(host: "chat.test", port: 80, receive: wrong)
+    let second = WebSocket.connect_with(
+        net: net,
+        url: "ws://chat.test/",
+        key: sample_key(),
+        masks: Rng.seeded(3),
+        timeout_ms: 500
+    )
+    assert second.unwrap_err() == WebSocket.Error.Handshake {
+        message: "Sec-WebSocket-Accept does not match the key sent"
+    }
+    let tls = WebSocket.connect_with(
+        net: net,
+        url: "wss://chat.test/",
+        key: sample_key(),
+        masks: Rng.seeded(3),
+        timeout_ms: 500
+    )
+    assert tls.unwrap_err() == WebSocket.Error.Handshake {
+        message: "wss:// needs TLS, which the standard library does not have yet"
+    }
+    let nobody = WebSocket.connect_with(
+        net: net,
+        url: "ws://nobody.test/",
+        key: sample_key(),
+        masks: Rng.seeded(3),
+        timeout_ms: 500
+    )
+    assert nobody.is_err()
+    let masked_by_server = WebSocket.encode(
+        frame: WebSocket.Frame { fin: true, opcode: WebSocket.Opcode.TextFrame, payload: "x".to_bytes() },
+        mask: Some(Bytes.of([1, 2, 3, 4]))
+    )
+    net.script(host: "chat.test", port: 80, receive: answer().concat(masked_by_server))
+    var client = WebSocket.connect_with(
+        net: net,
+        url: "ws://chat.test/",
+        key: sample_key(),
+        masks: Rng.seeded(4),
+        timeout_ms: 500
+    ).unwrap()
+    assert client.receive(net: net, timeout_ms: 500) == Err(
+        WebSocket.Error.Protocol { message: "a server's frames must not be masked" }
+    )
+    let frames = sent_frames(net.sent(client.reader.stream))
+    assert frames.len() == 1 and frames.at(0).frame.payload == WebSocket.close_payload(code: 1_002, reason: "")
+    net.script(
+        host: "chat.test",
+        port: 80,
+        receive: answer().concat(frame(fin: true, opcode: WebSocket.Opcode.TextFrame, payload: Bytes.of([0xff])))
+    )
+    var bad_text = WebSocket.connect_with(
+        net: net,
+        url: "ws://chat.test/",
+        key: sample_key(),
+        masks: Rng.seeded(5),
+        timeout_ms: 500
+    ).unwrap()
+    assert bad_text.receive(net: net, timeout_ms: 500) == Err(
+        WebSocket.Error.Protocol { message: "a text message is not UTF-8" }
+    )
+end test
+
+test "servers answer the upgrade" do
+    let good = request(
+        [
+            Http.Header { name: "Host", value: "example.test" },
+            Http.Header { name: "Upgrade", value: "WebSocket" },
+            Http.Header { name: "Connection", value: "keep-alive, Upgrade" },
+            Http.Header { name: "Sec-WebSocket-Key", value: "dGhlIHNhbXBsZSBub25jZQ==" },
+            Http.Header { name: "Sec-WebSocket-Version", value: "13" }
+        ]
+    )
+    let ok = WebSocket.upgrade(good)
+    assert ok.status == 101
+    assert ok.headers.get("Sec-WebSocket-Accept") == Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    assert ok.headers.get("Upgrade") == Some("websocket")
+    let old = request(
+        [Http.Header { name: "Upgrade", value: "websocket" }, Http.Header { name: "Connection", value: "upgrade" }]
+    )
+    let refused = WebSocket.upgrade(old)
+    assert refused.status == 426 and refused.headers.get("Sec-WebSocket-Version") == Some("13")
+    assert WebSocket.upgrade(request([])).status == 400
+end test
