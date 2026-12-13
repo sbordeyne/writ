@@ -3012,6 +3012,26 @@ impl<'e, 'a> Lowering<'e, 'a> {
                     },
                 ));
             }
+            if owner.0 == "std.tasks::Tasks"
+                && let Some(runtime) = match name.name.as_str() {
+                    "cores" => Some("writ_tasks_cores"),
+                    "forking" => Some("writ_tasks_forking"),
+                    "fork" => Some("writ_tasks_fork"),
+                    "deliver" => Some("writ_tasks_deliver"),
+                    "collect" => Some("writ_tasks_collect"),
+                    "status" => Some("writ_tasks_status"),
+                    _ => None,
+                }
+            {
+                let ret = self.ty_of(cx, e)?;
+                let values = self.args(cx, args)?;
+                let args = values.into_iter().map(|(_, v, _)| v).collect();
+                let op = RtOp::Native {
+                    name: runtime,
+                    list: None,
+                };
+                return Ok(cx.set(ret, Rvalue::Runtime { op, args }));
+            }
             if owner.0 == "std.json::Json" && name.name == "compact" {
                 let ret = self.ty_of(cx, e)?;
                 let values = self.args(cx, args)?;
@@ -4120,6 +4140,13 @@ impl<'e, 'a> Lowering<'e, 'a> {
             (PROCESS, "stub") => rt(RtOp::ProcessStub, args),
             (PROCESS, "only") => rt(RtOp::EnvOnly, args),
             (LISTEN, "accept") => rt(RtOp::ListenAccept(obj(ret)), args),
+            (LISTEN, "spread") => rt(
+                RtOp::Native {
+                    name: "writ_listen_spread",
+                    list: None,
+                },
+                args,
+            ),
             (LISTEN, "reply") => rt(RtOp::ListenReply, args),
             (LISTEN, "inject") => rt(RtOp::ListenInject, args),
             (LISTEN, "replies") => rt(RtOp::ListenReplies(obj(ret)), Vec::new()),

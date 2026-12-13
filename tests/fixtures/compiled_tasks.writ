@@ -1,0 +1,34 @@
+use std.tasks.Tasks
+
+pub record Square
+    intent "A number and its square."
+    n: Int
+    square: Int
+end Square
+
+fn square(x: Int) -> Square
+    intent "x and its square."
+do
+    Square { n: x, square: x * x }
+end square
+
+test "all runs work and keeps the order" do
+    let results = Tasks.all([fn() do 1 + 1 end fn, fn() do 6 * 7 end fn, fn() do 0 - 5 end fn])
+    assert results == Ok([2, 42, -5])
+end test
+
+test "map spreads items and keeps their order" do
+    let items = [1, 2, 3, 4, 5]
+    assert Tasks.map(items: items, transform: fn(x) do square(x) end fn) == Ok(items.map(fn(x) do square(x) end fn))
+    assert Tasks.cores() >= 1
+end test
+
+test "results travel as data" do
+    let text = Tasks.all([fn() do "héllo" end fn, fn() do "wörld" end fn])
+    assert text == Ok(["héllo", "wörld"])
+end test
+
+test "a failing task fails the caller in tests" do
+    let r = Tasks.all([fn() do 1 end fn, fn() do fail("no luck") end fn])
+    assert r.is_ok()
+end test

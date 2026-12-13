@@ -1,0 +1,133 @@
+use std.data.FromData
+use std.data.ToData
+use std.json.Json
+
+pub extern type Tasks
+    intent "Running work on several cores at once. Each piece of work runs in a process of its own, a copy of the program at the moment it starts, so tasks share nothing and cannot race; a result comes back as JSON, which is why it must be ToData and FromData. Under tests and writ run, work runs one piece after another in the same process, with the same JSON round trip, so results are reproducible."
+
+pub record Tasks.Error
+    intent "Why a piece of work gave no result: its position in the list, and what happened (it stopped with a failure, or its result did not decode)."
+    index: Int where >= 0
+    message: String
+end Error
+
+impl Tasks
+    pub extern fn cores() -> Int where >= 1
+        intent "How many CPUs this program may use: the machine's, or fewer when a container limits it (cgroup CPU quota). 1 under tests."
+
+    pub fn all<T: ToData + FromData>(work: List<fn() -> T>) -> Result<List<T>, Tasks.Error>
+        intent "Runs every function at once, each in its own process, and returns their results in order; the first failure (by position) when one stops or its result does not decode."
+    do
+        if not Tasks.forking() then
+            var out: List<T> = List.with_capacity(work.len())
+            for i in 0..work.len() do
+                out = out.push(Tasks.decoded(index: i, text: Json.encode(work.at(i)()))?)
+            end for
+            return Ok(out)
+        end if
+        var handles: List<Int> = List.with_capacity(work.len())
+        for i in 0..work.len() do
+            let handle = Tasks.fork()
+            if handle == 0 then
+                Tasks.deliver(Json.encode(work.at(i)()))
+            end if
+            handles = handles.push(handle)
+        end for
+        var out: List<T> = List.with_capacity(work.len())
+        var failure: Option<Tasks.Error> = None
+        for i in 0..handles.len() do
+            let text = Tasks.collect(handles.at(i))
+            let code = Tasks.status(handles.at(i))
+            if failure.is_none() then
+                if code != 0 then
+                    failure = Some(Tasks.Error { index: i, message: f"the task stopped with exit status {code}" })
+                else
+                    let decoded: Result<T, Tasks.Error> = Tasks.decoded(index: i, text: text)
+                    match decoded
+                    case Ok(v) then
+                        out = out.push(v)
+                    case Err(e) then
+                        failure = Some(e)
+                    end match
+                end if
+            end if
+        end for
+        match failure
+        case Some(e) then
+            Err(e)
+        case None then
+            Ok(out)
+        end match
+    end all
+
+    pub fn map<A, T: ToData + FromData>(items: List<A>, transform: fn(A) -> T) -> Result<List<T>, Tasks.Error>
+        intent "transform applied to every item, the items split into one batch per core and the batches run at once; results in the order of the items. A failure names the first item of the batch that failed."
+    do
+        let batches = if items.len() < Tasks.cores() then
+            items.len()
+        else
+            Tasks.cores()
+        end if
+        if batches <= 1 then
+            return Tasks.all([fn() do items.map(transform) end fn]).map(fn(parts) do parts.at(0) end fn)
+        end if
+        var work: List<fn() -> List<T>> = List.empty()
+        var firsts: List<Int> = List.empty()
+        for b in 0..batches do
+            let from = items.len() * b / batches
+            let to = items.len() * (b + 1) / batches
+            firsts = firsts.push(from)
+            work = work.push(fn() do
+                Tasks.batch(items: items, from: from, to: to, transform: transform)
+            end fn)
+        end for
+        match Tasks.all(work)
+        case Ok(parts) then
+            var out: List<T> = List.with_capacity(items.len())
+            for part in parts do
+                for v in part do
+                    out = out.push(v)
+                end for
+            end for
+            Ok(out)
+        case Err(e) then
+            Err(Tasks.Error { index: firsts.at(e.index), message: e.message })
+        end match
+    end map
+
+    fn batch<A, T>(items: List<A>, from: Int, to: Int, transform: fn(A) -> T) -> List<T>
+        intent "transform applied to the items from up to to."
+    do
+        var out: List<T> = List.with_capacity(to - from)
+        for i in from..to do
+            out = out.push(transform(items.at(i)))
+        end for
+        out
+    end batch
+
+    fn decoded<T: FromData>(index: Int where >= 0, text: String) -> Result<T, Tasks.Error>
+        intent "A task's result from its JSON text."
+    do
+        match Json.decode(text)
+        case Ok(v) then
+            Ok(v)
+        case Err(e) then
+            Err(Tasks.Error { index, message: f"the result does not decode: {e}" })
+        end match
+    end decoded
+
+    extern fn forking() -> Bool
+        intent "True when work really runs in other processes: built programs, not tests or writ run."
+
+    extern fn fork() -> Int
+        intent "Starts a copy of this process: 0 in the copy, a handle for it here."
+
+    extern fn deliver(text: String)
+        intent "In a copy: sends text as its result and ends the copy. Does not return."
+
+    extern fn collect(handle: Int) -> String
+        intent "Waits for a copy to end and returns what it delivered (empty if it delivered nothing)."
+
+    extern fn status(handle: Int) -> Int
+        intent "How a collected copy ended: 0 when it delivered, else its exit status (128 plus the signal when killed)."
+end impl

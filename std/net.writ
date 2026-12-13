@@ -59,6 +59,20 @@ impl Net.Listen
     pub extern fn accept(self, port: Int where 1..65_536) -> Result<Option<Net.Incoming>, String>
         intent "Waits for the next request on port (listening on all interfaces from the first call), and reads it: headers up to 64 KiB, a body up to 16 MiB. None when the listener is closed: in tests, once the injected requests are used up."
 
+    pub fn workers(self, port: Int where 1..65_536, count: Int where >= 0) -> Result<Int, String>
+        intent "Opens port and splits the program into count processes (0: one per core, Tasks.cores) that all continue from here and share the port's connections, so a server uses several cores. Returns this process's worker number, 0 to count - 1. Call it before opening databases, whose connections must not cross processes. Under tests and writ run there is one worker, number 0."
+    do
+        let n = self.spread(port: port, count: count)
+        if n < 0 then
+            Err(f"cannot listen on port {port}")
+        else
+            Ok(n)
+        end if
+    end workers
+
+    extern fn spread(self, port: Int, count: Int) -> Int
+        intent "workers, natively: the worker number, or -1 when the port cannot be opened."
+
     pub extern fn reply(self, id: Int, bytes: Bytes)
         intent "Sends bytes on the connection of an accepted request and closes it."
 

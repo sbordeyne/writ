@@ -1,3 +1,4 @@
 /target
 .writ-cache/
 benchmarks/*/rust/target/
+benchmarks/*/writ/main

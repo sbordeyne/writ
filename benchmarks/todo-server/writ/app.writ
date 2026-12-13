@@ -478,8 +478,16 @@ do
 end port
 
 pub fn main(env: Env, clock: Clock, listen: Net.Listen, sql: Sql) -> Result<Unit, String>
-    intent "Opens $DB_PATH (default /data/todo.db), runs the schema, and serves the API on $PORT, one request at a time."
+    intent "Serves the API on $PORT with $WORKERS processes (default 0: one per core), each opening $DB_PATH (default /data/todo.db) and running the schema."
 do
+    let count = match env.get("WORKERS").unwrap_or("0").to_int()
+    case Ok(n) then
+        if n < 0 then 0 else n end if
+    case Err(_) then
+        0
+    end match
+    let at = port(env)?
+    listen.workers(port: at, count: count)?
     let path = env.get("DB_PATH").unwrap_or("/data/todo.db")
     let db = match sql.open(path)
     case Ok(d) then
@@ -492,7 +500,7 @@ do
     case Err(e) then
         return Err(f"the schema did not run: {e.message()}")
     end match
-    Http.serve(listen: listen, port: port(env)?, handler: api(db: db, clock: clock))
+    Http.serve(listen: listen, port: at, handler: api(db: db, clock: clock))
 end main
 
 fn call(app: fn(Http.Request) -> Http.Response, method: String, target: String, body: String) -> Http.Response

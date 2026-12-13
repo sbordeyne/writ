@@ -78,6 +78,13 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
     ("writ_list_join", &['p', 'p'], &['p']),
     ("writ_json_quote", &['p'], &['p']),
     ("writ_json_compact", &['p'], &['p']),
+    ("writ_tasks_cores", &[], &['i']),
+    ("writ_tasks_forking", &[], &['i']),
+    ("writ_tasks_fork", &[], &['i']),
+    ("writ_tasks_deliver", &['p'], &[]),
+    ("writ_tasks_collect", &['i'], &['p']),
+    ("writ_tasks_status", &['i'], &['i']),
+    ("writ_listen_spread", &['p', 'i', 'i'], &['i']),
     ("writ_str_starts_with", &['p', 'p'], &['i']),
     ("writ_str_ends_with", &['p', 'p'], &['i']),
     ("writ_str_slice", &['p', 'i', 'i'], &['p']),
@@ -1378,6 +1385,10 @@ impl Gen<'_, '_, '_> {
                 if let Some(list) = list {
                     let id = self.backend.desc(list, 0)?;
                     args.push(self.data_addr(id));
+                }
+                if want == Ty::Unit {
+                    self.call(name, &args);
+                    return Ok(unit(self));
                 }
                 let r = self.call1(name, &args)?;
                 if want == Ty::Bool {

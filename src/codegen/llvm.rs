@@ -1162,6 +1162,10 @@ impl Gen<'_, '_> {
                 if let Some(list) = list {
                     args.push(self.desc_value(list, 0));
                 }
+                if want == Ty::Unit {
+                    self.call(name, &args)?;
+                    return Ok(unit);
+                }
                 let r = self.call1(name, &args)?;
                 if want == Ty::Bool {
                     self.nonzero(&r)

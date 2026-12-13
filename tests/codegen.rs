@@ -122,6 +122,7 @@ fn compiled_tests_fail_exactly_where_interpreted_ones_do() {
         "tests/fixtures/compiled_testing.writ",
         "tests/fixtures/compiled_fail.writ",
         "tests/fixtures/compiled_strings.writ",
+        "tests/fixtures/compiled_tasks.writ",
         "tests/fixtures/compiled_sql.writ",
     ];
     // Fixtures are independent: check them on a few threads at a time.
@@ -520,4 +521,54 @@ fn built_programs_talk_http_like_writ_run() {
         "{}",
         text(&compiled)
     );
+}
+
+#[test]
+fn built_tasks_run_in_other_processes_and_report_failures() {
+    if !have_cc() {
+        return;
+    }
+    let dir = Dir::new("tasks");
+    let src = "use std.console.Console\nuse std.tasks.Tasks\n\npub fn main(console: Console)\n    intent \"Runs tasks.\"\ndo\n    console.print(f\"{Tasks.map(items: [1, 2, 3, 4], transform: fn(x) do x * x end fn)}\")\n    let failed = Tasks.all([fn() do 1 end fn, fn() do fail(\"no luck\") end fn])\n    console.print(f\"{failed}\")\nend main\n";
+    let out = writ_build(&dir.0, src, &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(dir.0.join("app"))
+        .output()
+        .expect("the program runs");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(stdout.contains("Ok([1, 4, 9, 16])"), "{stdout}");
+    assert!(
+        stdout.contains("Err(Error { index: 1, message: the task stopped with exit status 101 })"),
+        "{stdout}"
+    );
+    assert!(String::from_utf8_lossy(&run.stderr).contains("no luck"));
+}
+
+#[test]
+fn built_servers_split_into_workers() {
+    if !have_cc() {
+        return;
+    }
+    let dir = Dir::new("workers");
+    let port = 20_000 + std::process::id() % 10_000;
+    let src = format!(
+        "use std.console.Console\nuse std.net.Net\n\npub fn main(console: Console, listen: Net.Listen) -> Result<Unit, String>\n    intent \"Splits into workers.\"\ndo\n    let n = listen.workers(port: {port}, count: 3)?\n    console.print(f\"worker {{n}}\")\n    Ok(Unit)\nend main\n"
+    );
+    let out = writ_build(&dir.0, &src, &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(dir.0.join("app"))
+        .output()
+        .expect("the program runs");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let mut lines: Vec<&str> = stdout.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, vec!["worker 0", "worker 1", "worker 2"], "{stdout}");
 }

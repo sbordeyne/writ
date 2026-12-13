@@ -2714,6 +2714,14 @@ impl<'e, 'a> Interp<'e, 'a> {
                 Str(Rc::from(parts.join(&sep).as_str()))
             }
             ("std.json::Json", "compact", None) => Str(Rc::from("")),
+            ("std.tasks::Tasks", "forking", None) => Bool(false),
+            ("std.tasks::Tasks", "cores", None) => {
+                let real = std::thread::available_parallelism().map_or(1, |n| n.get() as i128);
+                Int(if self.host == Host::Real { real } else { 1 })
+            }
+            ("std.tasks::Tasks", "fork" | "deliver" | "collect" | "status", None) => {
+                return fail("tasks run in place in the interpreter", caller, span);
+            }
             ("std.json::Json", "quoted", None) => {
                 let s = match arg(0) {
                     Some(Str(s)) => s.to_string(),
@@ -3140,6 +3148,7 @@ impl<'e, 'a> Interp<'e, 'a> {
                 };
                 match opened {
                     Ok(conn) => {
+                        let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
                         self.databases.insert(path, conn);
                         text("")
                     }
@@ -4728,6 +4737,7 @@ impl Listening {
             _ => Vec::new(),
         };
         match name {
+            "spread" => Value::Int(0),
             "accept" => {
                 let got = if real {
                     self.accept_real(int(arg(0)))

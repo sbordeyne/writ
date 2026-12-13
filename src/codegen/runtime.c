@@ -27,6 +27,9 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <signal.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <unistd.h>
 
 enum { KIND_DATA = 0, KIND_LIST = 1, KIND_STRING = 2, KIND_BIG = 3, KIND_FN = 4, KIND_MAP = 5, KIND_SET = 6, KIND_BYTES = 7 };
@@ -2136,9 +2139,15 @@ static void sql_done(sqlite3_stmt *st, int cached) {
     }
 }
 
+static sqlite3 *sql_open_path(const obj *path);
+
+/* The connection for a path; one forgotten after a fork (sql_after_fork) is opened again. */
 static sqlite3 *sql_find(const obj *path) {
     for (size_t i = 0; i < sql_count; i++)
-        if (!writ_str_cmp(sql_paths[i], path)) return sql_conns[i];
+        if (!writ_str_cmp(sql_paths[i], path)) {
+            if (!sql_conns[i]) sql_conns[i] = sql_open_path(path);
+            return sql_conns[i];
+        }
     return NULL;
 }
 
@@ -2148,6 +2157,33 @@ static char *sql_c_string(const obj *s) {
     memcpy(c, bytes(s), (size_t)blen(s));
     c[blen(s)] = 0;
     return c;
+}
+
+/* A new connection to the file at `path` (in tests, an in-memory database); NULL on failure. */
+static sqlite3 *sql_open_path(const obj *path) {
+#ifdef WRIT_TESTS
+    (void)path;
+    char *name = strdup(":memory:");
+    if (!name) out_of_memory();
+#else
+    char *name = sql_c_string(path);
+#endif
+    sqlite3 *db = NULL;
+    int rc = sqlite3_open_v2(name, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, NULL);
+    free(name);
+    if (rc != SQLITE_OK) {
+        sqlite3_close(db);
+        return NULL;
+    }
+    sqlite3_busy_timeout(db, 5000);
+    return db;
+}
+
+/* After a fork, the copy must not use the parent's connections (SQLite forbids it): it forgets
+ * them, without closing, and opens its own on first use. Prepared statements go with them. */
+static void sql_after_fork(void) {
+    for (size_t i = 0; i < sql_count; i++) sql_conns[i] = NULL;
+    for (int i = 0; i < SQL_CACHE; i++) sql_cache[i] = (sql_cached){0};
 }
 
 obj *writ_sql_connect(const obj *path) {
@@ -2171,6 +2207,7 @@ obj *writ_sql_connect(const obj *path) {
         sqlite3_close(db);
         return finish(&m);
     }
+    sqlite3_busy_timeout(db, 5000);
     sql_paths = realloc(sql_paths, (sql_count + 1) * sizeof(obj *));
     sql_conns = realloc(sql_conns, (sql_count + 1) * sizeof(sqlite3 *));
     if (!sql_paths || !sql_conns) out_of_memory();
@@ -2324,6 +2361,35 @@ static obj *sql_row(sqlite3_stmt *st, obj *const *names) {
     return sql_cell(R_TABLE, (int64_t)entries);
 }
 
+/* Runs every statement of a script in turn. A statement SQLite refuses as busy without waiting
+ * (as when processes switch the journal mode at once) is retried for up to 5 s; the statements
+ * before it are not run again. */
+static int sql_script(sqlite3 *db, const char *text, int len) {
+    const char *at = text, *end = text + len;
+    while (at < end) {
+        sqlite3_stmt *st = NULL;
+        const char *tail = NULL;
+        int rc = sqlite3_prepare_v2(db, at, (int)(end - at), &st, &tail);
+        for (int waited = 0; (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) && waited < 5000; waited += 10) {
+            usleep(10000);
+            rc = sqlite3_prepare_v2(db, at, (int)(end - at), &st, &tail);
+        }
+        if (rc != SQLITE_OK) return rc;
+        if (!st) break;
+        rc = sqlite3_step(st);
+        for (int waited = 0; (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) && waited < 5000; waited += 10) {
+            sqlite3_reset(st);
+            usleep(10000);
+            rc = sqlite3_step(st);
+        }
+        while (rc == SQLITE_ROW) rc = sqlite3_step(st);
+        sqlite3_finalize(st);
+        if (rc != SQLITE_DONE) return rc;
+        at = tail;
+    }
+    return SQLITE_OK;
+}
+
 static const char sql_several[] =
     "the SQL text holds several statements: execute and query run one, script runs several";
 
@@ -2340,9 +2406,7 @@ obj *writ_sql_run(const obj *path, const obj *sql, const obj *cells, int64_t mod
     sqlite3 *db = sql_find(path);
     if (!db) return sql_failed(d, 21, "the database is not open");
     if (mode == 2) {
-        char *text = sql_c_string(sql);
-        int rc = sqlite3_exec(db, text, NULL, NULL, NULL);
-        free(text);
+        int rc = sql_script(db, bytes(sql), (int)blen(sql));
         if (rc != SQLITE_OK) return sql_error(d, db);
         sql_lists l;
         sql_empty(&l, d);
@@ -3795,7 +3859,10 @@ static int wants_close(const char *msg, size_t n) {
 
 /* Waits for activity on `port`: accepts new connections, reads what has arrived, and closes
  * connections that are idle for 30 s or that the client closed. */
+static pid_t workers_parent;
+
 static void wait_for_input(int fd, int port) {
+    if (workers_parent && getpid() != workers_parent && getppid() != workers_parent) _exit(0);
     static struct pollfd fds[MAX_CONNS + 1];
     static int slot_of[MAX_CONNS + 1];
     int n = 0;
@@ -3989,6 +4056,166 @@ static void free_fakes(void) {
 #endif
 }
 #endif
+
+/* ------------------------------------------------------------ tasks and workers */
+
+/* `std.tasks` and `listen.workers`: work spreads over cores as processes, never threads, so
+ * values (reference counted without atomics) are never shared. Tests run work in place. */
+
+static void after_fork_child(void) {
+#ifdef WRIT_SQLITE
+    sql_after_fork();
+#endif
+}
+
+/* CPUs this process may use: online CPUs, fewer under a cgroup v2 CPU quota (containers). */
+__attribute__((unused)) static int64_t cpu_count(void) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1) n = 1;
+    FILE *f = fopen("/sys/fs/cgroup/cpu.max", "r");
+    if (f) {
+        char quota[32] = {0};
+        long period = 0;
+        if (fscanf(f, "%31s %ld", quota, &period) == 2 && strcmp(quota, "max") != 0 && period > 0) {
+            long q = strtol(quota, NULL, 10), limit = (q + period - 1) / period;
+            if (limit >= 1 && limit < n) n = limit;
+        }
+        fclose(f);
+    }
+    return n;
+}
+
+int64_t writ_tasks_cores(void) {
+#ifdef WRIT_TESTS
+    return 1 << 1;
+#else
+    return cpu_count() << 1;
+#endif
+}
+
+int64_t writ_tasks_forking(void) {
+#ifdef WRIT_TESTS
+    return 0;
+#else
+    return 1;
+#endif
+}
+
+typedef struct task {
+    pid_t pid;
+    int fd, status;
+} task;
+static task *tasks;
+static int64_t tasks_len;
+static int task_out = -1;
+
+int64_t writ_tasks_fork(void) {
+    int p[2];
+    if (pipe(p) != 0) {
+        perror("error: cannot start a task");
+        exit(101);
+    }
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("error: cannot start a task");
+        exit(101);
+    }
+    if (pid == 0) {
+        close(p[0]);
+        task_out = p[1];
+        after_fork_child();
+        return 0;
+    }
+    close(p[1]);
+    tasks = realloc(tasks, (size_t)(tasks_len + 1) * sizeof(task));
+    if (!tasks) out_of_memory();
+    tasks[tasks_len] = (task){pid, p[0], -1};
+    return ++tasks_len << 1;
+}
+
+void writ_tasks_deliver(const obj *text) {
+    const char *b = bytes(text);
+    size_t n = (size_t)blen(text), sent = 0;
+    while (sent < n) {
+        ssize_t k = write(task_out, b + sent, n - sent);
+        if (k <= 0) break;
+        sent += (size_t)k;
+    }
+    fflush(NULL);
+    _exit(sent == n ? 0 : 101);
+}
+
+obj *writ_tasks_collect(int64_t handle_word) {
+    int64_t h = (handle_word >> 1) - 1;
+    if (h < 0 || h >= tasks_len) return new_string("", 0);
+    task *t = &tasks[h];
+    buf out = {0};
+    char chunk[16384];
+    ssize_t k;
+    while (t->fd >= 0 && ((k = read(t->fd, chunk, sizeof chunk)) > 0 || (k < 0 && errno == EINTR)))
+        if (k > 0) put(&out, chunk, (size_t)k);
+    if (t->fd >= 0) close(t->fd);
+    t->fd = -1;
+    int status = 0;
+    while (t->status < 0 && waitpid(t->pid, &status, 0) < 0 && errno == EINTR) {}
+    if (t->status < 0)
+        t->status = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1;
+    if (!out.data) return new_string("", 0);
+    return finish(&out);
+}
+
+int64_t writ_tasks_status(int64_t handle_word) {
+    int64_t h = (handle_word >> 1) - 1;
+    if (h < 0 || h >= tasks_len) return 1 << 1;
+    return (int64_t)(tasks[h].status < 0 ? 1 : tasks[h].status) << 1;
+}
+
+#ifndef WRIT_TESTS
+static pid_t *workers;
+static int workers_len;
+
+static void stop_workers(int sig) {
+    for (int i = 0; i < workers_len; i++) kill(workers[i], SIGTERM);
+    _exit(128 + sig);
+}
+#endif
+
+/* `listen.workers(port, count)`: binds port, then forks count - 1 copies that all serve it. */
+int64_t writ_listen_spread(const obj *cap, int64_t port_word, int64_t count_word) {
+    (void)cap;
+#ifdef WRIT_TESTS
+    (void)port_word, (void)count_word;
+    return 0;
+#else
+    if (listener((int)(port_word >> 1)) < 0) return -1 * 2;
+    int64_t count = count_word >> 1;
+    if (count <= 0) count = cpu_count();
+    workers_parent = getpid();
+    fflush(NULL);
+    for (int64_t i = 1; i < count; i++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+#ifdef __linux__
+            prctl(PR_SET_PDEATHSIG, SIGTERM);
+#endif
+            workers_len = 0;
+            after_fork_child();
+            return i << 1;
+        }
+        if (pid > 0) {
+            workers = realloc(workers, (size_t)(workers_len + 1) * sizeof(pid_t));
+            if (!workers) out_of_memory();
+            workers[workers_len++] = pid;
+        }
+    }
+    if (workers_len > 0) {
+        signal(SIGTERM, stop_workers);
+        signal(SIGINT, stop_workers);
+    }
+    return 0;
+#endif
+}
 
 int main(int argc, char **argv) {
     g_argc = argc;
