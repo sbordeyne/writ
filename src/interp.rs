@@ -257,6 +257,8 @@ pub(crate) struct Interp<'e, 'a> {
     stubs: Vec<(String, Value<'a>)>,
     /// The listening side: real sockets under `writ run`, injected requests in tests.
     listen: Listening,
+    /// DNS lookups and TCP client streams (`std.net`, D281).
+    sockets: crate::sockets::Sockets,
     /// The fake programs: the output stubbed for each name.
     programs: Vec<(String, Value<'a>)>,
     /// Open SQLite databases by path: files under `writ run`, in memory in tests.
@@ -307,6 +309,7 @@ impl<'e, 'a> Interp<'e, 'a> {
             tables: Tables::default(),
             stubs: Vec::new(),
             listen: Listening::default(),
+            sockets: Default::default(),
             programs: Vec::new(),
             databases: HashMap::new(),
             host: Host::Fake,
@@ -342,6 +345,7 @@ impl<'e, 'a> Interp<'e, 'a> {
         self.tables = Tables::default();
         self.stubs.clear();
         self.listen = Listening::default();
+        self.sockets = Default::default();
         self.programs.clear();
         self.databases.clear();
         self.console = FakeConsole::default();
@@ -3140,6 +3144,15 @@ impl<'e, 'a> Interp<'e, 'a> {
                 let real = self.host == Host::Real;
                 return Ok(self.listen.call(name, &arg, real));
             }
+            (
+                NET,
+                "lookup" | "open" | "transmit" | "take" | "shut" | "script_peer" | "sent_on"
+                | "stub_lookup",
+                Some(Cap(..)),
+            ) => {
+                let real = self.host == Host::Real;
+                socket_call(&mut self.sockets, name, &arg, real)
+            }
             (NET, "stub", Some(Cap(..))) => return self.net(name, &arg),
             (NET, "get" | "post", Some(Cap(..))) if self.host == Host::Real => real_net(name, &arg),
             (NET, _, Some(Cap(..))) => return self.net(name, &arg),
@@ -3585,6 +3598,61 @@ fn real_fs<'a>(
             );
         }
     })
+}
+
+/// A socket primitive of `std.net` (`crate::sockets`): a `std.net::Raw`,
+/// or Unit for those that only act.
+fn socket_call<'a>(
+    sockets: &mut crate::sockets::Sockets,
+    name: &str,
+    arg: &dyn Fn(usize) -> Option<Value<'a>>,
+    real: bool,
+) -> Value<'a> {
+    let int = |i: usize| match arg(i) {
+        Some(Value::Int(n)) => n,
+        Some(Value::Big(_)) => i128::MAX,
+        _ => 0,
+    };
+    let string = |i: usize| match arg(i) {
+        Some(Value::Str(s)) => s.to_string(),
+        _ => String::new(),
+    };
+    let bytes = |i: usize| match arg(i) {
+        Some(Value::Bytes(b)) => b.to_vec(),
+        _ => Vec::new(),
+    };
+    let raw = match name {
+        "lookup" => sockets.lookup(&string(0), real),
+        "open" => sockets.open(&string(0), int(1), int(2), real),
+        "transmit" => sockets.transmit(int(0), &bytes(1), int(2)),
+        "take" => sockets.take(int(0), int(1), int(2)),
+        "sent_on" => sockets.sent(int(0)),
+        "shut" => {
+            sockets.shut(int(0));
+            return unit();
+        }
+        "script_peer" => {
+            sockets.script(&string(0), int(1), &bytes(2));
+            return unit();
+        }
+        _ => {
+            sockets.stub_lookup(&string(0), &bytes(1));
+            return unit();
+        }
+    };
+    data(
+        "std.net::Raw",
+        "std.net::Raw",
+        vec![
+            ("code".to_string(), Value::Int(raw.code)),
+            ("id".to_string(), Value::Int(raw.id)),
+            ("bytes".to_string(), Value::Bytes(Rc::from(raw.bytes))),
+            (
+                "message".to_string(),
+                Value::Str(Rc::from(raw.message.as_str())),
+            ),
+        ],
+    )
 }
 
 /// `Net.get` and `Net.post` under `writ run`, over HTTP (`crate::net`).

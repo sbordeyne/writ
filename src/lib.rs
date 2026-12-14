@@ -21,6 +21,7 @@ pub mod program;
 pub mod query;
 pub mod resolve;
 pub mod review;
+pub mod sockets;
 pub mod span;
 pub mod suggest;
 pub(crate) mod text;

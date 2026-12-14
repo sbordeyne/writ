@@ -46,6 +46,21 @@ const CLOCK: &str = "std.time::Clock";
 const RANDOM: &str = "std.random::Random";
 const FS: &str = "std.fs::Fs";
 const NET: &str = "std.net::Net";
+
+/// The runtime function of a `std.net` socket primitive, and whether it
+/// returns a `std.net::Raw` (D281).
+fn net_socket_func(name: &str) -> (&'static str, bool) {
+    match name {
+        "lookup" => ("writ_net_lookup", true),
+        "open" => ("writ_net_open", true),
+        "transmit" => ("writ_net_transmit", true),
+        "take" => ("writ_net_take", true),
+        "sent_on" => ("writ_net_sent", true),
+        "shut" => ("writ_net_shut", false),
+        "script_peer" => ("writ_net_script", false),
+        _ => ("writ_net_stub_lookup", false),
+    }
+}
 const LISTEN: &str = "std.net::Net::Listen";
 const PROCESS: &str = "std.process::Process";
 const DB_READ: &str = "std.db::Db::Read";
@@ -4149,6 +4164,15 @@ impl<'e, 'a> Lowering<'e, 'a> {
                 args,
             ),
             (NET, "stub") => rt(RtOp::NetStub, args),
+            (
+                NET,
+                "lookup" | "open" | "transmit" | "take" | "sent_on" | "shut" | "script_peer"
+                | "stub_lookup",
+            ) => {
+                let (func, returns) = net_socket_func(name);
+                let raw = returns.then(|| obj(ret));
+                rt(RtOp::NetSocket { func, raw }, args)
+            }
             (PROCESS, "spawn") => rt(RtOp::ProcessSpawn(obj(ret)), args),
             (PROCESS, "stub") => rt(RtOp::ProcessStub, args),
             (PROCESS, "only") => rt(RtOp::EnvOnly, args),

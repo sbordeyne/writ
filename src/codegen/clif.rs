@@ -169,6 +169,14 @@ pub(super) const RUNTIME_FUNCS: &[(&str, &[char], &[char])] = &[
         &['p'],
     ),
     ("writ_process_stub", &['p', 'p'], &[]),
+    ("writ_net_lookup", &['p', 'p'], &['p']),
+    ("writ_net_open", &['p', 'i', 'i', 'p'], &['p']),
+    ("writ_net_transmit", &['i', 'p', 'i', 'p'], &['p']),
+    ("writ_net_take", &['i', 'i', 'i', 'p'], &['p']),
+    ("writ_net_sent", &['i', 'p'], &['p']),
+    ("writ_net_shut", &['i'], &[]),
+    ("writ_net_script", &['p', 'i', 'p'], &[]),
+    ("writ_net_stub_lookup", &['p', 'p'], &[]),
     (
         "writ_listen_accept",
         &['i', 'p', 'p', 'p', 'p', 'p'],
@@ -1712,6 +1720,18 @@ impl Gen<'_, '_, '_> {
                 self.call("writ_process_stub", &rest);
                 unit(self)
             }
+            RtOp::NetSocket { func, raw } => match raw {
+                Some(raw) => {
+                    let desc_id = self.backend.desc(raw, 0)?;
+                    let mut all = rest.clone();
+                    all.push(self.data_addr(desc_id));
+                    self.call1(func, &all)?
+                }
+                None => {
+                    self.call(func, &rest);
+                    unit(self)
+                }
+            },
             RtOp::ListenAccept(res) => {
                 let (opt, incoming) = listen_types(&self.backend.program.types, res)?;
                 let (ok, err) = (self.backend.desc(res, 0)?, self.backend.desc(res, 1)?);

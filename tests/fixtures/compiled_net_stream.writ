@@ -1,0 +1,79 @@
+use std.net.Net
+
+fn names(net: Net, host: String) -> String
+    intent "The addresses of host, or the error."
+do
+    match net.resolve(host)
+    case Ok(found) then
+        found.map(fn(ip) do ip.to_string() end fn).join(", ")
+    case Err(e) then
+        f"{e}"
+    end match
+end names
+
+fn fetch_head(net: Net, host: String) -> Result<String, Net.Error>
+    intent "Sends a request line and reads the status line back."
+do
+    let stream = net.connect(host: host, port: 80, timeout_ms: 1_000)?
+    stream.send(net: net, bytes: "GET / HTTP/1.0\r\n\r\n".to_bytes(), timeout_ms: 1_000)?
+    var reader = Net.Reader.of(stream)
+    let line = reader.read_until(net: net, delimiter: "\r\n".to_bytes(), limit: 100, timeout_ms: 1_000)?
+    stream.close(net)
+    match line.to_text()
+    case Ok(t) then
+        Ok(t)
+    case Err(_) then
+        Err(Net.Error.NotText)
+    end match
+end fetch_head
+
+test "names resolve from stubs, addresses from themselves"(net: Net) do
+    net.stub_host(host: "db.internal", addresses: [Net.Ip.parse("10.0.0.5").unwrap(), Net.Ip.parse("fd00::5").unwrap()])
+    assert names(net: net, host: "db.internal") == "10.0.0.5, fd00::5"
+    assert names(net: net, host: "192.0.2.1") == "192.0.2.1"
+    assert names(net: net, host: "[::1]") == "::1"
+    assert names(net: net, host: "elsewhere.test") == "Unreachable { message: no address stubbed for elsewhere.test }"
+    net.stub_host(host: "db.internal", addresses: [])
+    assert names(net: net, host: "db.internal") == ""
+end test
+
+test "a scripted peer answers and records what it was sent"(net: Net) do
+    net.script(host: "example.test", port: 80, receive: "HTTP/1.0 200 OK\r\nServer: fake\r\n\r\nhi".to_bytes())
+    assert fetch_head(net: net, host: "example.test") == Ok("HTTP/1.0 200 OK")
+    assert fetch_head(net: net, host: "example.test") == Err(
+        Net.Error.Unreachable { message: "no peer scripted for example.test port 80" }
+    )
+end test
+
+test "streams read in pieces, exactly, and to their end"(net: Net) do
+    net.script(host: "::1", port: 7, receive: "abcdefgh".to_bytes())
+    let stream = net.connect(host: "[::1]", port: 7, timeout_ms: 500).unwrap()
+    assert stream.host == "::1"
+    assert stream.receive(net: net, max: 3, timeout_ms: 500) == Ok("abc".to_bytes())
+    var reader = Net.Reader.of(stream)
+    assert reader.read_exactly(net: net, count: 2, timeout_ms: 500) == Ok("de".to_bytes())
+    assert reader.read_some(net: net, max: 10, timeout_ms: 500) == Ok("fgh".to_bytes())
+    assert reader.read_exactly(net: net, count: 1, timeout_ms: 500) == Err(Net.Error.Closed)
+    assert stream.send(net: net, bytes: "one".to_bytes(), timeout_ms: 500).is_ok()
+    assert stream.send(net: net, bytes: "two".to_bytes(), timeout_ms: 500).is_ok()
+    assert net.sent(stream) == "onetwo".to_bytes()
+    stream.close(net)
+    stream.close(net)
+    assert stream.send(net: net, bytes: "x".to_bytes(), timeout_ms: 500) == Err(Net.Error.Closed)
+    assert net.sent(stream) == "onetwo".to_bytes()
+end test
+
+test "read_until stops at its limit"(net: Net) do
+    net.script(host: "10.0.0.1", port: 25, receive: "220 a very long greeting\r\nrest".to_bytes())
+    var reader = Net.Reader.of(net.connect(host: "10.0.0.1", port: 25, timeout_ms: 500).unwrap())
+    assert reader.read_until(net: net, delimiter: "\r\n".to_bytes(), limit: 5, timeout_ms: 500) == Err(
+        Net.Error.TooLong { limit: 5 }
+    )
+    net.script(host: "10.0.0.1", port: 25, receive: "a|b||c".to_bytes())
+    var parts = Net.Reader.of(net.connect(host: "10.0.0.1", port: 25, timeout_ms: 500).unwrap())
+    let bar = "|".to_bytes()
+    assert parts.read_until(net: net, delimiter: bar, limit: 10, timeout_ms: 500) == Ok("a".to_bytes())
+    assert parts.read_until(net: net, delimiter: bar, limit: 10, timeout_ms: 500) == Ok("b".to_bytes())
+    assert parts.read_until(net: net, delimiter: bar, limit: 10, timeout_ms: 500) == Ok(Bytes.empty())
+    assert parts.read_until(net: net, delimiter: bar, limit: 10, timeout_ms: 500) == Err(Net.Error.Closed)
+end test

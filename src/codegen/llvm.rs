@@ -1443,6 +1443,17 @@ impl Gen<'_, '_> {
                 self.call("writ_process_stub", &rest)?;
                 unit
             }
+            RtOp::NetSocket { func, raw } => match raw {
+                Some(raw) => {
+                    let mut all = rest.clone();
+                    all.push(self.desc_value(raw, 0));
+                    self.call1(func, &all)?
+                }
+                None => {
+                    self.call(func, &rest)?;
+                    unit
+                }
+            },
             RtOp::ListenAccept(res) => {
                 let (opt, incoming) = listen_types(&self.m.program.types, res)?;
                 let (ok, err) = (self.desc_value(res, 0), self.desc_value(res, 1));

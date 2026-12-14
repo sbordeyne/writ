@@ -1,0 +1,750 @@
+use std.bits.Bits
+use std.encoding.Base64
+use std.http.Http
+use std.net.Net
+use std.random.Random
+use std.random.Rng
+use std.url.Url
+
+pub extern type WebSocket
+    intent "WebSocket (RFC 6455): a ws:// client over a Net stream, frame encoding and decoding, and the server's upgrade response. wss:// waits for TLS; extensions (compression) and subprotocols are not negotiated."
+
+pub enum WebSocket.Opcode
+    intent "What a frame carries: a piece of a message (ContinuationFrame, TextFrame, BinaryFrame) or a control (CloseFrame, PingFrame, PongFrame)."
+    ContinuationFrame
+    TextFrame
+    BinaryFrame
+    CloseFrame
+    PingFrame
+    PongFrame
+end Opcode
+
+pub record WebSocket.Frame
+    intent "One frame: whether it ends its message, what it carries, and its payload, unmasked."
+    fin: Bool
+    opcode: WebSocket.Opcode
+    payload: Bytes
+end Frame
+
+pub record WebSocket.Decoded
+    intent "A frame read from the front of some bytes: the frame, whether it came masked (a client's frames must be, a server's must not), and how many bytes it took."
+    frame: WebSocket.Frame
+    masked: Bool
+    size: Int where >= 2
+end Decoded
+
+pub enum WebSocket.Message
+    intent "A whole message received: text, binary data, a ping (already answered with a pong), a pong, or the peer's close with its status code (1005 when it gave none) and reason."
+    Text(String)
+    Binary(Bytes)
+    Ping(Bytes)
+    Pong(Bytes)
+    Close { code: Int, reason: String }
+end Message
+
+pub enum WebSocket.Error
+    intent "Why a WebSocket operation failed: the network, a refused or malformed handshake, a frame breaking the protocol (the connection is then closed with 1002, 1007 or 1009), or a connection already closed."
+    Network(Net.Error)
+    Handshake { message: String }
+    Protocol { message: String }
+    Closed
+end Error
+
+pub record WebSocket.Client
+    intent "An open client connection: the stream with the bytes received and not yet decoded, the generator of masking keys, the message being reassembled from fragments, and whether each side has sent its close."
+    reader: Net.Reader
+    masks: Rng
+    pieces: Bytes
+    piece_kind: Option<WebSocket.Opcode>
+    sent_close: Bool
+    received_close: Bool
+end Client
+
+impl WebSocket
+    pub fn connect(
+        net: Net,
+        random: Random,
+        url: String,
+        timeout_ms: Int where > 0
+    ) -> Result<WebSocket.Client, WebSocket.Error>
+        intent "Opens a ws:// URL: connects, sends the opening handshake with a random key and checks the server's answer, each wait lasting at most timeout_ms. Masking keys come from a generator seeded from random: masking shields proxies from hostile payloads and is not a secret."
+    do
+        var key: List<Int> = List.with_capacity(16)
+        for _ in 0..16 do
+            key = key.push(random.int(low: 0, high: 256))
+        end for
+        WebSocket.connect_with(net: net, url: url, key: Bytes.of(key), masks: random.rng(), timeout_ms: timeout_ms)
+    end connect
+
+    pub fn connect_with(
+        net: Net,
+        url: String,
+        key: Bytes,
+        masks: Rng,
+        timeout_ms: Int where > 0
+    ) -> Result<WebSocket.Client, WebSocket.Error>
+        requires key.len() == 16
+        intent "As connect, with the handshake key and the masking generator given: for tests and reproducible runs. In production the key must be fresh and random, so use connect."
+    do
+        let target = match Url.parse(url)
+        case Ok(u) then
+            u
+        case Err(e) then
+            return Err(WebSocket.Error.Handshake { message: f"not a URL: {e.message}" })
+        end match
+        if target.scheme == "wss" then
+            return Err(
+                WebSocket.Error.Handshake { message: "wss:// needs TLS, which the standard library does not have yet" }
+            )
+        end if
+        if target.scheme != "ws" then
+            return Err(
+                WebSocket.Error.Handshake { message: f"a WebSocket URL starts with ws://, not {target.scheme}:" }
+            )
+        end if
+        let host_header = match target.port
+        case Some(p) then
+            f"{target.host}:{p}"
+        case None then
+            target.host
+        end match
+        let query = target.query.to_string()
+        let path = if target.path.is_empty() then "/" else target.path end if
+        let full_path = if query.is_empty() then path else path + "?" + query end if
+        let encoded = Base64.encode(key)
+        let request = f"GET {full_path} HTTP/1.1\r\nHost: {host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {encoded}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        let stream = WebSocket.network(
+            net.connect(host: target.host, port: target.port.unwrap_or(80), timeout_ms: timeout_ms)
+        )?
+        var reader = Net.Reader.of(stream)
+        match WebSocket.handshake(
+            net: net,
+            reader: reader,
+            request: request.to_bytes(),
+            key: encoded,
+            timeout_ms: timeout_ms
+        )
+        case Ok(_) then
+            Ok(
+                WebSocket.Client {
+                    reader,
+                    masks,
+                    pieces: Bytes.empty(),
+                    piece_kind: None,
+                    sent_close: false,
+                    received_close: false
+                }
+            )
+        case Err(e) then
+            stream.close(net)
+            Err(e)
+        end match
+    end connect_with
+
+    pub fn accept_key(key: String) -> String
+        intent "The Sec-WebSocket-Accept value answering a Sec-WebSocket-Key: Base64 of the SHA-1 of the key followed by the RFC's fixed GUID."
+    do
+        Base64.encode(WebSocket.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes()))
+    end accept_key
+
+    pub fn upgrade(request: Http.Request) -> Http.Response
+        intent "The server's answer to an opening handshake: 101 Switching Protocols with Sec-WebSocket-Accept when the request is a GET asking to upgrade to websocket, version 13, with a 16-byte key; otherwise a problem (400, or 426 naming version 13). Http.serve treats the connection as HTTP after its reply, so exchanging frames on it needs a server that hands connections over, which does not exist yet."
+    do
+        let refuse = fn(detail: String) -> Http.Response do Http.Response.problem(Http.Problem.bad_request(detail)) end fn
+        if request.method != Http.Method.Get then
+            return refuse("a WebSocket handshake is a GET request")
+        end if
+        if not WebSocket.has_token(value: request.headers.get("Upgrade").unwrap_or(""), token: "websocket") then
+            return refuse("the Upgrade header must name websocket")
+        end if
+        if not WebSocket.has_token(value: request.headers.get("Connection").unwrap_or(""), token: "upgrade") then
+            return refuse("the Connection header must name Upgrade")
+        end if
+        if request.headers.get("Sec-WebSocket-Version").unwrap_or("").trim() != "13" then
+            let p = Http.Problem {
+                status: 426,
+                title: "Upgrade Required",
+                detail: "only WebSocket version 13 is supported"
+            }
+            return Http.Response.problem(p).with_header(name: "Sec-WebSocket-Version", value: "13")
+        end if
+        let key = request.headers.get("Sec-WebSocket-Key").unwrap_or("").trim()
+        let size = match Base64.decode(key)
+        case Ok(raw) then
+            raw.len()
+        case Err(_) then
+            0
+        end match
+        if size != 16 then
+            return refuse("Sec-WebSocket-Key must be 16 bytes in Base64")
+        end if
+        Http.Response.empty(101).with_header(name: "Upgrade", value: "websocket").with_header(
+            name: "Connection",
+            value: "Upgrade"
+        ).with_header(
+            name: "Sec-WebSocket-Accept",
+            value: WebSocket.accept_key(key)
+        )
+    end upgrade
+
+    pub fn encode(frame: WebSocket.Frame, mask: Option<Bytes>) -> Bytes
+        intent "The frame as sent: header, length (in 7, 16 or 64 bits), then the payload, masked with the 4-byte key when there is one (a client must mask, a server must not)."
+    do
+        var out: List<Int> = List.with_capacity(frame.payload.len() + 14)
+        out = out.push(if frame.fin then 128 else 0 end if + WebSocket.opcode_value(frame.opcode))
+        let masked = if mask.is_some() then 128 else 0 end if
+        let n = frame.payload.len()
+        if n < 126 then
+            out = out.push(masked + n)
+        else if n < 65_536 then
+            out = out.push(masked + 126)
+            out = out.push(n / 256)
+            out = out.push(n % 256)
+        else
+            out = out.push(masked + 127)
+            for i in 0..8 do
+                out = out.push(n / 256.pow(7 - i) % 256)
+            end for
+        end if
+        match mask
+        case Some(key) then
+            for i in 0..4 do
+                out = out.push(key.at(i))
+            end for
+            for i in 0..n do
+                out = out.push(Bits.xor(a: frame.payload.at(i), b: key.at(i % 4)))
+            end for
+            Bytes.of(out)
+        case None then
+            Bytes.of(out).concat(frame.payload)
+        end match
+    end encode
+
+    pub fn decode(bytes: Bytes, max_payload: Int where >= 125) -> Result<Option<WebSocket.Decoded>, WebSocket.Error>
+        intent "The frame at the front of bytes, unmasked; None while it is not all there. A Protocol error for reserved bits (no extension is negotiated), unknown opcodes, control frames fragmented or longer than 125 bytes, lengths not in their shortest form, and payloads over max_payload."
+    do
+        if bytes.len() < 2 then
+            return Ok(None)
+        end if
+        let first = bytes.at(0)
+        let second = bytes.at(1)
+        if first / 16 % 8 != 0 then
+            return WebSocket.broken("a reserved bit is set, but no extension was negotiated")
+        end if
+        let opcode = match WebSocket.opcode_of(first % 16)
+        case Some(o) then
+            o
+        case None then
+            return WebSocket.broken(f"unknown opcode {first % 16}")
+        end match
+        let fin = first >= 128
+        let masked = second >= 128
+        var n = second % 128
+        var at = 2
+        if n == 126 then
+            if bytes.len() < 4 then
+                return Ok(None)
+            end if
+            n = bytes.at(2) * 256 + bytes.at(3)
+            at = 4
+            if n < 126 then
+                return WebSocket.broken("a length is not in its shortest form")
+            end if
+        else if n == 127 then
+            if bytes.len() < 10 then
+                return Ok(None)
+            end if
+            n = 0
+            for i in 2..10 do
+                n = n * 256 + bytes.at(i)
+            end for
+            at = 10
+            if n < 65_536 or n >= 9_223_372_036_854_775_808 then
+                return WebSocket.broken("a 64-bit length is not in its shortest form or has its top bit set")
+            end if
+        end if
+        if WebSocket.is_control(opcode) and (not fin or n > 125) then
+            return WebSocket.broken("a control frame is fragmented or longer than 125 bytes")
+        end if
+        if n > max_payload then
+            return WebSocket.broken(f"a frame of {n} bytes is over the limit of {max_payload}")
+        end if
+        let key_at = at
+        if masked then
+            at = at + 4
+        end if
+        if bytes.len() < at + n then
+            return Ok(None)
+        end if
+        var payload = bytes.slice(from: at, to: at + n)
+        if masked then
+            var plain: List<Int> = List.with_capacity(n)
+            for i in 0..n do
+                plain = plain.push(Bits.xor(a: payload.at(i), b: bytes.at(key_at + i % 4)))
+            end for
+            payload = Bytes.of(plain)
+        end if
+        Ok(Some(WebSocket.Decoded { frame: WebSocket.Frame { fin, opcode, payload }, masked, size: at + n }))
+    end decode
+
+    pub fn close_payload(code: Int where 1_000..5_000, reason: String) -> Bytes
+        intent "The payload of a Close frame: the status code in two bytes, then the reason in UTF-8."
+    do
+        Bytes.of([code / 256, code % 256]).concat(reason.to_bytes())
+    end close_payload
+
+    pub fn max_message() -> Int
+        intent "The largest message a client accepts, in bytes (16 MiB); a bigger one closes the connection with 1009."
+    do
+        16_777_216
+    end max_message
+
+    fn handshake(
+        net: Net,
+        var reader: Net.Reader,
+        request: Bytes,
+        key: String,
+        timeout_ms: Int where > 0
+    ) -> Result<Unit, WebSocket.Error>
+        intent "Sends the opening handshake and checks the answer's head; reader keeps what follows it."
+    do
+        WebSocket.network(reader.stream.send(net: net, bytes: request, timeout_ms: timeout_ms))?
+        let head = WebSocket.network(
+            reader.read_until(net: net, delimiter: "\r\n\r\n".to_bytes(), limit: 16_384, timeout_ms: timeout_ms)
+        )?
+        match head.to_text()
+        case Ok(text) then
+            WebSocket.check_answer(head: text, key: key)
+        case Err(_) then
+            Err(WebSocket.Error.Handshake { message: "the server's answer is not text" })
+        end match
+    end handshake
+
+    fn check_answer(head: String, key: String) -> Result<Unit, WebSocket.Error>
+        intent "Checks the server's answer: 101, Upgrade: websocket, Connection: Upgrade, the accept value matching the key, and no extension or subprotocol chosen."
+    do
+        let lines = head.split("\r\n")
+        let status = lines.at(0)
+        if not status.starts_with("HTTP/1.1 101") then
+            return Err(WebSocket.Error.Handshake { message: f"the server answered {status}" })
+        end if
+        var upgrade = ""
+        var connection = ""
+        var accept = ""
+        for i in 1..lines.len() do
+            let line = lines.at(i)
+            let colon = line.find(":").unwrap_or(0)
+            let name = line.slice(from: 0, to: colon).trim().to_lower()
+            let value = line.slice(from: (colon + 1).min(line.len()), to: line.len()).trim()
+            if name == "upgrade" then
+                upgrade = value
+            else if name == "connection" then
+                connection = value
+            else if name == "sec-websocket-accept" then
+                accept = value
+            else if name == "sec-websocket-extensions" or name == "sec-websocket-protocol" then
+                return Err(WebSocket.Error.Handshake { message: f"the server chose {name}, which was not asked for" })
+            end if
+        end for
+        if (
+            not WebSocket.has_token(value: upgrade, token: "websocket")
+            or not WebSocket.has_token(value: connection, token: "upgrade")
+        ) then
+            return Err(WebSocket.Error.Handshake { message: "the server did not upgrade the connection to websocket" })
+        end if
+        if accept != WebSocket.accept_key(key) then
+            return Err(WebSocket.Error.Handshake { message: "Sec-WebSocket-Accept does not match the key sent" })
+        end if
+        Ok(Unit)
+    end check_answer
+
+    fn network<T>(result: Result<T, Net.Error>) -> Result<T, WebSocket.Error>
+        intent "A network result with its error as a WebSocket error."
+    do
+        match result
+        case Ok(v) then
+            Ok(v)
+        case Err(e) then
+            Err(WebSocket.Error.Network(e))
+        end match
+    end network
+
+    fn broken(message: String) -> Result<Option<WebSocket.Decoded>, WebSocket.Error>
+        intent "A protocol error."
+    do
+        Err(WebSocket.Error.Protocol { message })
+    end broken
+
+    fn has_token(value: String, token: String) -> Bool
+        intent "True when the comma-separated header value holds token, in any case."
+    do
+        for part in value.split(",") do
+            if part.trim().eq_ignore_case(token) then
+                return true
+            end if
+        end for
+        false
+    end has_token
+
+    fn is_control(opcode: WebSocket.Opcode) -> Bool
+        intent "True for Close, Ping and Pong."
+    do
+        WebSocket.opcode_value(opcode) >= 8
+    end is_control
+
+    fn opcode_value(opcode: WebSocket.Opcode) -> Int
+        intent "The opcode's number on the wire."
+    do
+        match opcode
+        case ContinuationFrame then
+            0
+        case TextFrame then
+            1
+        case BinaryFrame then
+            2
+        case CloseFrame then
+            8
+        case PingFrame then
+            9
+        case PongFrame then
+            10
+        end match
+    end opcode_value
+
+    fn opcode_of(n: Int) -> Option<WebSocket.Opcode>
+        intent "The opcode a number stands for, or None."
+    do
+        if n == 0 then
+            Some(WebSocket.Opcode.ContinuationFrame)
+        else if n == 1 then
+            Some(WebSocket.Opcode.TextFrame)
+        else if n == 2 then
+            Some(WebSocket.Opcode.BinaryFrame)
+        else if n == 8 then
+            Some(WebSocket.Opcode.CloseFrame)
+        else if n == 9 then
+            Some(WebSocket.Opcode.PingFrame)
+        else if n == 10 then
+            Some(WebSocket.Opcode.PongFrame)
+        else
+            None
+        end if
+    end opcode_of
+
+    fn sha1(bytes: Bytes) -> Bytes
+        ensures result.len() == 20
+        intent "The SHA-1 digest (FIPS 180-4). Legacy: SHA-1 is broken for collisions and must not sign or protect anything; it is here only because the WebSocket handshake requires it."
+    do
+        var h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]
+        var data = bytes.to_list()
+        let bits = bytes.len() * 8
+        data = data.push(128)
+        while data.len() % 64 != 56 do
+            data = data.push(0)
+        end while
+        for i in 0..8 do
+            data = data.push(bits / 2.pow(8 * (7 - i)) % 256)
+        end for
+        var chunk = 0
+        while chunk < data.len()
+            decreases data.len() - chunk
+        do
+            var w: List<Int> = List.with_capacity(80)
+            for i in 0..16 do
+                let at = chunk + 4 * i
+                w = w.push(((data.at(at) * 256 + data.at(at + 1)) * 256 + data.at(at + 2)) * 256 + data.at(at + 3))
+            end for
+            for i in 16..80 do
+                let mixed = Bits.xor(
+                    a: Bits.xor(a: w.at(i - 3), b: w.at(i - 8)),
+                    b: Bits.xor(a: w.at(i - 14), b: w.at(i - 16))
+                )
+                w = w.push(WebSocket.rotl(x: mixed, n: 1))
+            end for
+            var a = h.at(0)
+            var b = h.at(1)
+            var c = h.at(2)
+            var d = h.at(3)
+            var e = h.at(4)
+            for i in 0..80 do
+                var f = Bits.xor(a: Bits.xor(a: b, b: c), b: d)
+                var k = 0xca62c1d6
+                if i < 20 then
+                    f = Bits.bit_or(a: Bits.bit_and(a: b, b: c), b: Bits.bit_and(a: 4_294_967_295 - b, b: d))
+                    k = 0x5a827999
+                else if i < 40 then
+                    k = 0x6ed9eba1
+                else if i < 60 then
+                    f = Bits.bit_or(
+                        a: Bits.bit_or(a: Bits.bit_and(a: b, b: c), b: Bits.bit_and(a: b, b: d)),
+                        b: Bits.bit_and(a: c, b: d)
+                    )
+                    k = 0x8f1bbcdc
+                end if
+                let t = (WebSocket.rotl(x: a, n: 5) + f + e + k + w.at(i)) % 4_294_967_296
+                e = d
+                d = c
+                c = WebSocket.rotl(x: b, n: 30)
+                b = a
+                a = t
+            end for
+            let add = [a, b, c, d, e]
+            for i in 0..5 do
+                h = h.set(index: i, item: (h.at(i) + add.at(i)) % 4_294_967_296)
+            end for
+            chunk = chunk + 64
+        end while
+        var out: List<Int> = List.with_capacity(20)
+        for word in h do
+            out = out.push(word / 16_777_216)
+            out = out.push(word / 65_536 % 256)
+            out = out.push(word / 256 % 256)
+            out = out.push(word % 256)
+        end for
+        Bytes.of(out)
+    end sha1
+
+    fn rotl(x: Int where 0..4_294_967_296, n: Int where 1..32) -> Int where 0..4_294_967_296
+        intent "x rotated left by n bits within 32 bits."
+    do
+        let p = 2.pow(n)
+        x % (4_294_967_296 / p) * p + x / (4_294_967_296 / p)
+    end rotl
+end impl
+
+impl WebSocket.Client
+    pub fn send_text(var self, net: Net, text: String, timeout_ms: Int where > 0) -> Result<Unit, WebSocket.Error>
+        intent "Sends text as one message (a single masked frame). Err(Closed) once this side has sent its close."
+    do
+        self.send_frame(
+            net: net,
+            frame: WebSocket.Frame { fin: true, opcode: WebSocket.Opcode.TextFrame, payload: text.to_bytes() },
+            timeout_ms: timeout_ms
+        )
+    end send_text
+
+    pub fn send_binary(var self, net: Net, bytes: Bytes, timeout_ms: Int where > 0) -> Result<Unit, WebSocket.Error>
+        intent "Sends bytes as one binary message."
+    do
+        self.send_frame(
+            net: net,
+            frame: WebSocket.Frame { fin: true, opcode: WebSocket.Opcode.BinaryFrame, payload: bytes },
+            timeout_ms: timeout_ms
+        )
+    end send_binary
+
+    pub fn ping(var self, net: Net, payload: Bytes, timeout_ms: Int where > 0) -> Result<Unit, WebSocket.Error>
+        requires payload.len() <= 125
+        intent "Sends a ping; the peer's pong comes back through receive."
+    do
+        self.send_frame(
+            net: net,
+            frame: WebSocket.Frame { fin: true, opcode: WebSocket.Opcode.PingFrame, payload },
+            timeout_ms: timeout_ms
+        )
+    end ping
+
+    pub fn receive(var self, net: Net, timeout_ms: Int where > 0) -> Result<WebSocket.Message, WebSocket.Error>
+        intent "The next whole message, fragments reassembled; each wait lasts at most timeout_ms. A ping is answered with a pong before it is returned. The peer's close is answered and ends the connection; receiving again is then Err(Closed). A frame breaking the protocol closes the connection and is a Protocol error."
+    do
+        if self.received_close then
+            return Err(WebSocket.Error.Closed)
+        end if
+        while true do
+            let frame = self.next_frame(net: net, timeout_ms: timeout_ms)?
+            match frame.opcode
+            case PingFrame then
+                if not self.sent_close then
+                    self.send_frame(
+                        net: net,
+                        frame: WebSocket.Frame { fin: true, opcode: WebSocket.Opcode.PongFrame, payload: frame.payload },
+                        timeout_ms: timeout_ms
+                    )?
+                end if
+                return Ok(WebSocket.Message.Ping(frame.payload))
+            case PongFrame then
+                return Ok(WebSocket.Message.Pong(frame.payload))
+            case CloseFrame then
+                return self.closed_by_peer(net: net, payload: frame.payload, timeout_ms: timeout_ms)
+            case ContinuationFrame then
+                if self.piece_kind.is_none() then
+                    return self.fail(
+                        net: net,
+                        code: 1_002,
+                        message: "a continuation frame came without a message to continue"
+                    )
+                end if
+                self.pieces = self.pieces.concat(frame.payload)
+            case TextFrame then
+                if self.piece_kind.is_some() then
+                    return self.fail(net: net, code: 1_002, message: "a new message started before the last one ended")
+                end if
+                self.piece_kind = Some(frame.opcode)
+                self.pieces = frame.payload
+            case BinaryFrame then
+                if self.piece_kind.is_some() then
+                    return self.fail(net: net, code: 1_002, message: "a new message started before the last one ended")
+                end if
+                self.piece_kind = Some(frame.opcode)
+                self.pieces = frame.payload
+            end match
+            if self.pieces.len() > WebSocket.max_message() then
+                return self.fail(net: net, code: 1_009, message: "a message is over 16 MiB")
+            end if
+            if frame.fin then
+                let kind = self.piece_kind
+                let whole = self.pieces
+                self.piece_kind = None
+                self.pieces = Bytes.empty()
+                if kind == Some(WebSocket.Opcode.BinaryFrame) then
+                    return Ok(WebSocket.Message.Binary(whole))
+                end if
+                match whole.to_text()
+                case Ok(text) then
+                    return Ok(WebSocket.Message.Text(text))
+                case Err(_) then
+                    return self.fail(net: net, code: 1_007, message: "a text message is not UTF-8")
+                end match
+            end if
+        end while
+        Err(WebSocket.Error.Closed)
+    end receive
+
+    pub fn close(
+        var self,
+        net: Net,
+        code: Int where 1_000..5_000,
+        reason: String,
+        timeout_ms: Int where > 0
+    ) -> Result<Unit, WebSocket.Error>
+        requires reason.to_bytes().len() <= 123
+        intent "Closes the connection: sends a close with code and reason, reads (and drops) what comes until the peer's close or an error, then closes the stream. Closing a closed connection does nothing."
+    do
+        if not self.sent_close then
+            let payload = WebSocket.close_payload(code: code, reason: reason)
+            self.send_frame(
+                net: net,
+                frame: WebSocket.Frame { fin: true, opcode: WebSocket.Opcode.CloseFrame, payload },
+                timeout_ms: timeout_ms
+            )?
+            self.sent_close = true
+        end if
+        while not self.received_close do
+            match self.next_frame(net: net, timeout_ms: timeout_ms)
+            case Ok(frame) then
+                self.received_close = frame.opcode == WebSocket.Opcode.CloseFrame
+            case Err(_) then
+                self.received_close = true
+            end match
+        end while
+        self.reader.stream.close(net)
+        Ok(Unit)
+    end close
+
+    fn send_frame(
+        var self,
+        net: Net,
+        frame: WebSocket.Frame,
+        timeout_ms: Int where > 0
+    ) -> Result<Unit, WebSocket.Error>
+        intent "Sends one frame masked with the next key."
+    do
+        if self.sent_close then
+            return Err(WebSocket.Error.Closed)
+        end if
+        var masks = self.masks
+        let word = masks.int(low: 0, high: 4_294_967_296)
+        self.masks = masks
+        let key = Bytes.of([word / 16_777_216, word / 65_536 % 256, word / 256 % 256, word % 256])
+        WebSocket.network(
+            self.reader.stream.send(
+                net: net,
+                bytes: WebSocket.encode(frame: frame, mask: Some(key)),
+                timeout_ms: timeout_ms
+            )
+        )
+    end send_frame
+
+    fn next_frame(var self, net: Net, timeout_ms: Int where > 0) -> Result<WebSocket.Frame, WebSocket.Error>
+        intent "The next frame from the server, receiving until it is all there. Protocol errors close the connection."
+    do
+        while true do
+            match WebSocket.decode(bytes: self.reader.pending, max_payload: WebSocket.max_message())
+            case Ok(Some(d)) then
+                if d.masked then
+                    return self.fail(net: net, code: 1_002, message: "a server's frames must not be masked")
+                end if
+                self.reader = self.reader with {
+                    pending: self.reader.pending.slice(from: d.size, to: self.reader.pending.len())
+                }
+                return Ok(d.frame)
+            case Ok(None) then
+                let more = WebSocket.network(self.reader.stream.receive(net: net, max: 65_536, timeout_ms: timeout_ms))?
+                self.reader = self.reader with { pending: self.reader.pending.concat(more) }
+            case Err(WebSocket.Error.Protocol { message }) then
+                return self.fail(net: net, code: 1_002, message: message)
+            case Err(e) then
+                return Err(e)
+            end match
+        end while
+        Err(WebSocket.Error.Closed)
+    end next_frame
+
+    fn closed_by_peer(
+        var self,
+        net: Net,
+        payload: Bytes,
+        timeout_ms: Int where > 0
+    ) -> Result<WebSocket.Message, WebSocket.Error>
+        intent "Answers the peer's close (echoing its code), closes the stream, and returns the close."
+    do
+        if payload.len() == 1 then
+            return self.fail(net: net, code: 1_002, message: "a close frame's payload is one byte")
+        end if
+        let code = if payload.len() == 0 then
+            1_005
+        else
+            payload.at(0) * 256 + payload.at(1)
+        end if
+        let reason = match payload.slice(from: payload.len().min(2), to: payload.len()).to_text()
+        case Ok(t) then
+            t
+        case Err(_) then
+            return self.fail(net: net, code: 1_007, message: "a close reason is not UTF-8")
+        end match
+        self.received_close = true
+        if not self.sent_close then
+            let answer = if code == 1_005 then
+                Bytes.empty()
+            else
+                payload.slice(from: 0, to: 2)
+            end if
+            note "the peer is leaving: a failed answer changes nothing"
+            self.send_frame(
+                net: net,
+                frame: WebSocket.Frame { fin: true, opcode: WebSocket.Opcode.CloseFrame, payload: answer },
+                timeout_ms: timeout_ms
+            )
+            self.sent_close = true
+        end if
+        self.reader.stream.close(net)
+        Ok(WebSocket.Message.Close { code, reason })
+    end closed_by_peer
+
+    fn fail<T>(var self, net: Net, code: Int where 1_000..5_000, message: String) -> Result<T, WebSocket.Error>
+        intent "Ends the connection over a protocol error: a close with code if this side has not sent one (its failure ignored), then the stream closed."
+    do
+        if not self.sent_close then
+            let payload = WebSocket.close_payload(code: code, reason: "")
+            self.send_frame(
+                net: net,
+                frame: WebSocket.Frame { fin: true, opcode: WebSocket.Opcode.CloseFrame, payload },
+                timeout_ms: 1_000
+            )
+            self.sent_close = true
+        end if
+        self.received_close = true
+        self.reader.stream.close(net)
+        Err(WebSocket.Error.Protocol { message })
+    end fail
+end impl
